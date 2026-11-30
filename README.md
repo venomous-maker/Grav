@@ -434,7 +434,7 @@ fn twice(f: fn(int) -> int) -> fn(int) -> int { return fn(x) => f(f(x)) }
 
 fn main() {
     let k = 10
-    let addK = fn(x: int) => x + k        // captures k
+    let addK = fn(x: int) => x + k        // captures  k
     print(addK(5))                        // 15
     print(twice(square)(3))               // 81
     let g: fn(int) -> int = square        // a named function as a value
