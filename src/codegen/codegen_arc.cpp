@@ -735,6 +735,20 @@ bool CodeGen::refEscapes(const Block &body, const std::function<bool(const Expr 
                 return;
             }
             if (auto *c = as<const CallExpr>(e)) {
+                if (c->kind == CallKind::SuperMethod) {
+                    // super.method(args): the base method runs on self (borrowed);
+                    // escapes only if that base method lets self escape.
+                    const MethodInfo *mi = g->reg_->findMethod(c->ownerClass, c->methodName);
+                    if (!mi || g->selfEscapes(mi)) { escaped = true; return; }
+                    for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                    return;
+                }
+                if (c->kind == CallKind::SuperConstructor) {
+                    // super(args): the base constructor runs on self; its own
+                    // self-escape is covered by ctorEscapesSelf walking the chain.
+                    for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                    return;
+                }
                 if (auto *mm = as<const MemberExpr>(c->callee.get()); mm && mm->object && isRef(*mm->object)) {
                     // `ref.method(args)` — safe only if the method keeps `self`
                     // and the result cannot itself be the reference.
@@ -812,7 +826,7 @@ bool CodeGen::selfEscapes(const MethodInfo *mi) const {
 
 bool CodeGen::classStackDisposable(const std::string &fq) const {
     const ClassInfo *ci = reg_->cls(fq);
-    if (!ci || ci->isAbstract || !ci->baseClass.empty() || !ci->extraBases.empty()) return false;
+    if (!ci || ci->isAbstract || !ci->extraBases.empty()) return false;
     // A promoted instance can never be part of a cycle (nothing heap can point
     // back at stack storage without the object escaping), so owning references
     // and a destructor are fine: scope-end disposes with grav_free_obj.
@@ -821,6 +835,17 @@ bool CodeGen::classStackDisposable(const std::string &fq) const {
 
 bool CodeGen::ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const {
     if (!ci) return true;
+    if (!ci->extraBases.empty()) return true; // multiple inheritance: not handled
+    // The base constructor(s) run on self too (explicit or implicit super). Which
+    // overload runs depends on the super call; be conservative across all of them.
+    if (!ci->baseClass.empty()) {
+        const ClassInfo *b = reg_->cls(ci->baseClass);
+        if (!b) return true;
+        if (b->ctors.empty()) { if (ctorEscapesSelf(b, -1)) return true; }
+        else
+            for (int i = 0; i < static_cast<int>(b->ctors.size()); ++i)
+                if (ctorEscapesSelf(b, i)) return true;
+    }
     if (ctorIndex < 0 || ctorIndex >= static_cast<int>(ci->ctors.size())) return false; // no body
     const ConstructorDecl *cd = ci->ctors[ctorIndex];
     if (!cd) return false;
@@ -833,10 +858,9 @@ bool CodeGen::classStackTrivial(const std::string &fq) const {
     classTrivialCache_[fq] = 2;
     bool ok = false;
     const ClassInfo *ci = reg_->cls(fq);
-    if (ci && !ci->isAbstract && ci->baseClass.empty() && ci->extraBases.empty() &&
-        reg_->findDestructor(fq).empty()) {
+    if (ci && !ci->isAbstract && ci->extraBases.empty() && reg_->findDestructor(fq).empty()) {
         ok = true;
-        for (const auto &f : collectFields(fq))
+        for (const auto &f : collectFields(fq)) // whole chain, inherited fields included
             if (refKind(f.type) != RefKind::None) { ok = false; break; }
     }
     classTrivialCache_[fq] = ok ? 1 : 2;
@@ -854,13 +878,19 @@ void CodeGen::planStackPromotion(const Block &body) {
     walk = [&](const Stmt *s) {
         if (!s) return;
         if (auto *x = as<const LetStmt>(s)) {
-            if (auto *ne = as<const NewExpr>(x->init.get()))
+            if (auto *ne = as<const NewExpr>(x->init.get())) {
+                const ClassInfo *ci = reg_->cls(ne->className);
+                bool hasInit = ci && ne->ctorIndex >= 0 && ne->ctorIndex < static_cast<int>(ci->ctors.size());
+                // With a base class, the base is only constructed when the derived
+                // `_init` (which chains through super) runs; require it.
+                bool baseOk = !ci || ci->baseClass.empty() || hasInit;
                 if (!x->quietUnused && refKind(x->resolvedType) == RefKind::Obj &&
                     x->resolvedType.isNamed() && x->resolvedType.name == ne->className &&
-                    !volatileNames_.count(x->name) &&
+                    !volatileNames_.count(x->name) && baseOk &&
                     (classStackTrivial(ne->className) || classStackDisposable(ne->className)) &&
-                    !ctorEscapesSelf(reg_->cls(ne->className), ne->ctorIndex))
+                    !ctorEscapesSelf(ci, ne->ctorIndex))
                     candidates.push_back(x);
+            }
         }
         // Recurse into nested blocks, but not into lambda bodies (their own units).
         if (auto *x = as<const BlockStmt>(s)) walkB(x->block);
