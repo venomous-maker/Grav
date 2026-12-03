@@ -226,7 +226,10 @@ void CodeGen::emitConstructorAt(const ClassDecl &cls, const ConstructorDecl *cto
     }
     defs_ += "    self->__type = &" + mangle(cls.fqName) + "_typeinfo;\n";
     defs_ += "    self->__rc = 0;\n";
-    defs_ += "    self->__owner = grav_my_tid();\n"; // the creating thread owns the biased count
+    // The creating thread owns the biased count — but only for classes no `weak`
+    // reference can target (owner 0 keeps weakable classes on the all-atomic path).
+    defs_ += std::string("    self->__owner = ") +
+             (classBiasable(cls.fqName) ? "grav_my_tid()" : "0") + ";\n";
     defs_ += "    self->__local = 1;\n";             // the creator's reference
     defs_ += "    self->__shared = 0;\n";
     for (const auto &f : collectFields(cls.fqName))

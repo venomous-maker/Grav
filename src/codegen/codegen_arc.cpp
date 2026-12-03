@@ -890,6 +890,43 @@ bool CodeGen::classStackDisposable(const std::string &fq) const {
     return !classStackTrivial(fq); // the trivial (no refs, no dtor) case is the fast path
 }
 
+bool CodeGen::classBiasable(const std::string &fq) const {
+    if (!weakableComputed_) {
+        weakableComputed_ = true;
+        // Every type that some `weak` field (in a class or a struct) declares as its
+        // target. A weak field is always a reference to a class or interface type.
+        std::vector<std::string> targets;
+        auto scan = [&](const std::vector<FieldInfo> &fields) {
+            for (const auto &f : fields) {
+                if (!f.isWeak) continue;
+                if (f.type.isNamed() && (reg_->isClass(f.type.name) || reg_->isInterface(f.type.name)))
+                    targets.push_back(f.type.name);
+                else
+                    biasingDisabled_ = true; // can't resolve a weak target: give up biasing
+            }
+        };
+        for (const auto &[name, ci] : reg_->allClasses()) scan(ci.fields);
+        for (const auto &[name, si] : reg_->allStructs()) scan(si.fields);
+        if (!biasingDisabled_) {
+            // A class is weakable if it is (or derives from, or implements) any
+            // weak-field target type: then a weak reference can point at its
+            // instances, so they must stay off the owner fast path.
+            for (const auto &[name, ci] : reg_->allClasses()) {
+                (void)ci;
+                for (const auto &t : targets) {
+                    if (reg_->isSubclass(name, t) ||
+                        (reg_->isInterface(t) && reg_->classImplements(name, t))) {
+                        weakableClasses_.insert(name);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    if (biasingDisabled_) return false;
+    return weakableClasses_.count(fq) == 0;
+}
+
 bool CodeGen::paramEscapes(const Block &body, const std::string &paramName) const {
     std::string key = std::to_string(reinterpret_cast<uintptr_t>(&body)) + "#" + paramName;
     if (auto it = paramEscapeCache_.find(key); it != paramEscapeCache_.end()) return it->second == 1;

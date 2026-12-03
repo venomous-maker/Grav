@@ -126,6 +126,7 @@ static void* grav_alloc(size_t n) {
     if (GRAV_UNLIKELY(!p)) grav_panic("out of memory");
     return p;
 }
+static void grav_brc_drain(void);   /* biased-RC safe point: merge our queued objects */
 static void* grav_zalloc(size_t n) {
     void* p = calloc(1, n ? n : 1);
     if (GRAV_UNLIKELY(!p)) grav_panic("out of memory");
@@ -235,8 +236,39 @@ static inline long long grav_strong(void* o) {
    object's header at allocation; 0 means "not yet assigned / main before use". */
 static unsigned grav_tid_next = 1;
 static _Thread_local unsigned grav_tid_ = 0;
+/* Per-thread biased-reference-counting state. When a non-owning thread releases
+   a reference that is counted in the owner's biased (`__local`) count, it cannot
+   touch `__local`, so it leaves the object in the QUEUED state and enqueues it
+   here for the owner to merge at its next safe point. Every thread that owns
+   objects is registered in `grav_brc_reg` so another thread can find its queue
+   by thread id. (This is the queue from Choi et al. / PEP 703.) */
+typedef struct GravBrc {
+    unsigned tid;
+    pthread_mutex_t mu;        /* guards the queue */
+    void** q; size_t qn, qcap; /* objects waiting to be merged by this thread */
+    int needs;                 /* set by enqueuers; checked lock-free at safe points */
+    int gone;                  /* this thread has exited: enqueuers merge directly */
+    struct GravBrc* rnext;     /* registry chain */
+} GravBrc;
+static _Thread_local GravBrc* grav_brc = 0;
+static GravBrc* grav_brc_reg = 0;
+static pthread_mutex_t grav_brc_reglock = PTHREAD_MUTEX_INITIALIZER;
+static void grav_brc_register(unsigned tid) {
+    GravBrc* b = (GravBrc*)calloc(1, sizeof *b);
+    if (!b) abort();
+    b->tid = tid;
+    pthread_mutex_init(&b->mu, 0);
+    pthread_mutex_lock(&grav_brc_reglock);
+    b->rnext = grav_brc_reg;
+    grav_brc_reg = b;
+    pthread_mutex_unlock(&grav_brc_reglock);
+    grav_brc = b;
+}
 static unsigned grav_my_tid(void) {
-    if (GRAV_UNLIKELY(!grav_tid_)) grav_tid_ = __atomic_add_fetch(&grav_tid_next, 1, __ATOMIC_RELAXED);
+    if (GRAV_UNLIKELY(!grav_tid_)) {
+        grav_tid_ = __atomic_add_fetch(&grav_tid_next, 1, __ATOMIC_RELAXED);
+        grav_brc_register(grav_tid_); /* register before any object names us as owner */
+    }
     return grav_tid_;
 }
 static int grav_mt = 0;
@@ -288,8 +320,10 @@ static void grav_obj_destroy(void* o) {
 static void grav_mt_on(void) { if (!grav_mt) __atomic_store_n(&grav_mt, 1, __ATOMIC_SEQ_CST); }
 static inline void* grav_retain(void* o) {
     if (o) {
-        if (GRAV_LIKELY(!grav_mt)) ((struct GravObject*)o)->__local++;
-        else __atomic_add_fetch(&((struct GravObject*)o)->__shared, GRAV_SH_ONE, __ATOMIC_RELAXED);
+        struct GravObject* g = (struct GravObject*)o;
+        if (GRAV_LIKELY(!grav_mt)) g->__local++;        /* one thread: always biased */
+        else if (g->__owner == grav_tid_) g->__local++; /* the owner: non-atomic fast path */
+        else __atomic_add_fetch(&g->__shared, GRAV_SH_ONE, __ATOMIC_RELAXED);
     }
     return o;
 }
@@ -312,22 +346,142 @@ static void grav_gc_candidate(void* o) {
     *rc |= GRAV_RC_BUFFERED;
     grav_gc_roots[grav_gc_nroots++] = o;
 }
+/* --- Biased reference counting: merging and the owner's merge queue --- */
+static int grav_dec_shared_dead(void* o);  /* forward: used by the queue */
+/* Fold the owner-local count into the shared count and mark the object MERGED,
+   so it is thereafter managed purely by the (atomic) shared count. `extra` is
+   added to the total (-1 when a queue entry's stolen reference is being
+   accounted for). Returns the resulting strong count. Only ever called when the
+   owner is not concurrently touching __local: by the owner itself, or for a
+   thread already known to have exited. */
+static long long grav_explicit_merge(void* o, long long extra) {
+    struct GravObject* g = (struct GravObject*)o;
+    long long local = (long long)g->__local;
+    g->__local = 0;
+    __atomic_store_n(&g->__owner, 0u, __ATOMIC_RELAXED);
+    long long shared = __atomic_load_n(&g->__shared, __ATOMIC_RELAXED);
+    long long refcnt, nw;
+    do {
+        refcnt = GRAV_SH_COUNT(shared) + local + extra;
+        nw = (refcnt << GRAV_SH_SHIFT) | GRAV_SH_MERGED;
+    } while (!__atomic_compare_exchange_n(&g->__shared, &shared, nw, 1,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    return refcnt;
+}
+/* The owner's biased count just hit zero. If no other thread holds a reference,
+   free now; otherwise give up ownership and mark the object MERGED so the last
+   shared release frees it. */
+static void grav_merge_zero_local(void* o) {
+    struct GravObject* g = (struct GravObject*)o;
+    long long shared = __atomic_load_n(&g->__shared, __ATOMIC_ACQUIRE);
+    if (shared == 0) { grav_obj_destroy(o); return; }   /* no shared refs, no flags */
+    __atomic_store_n(&g->__owner, 0u, __ATOMIC_RELAXED); /* 0 owner implies merged */
+    long long nw;
+    do { nw = (shared & ~3LL) | GRAV_SH_MERGED; }
+    while (!__atomic_compare_exchange_n(&g->__shared, &shared, nw, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE));
+    if (nw == GRAV_SH_MERGED) grav_obj_destroy(o);      /* shared count was zero */
+}
+static GravBrc* grav_brc_find(unsigned tid) {           /* caller holds reglock */
+    for (GravBrc* b = grav_brc_reg; b; b = b->rnext) if (b->tid == tid) return b;
+    return 0;
+}
+/* A non-owner found the shared count already at zero while releasing a migrated
+   reference (one counted in the owner's biased count). Hand the object to its
+   owner to merge. This "steals" the pending release: the queue entry stands in
+   for it until the owner reconciles with `grav_explicit_merge(o, -1)`. */
+static void grav_brc_enqueue(void* o) {
+    struct GravObject* g = (struct GravObject*)o;
+    unsigned tid = __atomic_load_n(&g->__owner, __ATOMIC_ACQUIRE);
+    if (tid == 0) {                                     /* owner merged meanwhile */
+        if (grav_dec_shared_dead(o)) grav_obj_destroy(o);
+        return;
+    }
+    pthread_mutex_lock(&grav_brc_reglock);
+    GravBrc* b = grav_brc_find(tid);
+    if (!b || b->gone) {                                /* owner has exited */
+        pthread_mutex_unlock(&grav_brc_reglock);
+        if (grav_explicit_merge(o, -1) == 0) grav_obj_destroy(o);
+        return;
+    }
+    pthread_mutex_lock(&b->mu);
+    pthread_mutex_unlock(&grav_brc_reglock);
+    if (b->qn == b->qcap) {
+        size_t cap = b->qcap ? b->qcap * 2 : 64;
+        void** n = (void**)realloc(b->q, cap * sizeof(void*));
+        if (!n) {                                       /* no room: merge under the world lock */
+            pthread_mutex_unlock(&b->mu);
+            if (grav_explicit_merge(o, -1) == 0) grav_obj_destroy(o);
+            return;
+        }
+        b->q = n; b->qcap = cap;
+    }
+    b->q[b->qn++] = o;
+    __atomic_store_n(&b->needs, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&b->mu);
+}
+static int grav_dec_shared_dead(void* o) {
+    struct GravObject* g = (struct GravObject*)o;
+    long long shared = __atomic_load_n(&g->__shared, __ATOMIC_RELAXED);
+    long long nw; int queue;
+    do {
+        queue = (shared == 0 || shared == GRAV_SH_WEAKREFS);   /* count 0, not queued/merged */
+        nw = queue ? GRAV_SH_QUEUED : (shared - GRAV_SH_ONE);  /* queue holds the reference */
+    } while (!__atomic_compare_exchange_n(&g->__shared, &shared, nw, 1,
+                                          __ATOMIC_ACQ_REL, __ATOMIC_RELAXED));
+    if (queue) { grav_brc_enqueue(o); return 0; }
+    return nw == GRAV_SH_MERGED;                                /* merged and count hit 0 */
+}
+/* A safe point on the owning thread: merge every object other threads queued for
+   us. Stealing the whole queue under the lock keeps destructors (which may run
+   here) from holding it. */
+static void grav_brc_drain(void) {
+    GravBrc* b = grav_brc;
+    if (!b || !__atomic_load_n(&b->needs, __ATOMIC_ACQUIRE)) return;
+    pthread_mutex_lock(&b->mu);
+    void** q = b->q; size_t n = b->qn;
+    b->q = 0; b->qn = 0; b->qcap = 0;
+    __atomic_store_n(&b->needs, 0, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&b->mu);
+    for (size_t i = 0; i < n; i++)
+        if (grav_explicit_merge(q[i], -1) == 0) grav_obj_destroy(q[i]);
+    free(q);
+}
+static inline void grav_maybe_candidate(struct GravObject* g, void* o) {
+    /* A surviving object that can hold references may be part of a cycle. Only
+       buffer it while this is the sole thread touching objects (the collector
+       runs then too), so the global candidate list needs no lock. */
+    if (!__atomic_load_n(&grav_gc_others, __ATOMIC_ACQUIRE) && !grav_gc_running &&
+        g->__type && g->__type->visit)
+        grav_gc_candidate(o);
+}
 static inline void grav_release(void* o) {
     if (!o) return;
-    long long strong;
-    if (GRAV_LIKELY(!grav_mt)) {
-        strong = (long long)(--((struct GravObject*)o)->__local) +
-                 GRAV_SH_COUNT(((struct GravObject*)o)->__shared);
-    } else {
-        /* Owner-local count is frozen while shared threads run (Stage 1 does not
-           bias yet), so reading it here beside the atomic shared count is safe. */
-        long long s = __atomic_sub_fetch(&((struct GravObject*)o)->__shared, GRAV_SH_ONE, __ATOMIC_ACQ_REL);
-        strong = (long long)((struct GravObject*)o)->__local + GRAV_SH_COUNT(s);
+    struct GravObject* g = (struct GravObject*)o;
+    if (GRAV_LIKELY(!grav_mt)) {                        /* one thread: count in __local */
+        long long strong = (long long)(--g->__local) + GRAV_SH_COUNT(g->__shared);
+        if (GRAV_UNLIKELY(strong == 0)) grav_obj_destroy(o);
+        else grav_maybe_candidate(g, o);
+        return;
     }
+    if (g->__owner == grav_tid_) {                      /* the owner: non-atomic */
+        if (--g->__local == 0) grav_merge_zero_local(o);
+        else grav_maybe_candidate(g, o);
+        return;
+    }
+    if (g->__owner != 0) {                              /* non-owner of a biased object */
+        /* dec_shared_dead may hand the object to the owner's merge queue and even
+           free it (when the owner has exited), so `o` must not be touched again
+           here when it returns 0 -- no candidate buffering on this path. */
+        if (grav_dec_shared_dead(o)) grav_obj_destroy(o);
+        return;
+    }
+    /* Unbiased object (owner 0): its count lives in __shared and __local is
+       frozen, so the total decides as it did before biasing was introduced. */
+    long long s = __atomic_sub_fetch(&g->__shared, GRAV_SH_ONE, __ATOMIC_ACQ_REL);
+    long long strong = (long long)g->__local + GRAV_SH_COUNT(s);
     if (GRAV_UNLIKELY(strong == 0)) grav_obj_destroy(o);
-    else if (!__atomic_load_n(&grav_gc_others, __ATOMIC_ACQUIRE) && !grav_gc_running &&
-             ((struct GravObject*)o)->__type && ((struct GravObject*)o)->__type->visit)
-        grav_gc_candidate(o);
+    else grav_maybe_candidate(g, o);
 }
 /* `free(obj)`: run the destructor and release the fields now (once). */
 static void grav_free_obj(void* o) {
@@ -872,6 +1026,32 @@ static void grav_autorelease_box(void (*rel)(void*), const void* v, size_t n) {
    buffers (release list, destruction queue, cached string blocks), so threads
    that come and go (one per HTTP connection) leave nothing behind. */
 static void grav_thread_end(void) {
+    /* Biased RC: merge anything other threads queued for us, then leave the
+       registry so a later enqueuer merges our objects directly instead of
+       looking for a thread that is gone. Loop in case more arrives mid-exit. */
+    GravBrc* b = grav_brc;
+    if (b) {
+        for (;;) {
+            grav_brc_drain();
+            pthread_mutex_lock(&grav_brc_reglock);
+            pthread_mutex_lock(&b->mu);
+            if (b->qn == 0) {
+                b->gone = 1;
+                GravBrc** pp = &grav_brc_reg;
+                while (*pp && *pp != b) pp = &(*pp)->rnext;
+                if (*pp) *pp = b->rnext;
+                pthread_mutex_unlock(&b->mu);
+                pthread_mutex_unlock(&grav_brc_reglock);
+                break;
+            }
+            pthread_mutex_unlock(&b->mu);
+            pthread_mutex_unlock(&grav_brc_reglock);
+        }
+        pthread_mutex_destroy(&b->mu);
+        free(b->q);
+        free(b);
+        grav_brc = 0;
+    }
     grav_pool_drain(0);
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);  /* counted in Thread.start */
     free(grav_pool); grav_pool = 0; grav_pool_cap = 0;
@@ -1727,6 +1907,7 @@ static void grav_task_exec(GravTask* t) {
     if (t->state != 0) { pthread_mutex_unlock(&t->mu); return; }   /* someone else has it */
     t->state = 1;
     pthread_mutex_unlock(&t->mu);
+    grav_brc_drain();   /* a safe point: merge anything queued for this thread */
     /* Run under a handler of our own so an escaping exception is captured into
        the task instead of unwinding whatever this thread was doing. */
     int nf = grav_nframes;
@@ -1806,6 +1987,7 @@ static void* grav_await(GravTask* t) {
     while (t->state != 2) pthread_cond_wait(&t->cv, &t->mu);
     t->awaited = 1;
     pthread_mutex_unlock(&t->mu);
+    grav_brc_drain();   /* a safe point: merge objects a worker queued for us */
     if (t->failed) {
         grav_exc_restore(t->exc);
         grav_retain(grav_current_exc.value);  /* the task keeps its copy too */

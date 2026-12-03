@@ -12,6 +12,14 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Biased reference counting. In a multithreaded program, the thread that owns an
+  object now updates its reference count without atomic instructions; only other
+  threads use atomics, queuing the object back to its owner to reconcile a
+  cross-thread release. An object touched only by its creating thread therefore
+  pays no atomic cost even while other threads run, while objects shared across
+  threads stay correct (validated under ThreadSanitizer). Objects a `weak`
+  reference may point at keep a fully atomic count so weak loads stay safe.
+  Behaviour is unchanged; single-threaded programs are unaffected.
 - Escape analysis for stack allocation. An object created with `new` that the
   compiler can prove never escapes its function — not returned, stored in a field,
   global or collection, captured by a closure, or passed anywhere that keeps it —

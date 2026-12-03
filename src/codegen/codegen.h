@@ -242,6 +242,15 @@ private:
     // destructor (still no base): its stack storage is disposed with
     // grav_free_obj (destructor + field release, no deallocation) at scope end.
     bool classStackDisposable(const std::string &fq) const;
+    // Biased reference counting: an object may use the owning-thread fast path only
+    // if no `weak` reference can ever point to it, so weak loads (which run on other
+    // threads) never race the owner. True iff the class is never the target type of
+    // any `weak` field anywhere in the program (directly, via a base, or via an
+    // implemented interface). Computed once, whole-program.
+    bool classBiasable(const std::string &fq) const;
+    mutable std::set<std::string> weakableClasses_;  // classes a weak ref may target
+    mutable bool weakableComputed_ = false;
+    mutable bool biasingDisabled_ = false;           // give up biasing entirely (conservative)
     bool ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const;
     bool selfEscapes(const MethodInfo *mi) const;
     // Whether the parameter named `paramName` can escape the function/method body

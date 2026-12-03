@@ -127,6 +127,10 @@ public:
     const std::vector<GravError> &build(Program &program);
     const std::vector<GravError> &errors() const { return errors_; }
 
+    // All registered classes, for whole-program analyses (e.g. which classes can
+    // ever be the target of a `weak` reference).
+    const std::unordered_map<std::string, ClassInfo> &allClasses() const { return classes_; }
+    const std::unordered_map<std::string, StructInfo> &allStructs() const { return structs_; }
     bool isClass(const std::string &fq) const { return classes_.count(fq) != 0; }
     bool isInterface(const std::string &fq) const { return interfaces_.count(fq) != 0; }
     bool isStruct(const std::string &fq) const { return structs_.count(fq) != 0; }
