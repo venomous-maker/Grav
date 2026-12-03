@@ -12,6 +12,16 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Escape analysis for stack allocation. An object created with `new` that the
+  compiler can prove never escapes its function — not returned, stored in a field,
+  global or collection, captured by a closure, or passed anywhere that keeps it —
+  is placed on the C stack instead of the heap, with no allocation and no
+  reference-count traffic for the object itself. Covers objects held in a local
+  and non-escaping temporaries, including classes with reference fields, a
+  destructor or a single base class (disposed in place at scope end); borrowed
+  arguments and reference-returning methods no longer force an object onto the
+  heap. Behaviour is unchanged: destructors still run at the same points.
+
 ## 1.14.0 (2026-11-28)
 
 - Twelve standard-library modules, each with a page under docs/std and tests checked against a

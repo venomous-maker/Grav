@@ -86,6 +86,10 @@ A few details:
 
 - A temporary used only inside an expression (`makeThing().name`) lives until
   the end of the statement.
+- An object that never leaves the function where it is created — not returned,
+  stored or captured anywhere — is placed on the stack rather than the heap: no
+  allocation, and nothing to count. Its destructor still runs at the same moment.
+  You never see the difference; it is purely faster.
 - Counts are updated atomically, so objects can be shared between threads.
 - Long chains, like a linked list with a million nodes, are freed without deep
   recursion.

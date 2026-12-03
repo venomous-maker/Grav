@@ -133,6 +133,18 @@ inlines. A stack trace through a shared method names the instance with `*`
 function value is the pair `{code, environment}`, and the environment is reference
 counted.
 
+**Stack allocation.** The compiler analyses where each `new` object can end up.
+One it can prove never leaves its function — not returned, not stored in a field,
+global or collection, not captured by a closure, not passed anywhere that keeps it
+— is given storage on the C stack instead of a heap allocation, with no
+reference-count traffic for the object itself. Its destructor still runs at the
+same point (scope end, or an exception on the way out), and its own reference
+fields are released there as usual. This applies to objects held in a local and to
+temporaries that live only inside one expression, including classes that have
+fields, a destructor or a single base class; anything the analysis cannot prove
+stays on the heap. The optimisation is invisible: programs behave exactly as the
+reference-counting rules in [Memory](15-memory.md) describe.
+
 **Data enums.** An abstract base class plus one class per variant; `match` checks
 a tag and casts.
 
@@ -161,9 +173,12 @@ file and line numbers. A directive names the file only when it changes
   bookkeeping, which costs a little on every call.
 - Method calls that cannot be overridden are direct and can be inlined. Virtual and
   interface calls cost one indirect call.
-- Each object is one allocation. Reference counting adds an increment or
+- Each heap object is one allocation. Reference counting adds an increment or
   decrement when a reference is stored or dropped; the compiler skips the ones it
   can prove unnecessary.
+- An object that provably never escapes its function skips the heap entirely: it
+  lives on the stack with no allocation and no reference counting (see *Stack
+  allocation* above).
 - String building with `+` chains and interpolation allocates once per
   expression. For text built in a loop, use `StringBuilder`.
 - `HashMap` lookups are O(1) on average. `Map` is a plain list, meant for small maps.
