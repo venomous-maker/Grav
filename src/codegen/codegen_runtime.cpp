@@ -339,6 +339,20 @@ static inline struct GravIface grav_iface_retain(struct GravIface i) { grav_reta
 static inline void grav_iface_release(struct GravIface i) { grav_release(i.obj); }
 /* Unwind release functions (see grav_uw_push), by the local's C type. */
 static GRAV_UNUSED void grav_uw_obj(void* p) { grav_release(*(void**)p); }
+/* A stack-promoted object (see escape analysis): dispose it (destructor + field
+   release, once) without freeing — its storage is the C frame's, not the heap's. */
+static GRAV_UNUSED void grav_uw_stack(void* p) { grav_free_obj(*(void**)p); }
+/* A stack-promoted object whose constructor threw: release the fields it managed
+   to set (destructor skipped — never fully built), no free, once. */
+static GRAV_UNUSED void grav_uw_stack_unbuilt(void* p) {
+    void* o = *(void**)p;
+    long long v = __atomic_load_n(&((struct GravObject*)o)->__rc, __ATOMIC_ACQUIRE);
+    if (!(v & GRAV_RC_DEAD)) {
+        __atomic_fetch_or(&((struct GravObject*)o)->__rc, GRAV_RC_DEAD, __ATOMIC_ACQ_REL);
+        const GravTypeInfo* t = ((struct GravObject*)o)->__type;
+        if (t && t->fields) t->fields(o);
+    }
+}
 static GRAV_UNUSED void grav_uw_fn(void* p) { grav_fn_release(*(GravFn*)p); }
 static GRAV_UNUSED void grav_uw_iface(void* p) { grav_iface_release(*(struct GravIface*)p); }
 

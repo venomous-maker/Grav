@@ -227,6 +227,29 @@ private:
     bool releaseFree(const MethodInfo *mi) const;
     bool releaseFreeCall(const CallExpr &call) const;      // the call's target is such a method
     mutable std::map<const MethodInfo *, int> releaseFreeCache_; // 1 yes, 2 no, 3 being worked out
+    // Escape analysis for stack-promoting non-escaping `new` objects. A `let`
+    // local bound to `new T(...)` is given C stack storage instead of a heap
+    // allocation when T is "trivial" (no base, no destructor, no reference
+    // fields, a constructor that does not let `self` escape) and the local
+    // provably never escapes its function. Anything unproven stays on the heap.
+    void planStackPromotion(const Block &body);
+    bool classStackTrivial(const std::string &fq) const;
+    // Like classStackTrivial but the class may own references and/or have a
+    // destructor (still no base): its stack storage is disposed with
+    // grav_free_obj (destructor + field release, no deallocation) at scope end.
+    bool classStackDisposable(const std::string &fq) const;
+    bool ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const;
+    bool selfEscapes(const MethodInfo *mi) const;
+    // Whether `self` (isRef matches SelfExpr) or a named local (isRef matches the
+    // NameExpr) can escape `body`. `refName` is the identifier as it would appear
+    // in inline C. Conservative: anything not recognised as safe is an escape.
+    bool refEscapes(const Block &body, const std::function<bool(const Expr &)> &isRef,
+                    const std::string &refName) const;
+    std::set<const LetStmt *> stackPromote_;                   // lets to allocate on the stack (no cleanup)
+    std::set<const LetStmt *> stackDispose_;                   // stack lets disposed at scope end
+    mutable std::map<const MethodInfo *, int> selfEscapeCache_; // 1 escapes, 2 no, 3 in progress
+    mutable std::map<std::string, int> classTrivialCache_;      // 1 trivial, 2 not
+    int stackCounter_ = 0;
     mutable const Expr *ownedRoot_ = nullptr; // emitOwned: this producer transfers, no autorelease
     int poolCounter_ = 0;
     std::vector<std::string> loopMarks_;      // release-list depth before each enclosing loop

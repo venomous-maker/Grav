@@ -72,6 +72,48 @@ void CodeGen::emitStmt(const Stmt &stmt) {
         bool vol = volatileNames_.count(s->name) && !t.isArray() &&
                    !(t.isNamed() && (reg_->isStruct(t.name) || reg_->isInterface(t.name))) &&
                    !t.isBinary();
+        bool stkTrivial = stackPromote_.count(s) != 0;
+        bool stkDispose = stackDispose_.count(s) != 0;
+        if (stkTrivial || stkDispose) {
+            // A non-escaping `new T(...)`: give it C stack storage instead of a
+            // heap allocation (see refEscapes). A trivial T (no references, no
+            // destructor) needs no scope-end work; otherwise the storage is
+            // disposed with grav_free_obj (destructor + field release, no free).
+            auto *ne = static_cast<const NewExpr *>(s->init.get());
+            const std::string &fq = ne->className;
+            const ClassInfo *ci = reg_->cls(fq);
+            std::string S = structName(fq);
+            std::string stor = "__stk" + std::to_string(stackCounter_++);
+            bool hasInit = ci && ne->ctorIndex >= 0 && ne->ctorIndex < static_cast<int>(ci->ctors.size());
+            line(S + " " + stor + " = {0};");
+            if (ci && !ci->slots.empty()) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
+            else line(stor + ".__vt = 0;");
+            line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
+            line(stor + ".__rc = 1;");
+            line(cTy(t) + (vol ? " volatile " : " ") + s->name + " = &" + stor + ";");
+            if (hasInit) {
+                std::vector<TypeRef> params;
+                for (const auto &p : ci->ctors[ne->ctorIndex]->params) params.push_back(p.type);
+                std::string args;
+                for (size_t i = 0; i < ne->args.size(); ++i)
+                    args += ", " + ((i < params.size()) ? emitStable(*ne->args[i], params[i])
+                                                         : emitExpr(*ne->args[i]));
+                // A throwing constructor releases the fields it set (no free).
+                if (stkDispose) line("grav_uw_push((void*)&" + s->name + ", grav_uw_stack_unbuilt);");
+                line(ctorInitCName(fq, ne->ctorIndex) + "(&" + stor + args + ");");
+                if (stkDispose) line("grav_uw_top--;");
+            }
+            if (stkDispose) {
+                // Dispose at scope end (and on a later throw): no deallocation.
+                bool reg = restOfBlockMayThrow(*s);
+                if (reg) line("grav_uw_push((void*)&" + s->name + ", grav_uw_stack);");
+                cleanups_.push_back({Cleanup::Code, "", nullptr,
+                                     std::string(reg ? "grav_uw_top--; " : "") +
+                                         "grav_free_obj((void*)" + s->name + ");"});
+            }
+            endTemps(temps);
+            return;
+        }
         if (refKind(t) != RefKind::None) {
             // An owning local: +1 now, released when its scope ends.
             line(cTy(t) + (vol ? " volatile " : " ") + s->name + " = " + emitOwned(*s->init, t) + ";");

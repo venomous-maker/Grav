@@ -472,6 +472,7 @@ void CodeGen::beginBody(const Block &body) {
         fnPoolMark_ = "__fn_ap" + std::to_string(poolCounter_++);
         line("size_t " + fnPoolMark_ + " = grav_pool_top;");
     }
+    planStackPromotion(body);
 }
 
 // ---------------------------------------------------------------------------

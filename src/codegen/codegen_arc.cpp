@@ -685,4 +685,212 @@ void CodeGen::emitBodyEndCleanups() {
     if (!fnPoolMark_.empty()) line("grav_pool_drain(" + fnPoolMark_ + ");");
 }
 
+// ---------------------------------------------------------------------------
+// Escape analysis: stack-promote non-escaping `new` objects.
+// ---------------------------------------------------------------------------
+namespace {
+// Whether `name` appears as a whole identifier token in C `code`.
+bool tokenIn(const std::string &code, const std::string &name) {
+    if (name.empty()) return false;
+    for (size_t pos = 0; (pos = code.find(name, pos)) != std::string::npos; pos += name.size()) {
+        bool lb = pos == 0 || !(std::isalnum((unsigned char)code[pos - 1]) || code[pos - 1] == '_');
+        size_t end = pos + name.size();
+        bool rb = end >= code.size() || !(std::isalnum((unsigned char)code[end]) || code[end] == '_');
+        if (lb && rb) return true;
+    }
+    return false;
+}
+} // namespace
+
+bool CodeGen::refEscapes(const Block &body, const std::function<bool(const Expr &)> &isRef,
+                         const std::string &refName) const {
+    // Inline C can name the reference in text we cannot see as an expression.
+    bool cMention = false;
+    visitBlockExprs(const_cast<Block &>(body), [&](Expr &e) {
+        if (auto *cb = as<const CBlockExpr>(&e))
+            if (tokenIn(cb->code, refName)) cMention = true;
+    });
+    if (cMention) return true;
+
+    struct Scan {
+        const CodeGen *g;
+        const std::function<bool(const Expr &)> &isRef;
+        bool escaped = false;
+        bool hasRef(const Expr *e) { // the reference appears anywhere under e
+            if (!e) return false;
+            bool found = false;
+            visitExpr(const_cast<Expr &>(*e), [&](Expr &s) { if (isRef(s)) found = true; });
+            return found;
+        }
+        void expr(const Expr *e) {
+            if (!e || escaped) return;
+            if (isRef(*e)) { escaped = true; return; } // used bare, in an unrecognised position
+            if (auto *m = as<const MemberExpr>(e)) {
+                if (m->object && isRef(*m->object)) {
+                    // `ref.member`: a method taken as a value captures the reference.
+                    if (m->bound || m->kind == MemberKind::MethodRef) escaped = true;
+                    return; // plain field access: the reference itself does not leave
+                }
+                expr(m->object.get());
+                return;
+            }
+            if (auto *c = as<const CallExpr>(e)) {
+                if (auto *mm = as<const MemberExpr>(c->callee.get()); mm && mm->object && isRef(*mm->object)) {
+                    // `ref.method(args)` — safe only if the method keeps `self`
+                    // and the result cannot itself be the reference.
+                    if (c->kind != CallKind::InstanceMethod || c->ifaceDispatch) { escaped = true; return; }
+                    const MethodInfo *mi = g->reg_->findMethod(c->ownerClass, c->methodName);
+                    if (!mi || g->selfEscapes(mi)) { escaped = true; return; }
+                    RefKind rk = g->refKind(c->type);
+                    if (rk == RefKind::Obj || rk == RefKind::Iface || rk == RefKind::Any) { escaped = true; return; }
+                    for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                    return;
+                }
+                expr(c->callee.get());
+                for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                return;
+            }
+            if (auto *b = as<const BinaryExpr>(e)) {
+                // A pointer comparison reads the reference without letting it leave.
+                if ((b->op == BinaryOp::Eq || b->op == BinaryOp::NotEq) && b->overloadMethod.empty()) {
+                    if (!(b->left && isRef(*b->left))) expr(b->left.get());
+                    if (!(b->right && isRef(*b->right))) expr(b->right.get());
+                    return;
+                }
+                expr(b->left.get());
+                expr(b->right.get());
+                return;
+            }
+            // Anything else: if the reference is anywhere inside, call it an escape.
+            if (hasRef(e)) escaped = true;
+        }
+        void stmt(const Stmt *s) {
+            if (!s || escaped) return;
+            if (auto *x = as<const LetStmt>(s)) expr(x->init.get());
+            else if (auto *x = as<const AssignStmt>(s)) { expr(x->target.get()); expr(x->value.get()); }
+            else if (auto *x = as<const ExprStmt>(s)) expr(x->expr.get());
+            else if (auto *x = as<const ReturnStmt>(s)) expr(x->value.get());
+            else if (auto *x = as<const ThrowStmt>(s)) expr(x->value.get());
+            else if (auto *x = as<const IfStmt>(s)) { expr(x->cond.get()); block(x->thenBlock); stmt(x->elseStmt.get()); }
+            else if (auto *x = as<const WhileStmt>(s)) { expr(x->cond.get()); block(x->body); }
+            else if (auto *x = as<const DoWhileStmt>(s)) { expr(x->cond.get()); block(x->body); }
+            else if (auto *x = as<const ForStmt>(s)) { stmt(x->init.get()); expr(x->cond.get()); stmt(x->update.get()); block(x->body); }
+            else if (auto *x = as<const ForInStmt>(s)) { expr(x->lo.get()); expr(x->hi.get()); expr(x->step.get()); block(x->body); }
+            else if (auto *x = as<const BlockStmt>(s)) block(x->block);
+            else if (auto *x = as<const SwitchStmt>(s)) {
+                expr(x->subject.get());
+                for (const auto &c : x->cases) block(c.body);
+                block(x->defaultBody);
+            } else if (auto *x = as<const TryStmt>(s)) {
+                block(x->tryBlock);
+                for (const auto &c : x->catches) block(c.block);
+                block(x->finallyBlock);
+            } else if (auto *x = as<const DeferStmt>(s)) block(x->body);
+            else {
+                // Unknown statement kind: be safe — any appearance is an escape.
+                visitStmt(const_cast<Stmt &>(*s), [](Stmt &) {}, [&](Expr &ex) { if (isRef(ex)) escaped = true; });
+            }
+        }
+        void block(const Block &b) {
+            for (const auto &s : b.statements) { stmt(s.get()); if (escaped) return; }
+        }
+    } sc{this, isRef};
+    sc.block(body);
+    return sc.escaped;
+}
+
+bool CodeGen::selfEscapes(const MethodInfo *mi) const {
+    if (!mi || mi->isStatic || mi->isAbstract || !mi->decl || !mi->hasBody) return true;
+    if (auto it = selfEscapeCache_.find(mi); it != selfEscapeCache_.end())
+        return it->second == 1; // 2 (no) or 3 (in progress): assume non-escaping for now
+    selfEscapeCache_[mi] = 3;
+    bool esc = refEscapes(
+        mi->decl->body, [](const Expr &e) { return as<const SelfExpr>(&e) != nullptr; }, "self");
+    selfEscapeCache_[mi] = esc ? 1 : 2;
+    return esc;
+}
+
+bool CodeGen::classStackDisposable(const std::string &fq) const {
+    const ClassInfo *ci = reg_->cls(fq);
+    if (!ci || ci->isAbstract || !ci->baseClass.empty() || !ci->extraBases.empty()) return false;
+    // A promoted instance can never be part of a cycle (nothing heap can point
+    // back at stack storage without the object escaping), so owning references
+    // and a destructor are fine: scope-end disposes with grav_free_obj.
+    return !classStackTrivial(fq); // the trivial (no refs, no dtor) case is the fast path
+}
+
+bool CodeGen::ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const {
+    if (!ci) return true;
+    if (ctorIndex < 0 || ctorIndex >= static_cast<int>(ci->ctors.size())) return false; // no body
+    const ConstructorDecl *cd = ci->ctors[ctorIndex];
+    if (!cd) return false;
+    return refEscapes(
+        cd->body, [](const Expr &e) { return as<const SelfExpr>(&e) != nullptr; }, "self");
+}
+
+bool CodeGen::classStackTrivial(const std::string &fq) const {
+    if (auto it = classTrivialCache_.find(fq); it != classTrivialCache_.end()) return it->second == 1;
+    classTrivialCache_[fq] = 2;
+    bool ok = false;
+    const ClassInfo *ci = reg_->cls(fq);
+    if (ci && !ci->isAbstract && ci->baseClass.empty() && ci->extraBases.empty() &&
+        reg_->findDestructor(fq).empty()) {
+        ok = true;
+        for (const auto &f : collectFields(fq))
+            if (refKind(f.type) != RefKind::None) { ok = false; break; }
+    }
+    classTrivialCache_[fq] = ok ? 1 : 2;
+    return ok;
+}
+
+void CodeGen::planStackPromotion(const Block &body) {
+    stackPromote_.clear();
+    stackDispose_.clear();
+    std::vector<const LetStmt *> candidates;
+    std::function<void(const Stmt *)> walk;
+    std::function<void(const Block &)> walkB = [&](const Block &b) {
+        for (const auto &s : b.statements) walk(s.get());
+    };
+    walk = [&](const Stmt *s) {
+        if (!s) return;
+        if (auto *x = as<const LetStmt>(s)) {
+            if (auto *ne = as<const NewExpr>(x->init.get()))
+                if (!x->quietUnused && refKind(x->resolvedType) == RefKind::Obj &&
+                    x->resolvedType.isNamed() && x->resolvedType.name == ne->className &&
+                    !volatileNames_.count(x->name) &&
+                    (classStackTrivial(ne->className) || classStackDisposable(ne->className)) &&
+                    !ctorEscapesSelf(reg_->cls(ne->className), ne->ctorIndex))
+                    candidates.push_back(x);
+        }
+        // Recurse into nested blocks, but not into lambda bodies (their own units).
+        if (auto *x = as<const BlockStmt>(s)) walkB(x->block);
+        else if (auto *x = as<const IfStmt>(s)) { walkB(x->thenBlock); walk(x->elseStmt.get()); }
+        else if (auto *x = as<const WhileStmt>(s)) walkB(x->body);
+        else if (auto *x = as<const DoWhileStmt>(s)) walkB(x->body);
+        else if (auto *x = as<const ForStmt>(s)) walkB(x->body);
+        else if (auto *x = as<const ForInStmt>(s)) walkB(x->body);
+        else if (auto *x = as<const SwitchStmt>(s)) {
+            for (const auto &c : x->cases) walkB(c.body);
+            walkB(x->defaultBody);
+        } else if (auto *x = as<const TryStmt>(s)) {
+            walkB(x->tryBlock);
+            for (const auto &c : x->catches) walkB(c.block);
+            walkB(x->finallyBlock);
+        } else if (auto *x = as<const DeferStmt>(s)) walkB(x->body);
+    };
+    walkB(body);
+    for (const LetStmt *cand : candidates) {
+        const std::string nm = cand->name;
+        auto isLocal = [&](const Expr &e) {
+            auto *n = as<const NameExpr>(&e);
+            return n && n->name == nm && n->resolvedGlobal.empty();
+        };
+        if (!refEscapes(body, isLocal, nm)) {
+            auto *ne = static_cast<const NewExpr *>(cand->init.get());
+            if (classStackTrivial(ne->className)) stackPromote_.insert(cand);
+            else stackDispose_.insert(cand);
+        }
+    }
+}
+
 } // namespace grav
