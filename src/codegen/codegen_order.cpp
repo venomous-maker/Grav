@@ -6,6 +6,7 @@
 // a statement expression where the expression is a condition or runs only
 // sometimes (emitOrdered).
 #include "codegen/codegen.h"
+#include "codegen/mangle.h"
 
 namespace grav {
 
@@ -67,6 +68,17 @@ void CodeGen::orderOperands(const std::vector<const Expr *> &ops, std::vector<co
         const Expr *x = ops[i];
         const TypeRef &t = x->type;
         bool last = i + 1 == ops.size();
+        // A stack-promotable `new T(...)` temporary must be hoisted so its storage
+        // is declared before the expression. When the operands are not `ordered`,
+        // this temporary is the only operand that can run code and no other operand
+        // reads order-sensitive state, so hoisting it ahead of the pure operands is
+        // observationally identical. (When `ordered`, the normal call path below
+        // already hoists it in evaluation order.)
+        if (auto *ne = as<const NewExpr>(x); ne && !ordered && stackTemp_.count(ne)) {
+            collectHoists(x, out);
+            out.push_back(x);
+            continue;
+        }
         if (!ordered || t.isVoid() || t.isSlice() || (last && !hoistLast)) { collectHoists(x, out); continue; }
         if (exprMayCall(x)) {
             collectHoists(x, out);
@@ -182,6 +194,40 @@ std::vector<std::string> CodeGen::emitHoists(const std::vector<const Expr *> &hs
     for (const Expr *h : hs) {
         if (exprOverride_.count(h)) continue;
         std::string t = "grav_tmp" + std::to_string(throwCounter_++);
+        // A non-escaping `new T(...)` temporary (trivial T) gets C stack storage
+        // in place of a heap allocation; its arguments evaluate exactly where the
+        // heap hoist would have run them, so evaluation order is unchanged. The
+        // storage is reclaimed with the enclosing C block (trivial T needs no
+        // destructor or field release).
+        if (auto *ne = as<const NewExpr>(h)) {
+            if (auto sit = stackTemp_.find(ne); sit != stackTemp_.end()) {
+                const std::string &fq = ne->className;
+                const ClassInfo *ci = reg_->cls(fq);
+                std::string stor = sit->second; // copy: inner emits may clear stackTemp_
+                bool hasInit = ci && ne->ctorIndex >= 0 &&
+                               ne->ctorIndex < static_cast<int>(ci->ctors.size());
+                line(structName(fq) + " " + stor + " = {0};");
+                if (ci && !ci->slots.empty()) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
+                else line(stor + ".__vt = 0;");
+                line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
+                line(stor + ".__rc = 1;");
+                for (const auto &f : collectFields(fq))
+                    cur_->append(stringDefaults(stor + "." + memberCName(f.name), f.type));
+                if (hasInit) {
+                    std::vector<TypeRef> params;
+                    for (const auto &p : ci->ctors[ne->ctorIndex]->params) params.push_back(p.type);
+                    std::string args;
+                    for (size_t i = 0; i < ne->args.size(); ++i)
+                        args += ", " + ((i < params.size()) ? emitStable(*ne->args[i], params[i])
+                                                            : emitExpr(*ne->args[i]));
+                    line(ctorInitCName(fq, ne->ctorIndex) + "(&" + stor + args + ");");
+                }
+                line(cTy(h->type) + " " + t + " = &" + stor + ";");
+                exprOverride_[h] = t;
+                temps.push_back(t);
+                continue;
+            }
+        }
         line(cTy(h->type) + " " + t + " = " + hoistValue(*h) + ";");
         exprOverride_[h] = t;
         temps.push_back(t);
@@ -192,6 +238,7 @@ std::vector<std::string> CodeGen::emitHoists(const std::vector<const Expr *> &hs
 // Hoisted values are borrowed (fresh results sit on the release list), so the
 // temporaries need no freeing.
 std::vector<std::string> CodeGen::hoistTemps(const Expr *root) {
+    planStackTemps(root);
     std::vector<const Expr *> hs;
     collectHoists(root, hs);
     return emitHoists(hs);
@@ -202,6 +249,7 @@ std::vector<std::string> CodeGen::hoistTemps(const Expr *root) {
 // (it may be a +1 reference stored as is), and neither is an array, struct or
 // raw buffer the target writes into (the value's code may move the buffer).
 std::vector<std::string> CodeGen::hoistAssignTemps(const Expr &target, const Expr *value) {
+    planStackTemps(value);
     std::vector<const Expr *> ops, hs;
     auto refBase = [&](const Expr *b) {
         if (refKind(b->type) == RefKind::Obj || refKind(b->type) == RefKind::Iface)

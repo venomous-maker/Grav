@@ -249,6 +249,17 @@ private:
     // in inline C. Conservative: anything not recognised as safe is an escape.
     bool refEscapes(const Block &body, const std::function<bool(const Expr &)> &isRef,
                     const std::string &refName) const;
+    // Same walk restricted to a single expression tree (used for temporaries,
+    // whose only uses are inside the expression that creates them).
+    bool refEscapesExpr(const Expr &root, const std::function<bool(const Expr &)> &isRef,
+                        const std::string &refName) const;
+    bool refEscapesImpl(const Block *body, const Expr *root,
+                        const std::function<bool(const Expr &)> &isRef,
+                        const std::string &refName) const;
+    // Plan stack promotion of non-escaping `new T(...)` temporaries inside `root`
+    // (fills stackTemp_); called by hoistTemps with each statement's root expr.
+    void planStackTemps(const Expr *root);
+    std::map<const NewExpr *, std::string> stackTemp_;         // temp new-expr -> stack storage name
     std::set<const LetStmt *> stackPromote_;                   // lets to allocate on the stack (no cleanup)
     std::set<const LetStmt *> stackDispose_;                   // stack lets disposed at scope end
     mutable std::map<const MethodInfo *, int> selfEscapeCache_; // 1 escapes, 2 no, 3 in progress

@@ -703,15 +703,21 @@ bool tokenIn(const std::string &code, const std::string &name) {
 }
 } // namespace
 
-bool CodeGen::refEscapes(const Block &body, const std::function<bool(const Expr &)> &isRef,
-                         const std::string &refName) const {
-    // Inline C can name the reference in text we cannot see as an expression.
-    bool cMention = false;
-    visitBlockExprs(const_cast<Block &>(body), [&](Expr &e) {
-        if (auto *cb = as<const CBlockExpr>(&e))
-            if (tokenIn(cb->code, refName)) cMention = true;
-    });
-    if (cMention) return true;
+bool CodeGen::refEscapesImpl(const Block *body, const Expr *root,
+                             const std::function<bool(const Expr &)> &isRef,
+                             const std::string &refName) const {
+    // Inline C can name a reference (self or a local) in text we cannot see as
+    // an expression. An anonymous temporary (empty refName) cannot be named.
+    if (!refName.empty()) {
+        bool cMention = false;
+        auto scanC = [&](Expr &e) {
+            if (auto *cb = as<const CBlockExpr>(&e))
+                if (tokenIn(cb->code, refName)) cMention = true;
+        };
+        if (body) visitBlockExprs(const_cast<Block &>(*body), scanC);
+        else if (root) visitExpr(const_cast<Expr &>(*root), scanC);
+        if (cMention) return true;
+    }
 
     struct Scan {
         const CodeGen *g;
@@ -849,8 +855,19 @@ bool CodeGen::refEscapes(const Block &body, const std::function<bool(const Expr 
             for (const auto &s : b.statements) { stmt(s.get()); if (escaped) return; }
         }
     } sc{this, isRef};
-    sc.block(body);
+    if (body) sc.block(*body);
+    else if (root) sc.expr(root);
     return sc.escaped;
+}
+
+bool CodeGen::refEscapes(const Block &body, const std::function<bool(const Expr &)> &isRef,
+                         const std::string &refName) const {
+    return refEscapesImpl(&body, nullptr, isRef, refName);
+}
+
+bool CodeGen::refEscapesExpr(const Expr &root, const std::function<bool(const Expr &)> &isRef,
+                             const std::string &refName) const {
+    return refEscapesImpl(nullptr, &root, isRef, refName);
 }
 
 bool CodeGen::selfEscapes(const MethodInfo *mi) const {
@@ -975,6 +992,32 @@ void CodeGen::planStackPromotion(const Block &body) {
             if (classStackTrivial(ne->className)) stackPromote_.insert(cand);
             else stackDispose_.insert(cand);
         }
+    }
+}
+
+void CodeGen::planStackTemps(const Expr *root) {
+    stackTemp_.clear();
+    if (!root) return;
+    // Candidate `new T(...)` temporaries anywhere under `root` except `root`
+    // itself (a bare new as a statement's whole value is handled by that
+    // statement, e.g. the LetStmt stack path). Temporaries have no cleanup, so
+    // promotion is limited to trivial classes (no base-only, no destructor, no
+    // reference fields); the storage is reclaimed with the enclosing C block.
+    std::vector<const NewExpr *> cands;
+    visitExpr(const_cast<Expr &>(*root), [&](Expr &e) {
+        if (auto *ne = as<const NewExpr>(&e))
+            if (static_cast<const Expr *>(ne) != root) cands.push_back(ne);
+    });
+    for (const NewExpr *ne : cands) {
+        const ClassInfo *ci = reg_->cls(ne->className);
+        bool hasInit = ci && ne->ctorIndex >= 0 && ne->ctorIndex < static_cast<int>(ci->ctors.size());
+        bool baseOk = !ci || ci->baseClass.empty() || hasInit;
+        if (!baseOk || !classStackTrivial(ne->className) || ctorEscapesSelf(ci, ne->ctorIndex))
+            continue;
+        // Must not escape the expression that creates it. refEscapesExpr also
+        // rejects a temporary captured by a lambda or named in inline C.
+        if (!refEscapesExpr(*root, [&](const Expr &e) { return &e == static_cast<const Expr *>(ne); }, ""))
+            stackTemp_[ne] = "__stk" + std::to_string(stackCounter_++);
     }
 }
 
