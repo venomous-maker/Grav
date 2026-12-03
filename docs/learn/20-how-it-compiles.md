@@ -70,7 +70,10 @@ area=9 total=18
 struct Square {
     const void* __vt;              /* the method table */
     const GravTypeInfo* __type;    /* run-time type information */
-    long long __rc;                /* the reference count */
+    long long __rc;                /* weak count and cycle-collector flags */
+    unsigned int __owner;          /* the owning thread (biased reference counting) */
+    unsigned int __local;          /* the owner's strong count, updated without atomics */
+    long long __shared;            /* other threads' strong count (atomic) */
     double side;
 };
 

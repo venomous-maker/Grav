@@ -114,7 +114,7 @@ void CodeGen::emitStmt(const Stmt &stmt) {
             if (ci && !ci->slots.empty()) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
             else line(stor + ".__vt = 0;");
             line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
-            line(stor + ".__rc = 1;");
+            line(stor + ".__owner = grav_my_tid(); " + stor + ".__local = 1;");
             // String fields start empty (never null), exactly as grav_zalloc +
             // _new would set them before the constructor runs.
             for (const auto &f : collectFields(fq))

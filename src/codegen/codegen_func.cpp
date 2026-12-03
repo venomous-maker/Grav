@@ -225,7 +225,10 @@ void CodeGen::emitConstructorAt(const ClassDecl &cls, const ConstructorDecl *cto
         defs_ += "    self->__vt = 0;\n";
     }
     defs_ += "    self->__type = &" + mangle(cls.fqName) + "_typeinfo;\n";
-    defs_ += "    self->__rc = 1;\n"; // the creator's reference
+    defs_ += "    self->__rc = 0;\n";
+    defs_ += "    self->__owner = grav_my_tid();\n"; // the creating thread owns the biased count
+    defs_ += "    self->__local = 1;\n";             // the creator's reference
+    defs_ += "    self->__shared = 0;\n";
     for (const auto &f : collectFields(cls.fqName))
         defs_ += stringDefaults("self->" + memberCName(f.name), f.type);
 

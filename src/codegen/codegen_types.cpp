@@ -518,6 +518,9 @@ void CodeGen::emitStruct(const std::string &classFq) {
     structs_ += "    const void* __vt;\n";
     structs_ += "    const GravTypeInfo* __type;\n";
     structs_ += "    long long __rc;\n";
+    structs_ += "    unsigned int __owner;\n";
+    structs_ += "    unsigned int __local;\n";
+    structs_ += "    long long __shared;\n";
     for (const auto &f : collectFields(classFq)) {
         structs_ += "    " + cTy(f.type) + " " + memberCName(f.name) + ";\n";
     }

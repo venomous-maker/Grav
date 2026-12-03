@@ -210,7 +210,7 @@ std::vector<std::string> CodeGen::emitHoists(const std::vector<const Expr *> &hs
                 if (ci && !ci->slots.empty()) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
                 else line(stor + ".__vt = 0;");
                 line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
-                line(stor + ".__rc = 1;");
+                line(stor + ".__owner = grav_my_tid(); " + stor + ".__local = 1;");
                 for (const auto &f : collectFields(fq))
                     cur_->append(stringDefaults(stor + "." + memberCName(f.name), f.type));
                 if (hasInit) {
