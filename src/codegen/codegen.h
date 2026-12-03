@@ -240,6 +240,10 @@ private:
     bool classStackDisposable(const std::string &fq) const;
     bool ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const;
     bool selfEscapes(const MethodInfo *mi) const;
+    // Whether the parameter named `paramName` can escape the function/method body
+    // (same walk as refEscapes). Lets a non-escaping local be passed as a borrowed
+    // argument to such a function without forcing it onto the heap.
+    bool paramEscapes(const Block &body, const std::string &paramName) const;
     // Whether `self` (isRef matches SelfExpr) or a named local (isRef matches the
     // NameExpr) can escape `body`. `refName` is the identifier as it would appear
     // in inline C. Conservative: anything not recognised as safe is an escape.
@@ -248,6 +252,7 @@ private:
     std::set<const LetStmt *> stackPromote_;                   // lets to allocate on the stack (no cleanup)
     std::set<const LetStmt *> stackDispose_;                   // stack lets disposed at scope end
     mutable std::map<const MethodInfo *, int> selfEscapeCache_; // 1 escapes, 2 no, 3 in progress
+    mutable std::map<std::string, int> paramEscapeCache_;       // body-ptr+name -> 1 esc, 2 no, 3 in progress
     mutable std::map<std::string, int> classTrivialCache_;      // 1 trivial, 2 not
     int stackCounter_ = 0;
     mutable const Expr *ownedRoot_ = nullptr; // emitOwned: this producer transfers, no autorelease

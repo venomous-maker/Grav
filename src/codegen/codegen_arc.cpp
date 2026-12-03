@@ -21,6 +21,7 @@
 #include "codegen/codegen.h"
 
 #include <cctype>
+#include <cstdint>
 #include <set>
 
 #include "codegen/mangle.h"
@@ -722,6 +723,45 @@ bool CodeGen::refEscapes(const Block &body, const std::function<bool(const Expr 
             visitExpr(const_cast<Expr &>(*e), [&](Expr &s) { if (isRef(s)) found = true; });
             return found;
         }
+        // Whether passing the reference as argument `j` of call `c` keeps it
+        // (the callee's parameter does not escape). Conservative: only when the
+        // callee is a statically-known, non-virtual function/method whose
+        // arguments map one-to-one to its parameters (no spread, variadic or
+        // defaulted call), otherwise the argument is treated as escaping.
+        bool argBorrowed(const CallExpr *c, size_t j) {
+            if (c->spreadLast) return false;
+            const std::vector<Param> *params = nullptr;
+            const Block *body = nullptr;
+            if (c->kind == CallKind::FreeFunction) {
+                for (const auto &fi : g->reg_->funcOverloads(c->targetName))
+                    if (fi.overloadIndex == c->resolvedOverload && fi.decl) {
+                        params = &fi.decl->params;
+                        body = &fi.decl->body;
+                        break;
+                    }
+            } else if (c->kind == CallKind::StaticMethod || c->kind == CallKind::SuperMethod ||
+                       (c->kind == CallKind::InstanceMethod && !c->ifaceDispatch &&
+                        !g->reg_->isOverridden(c->ownerClass, c->methodName))) {
+                const MethodInfo *mi = g->reg_->findMethod(c->ownerClass, c->methodName);
+                if (mi && mi->decl && mi->hasBody) {
+                    params = &mi->decl->params;
+                    body = &mi->decl->body;
+                }
+            }
+            if (!params || !body) return false;
+            if (params->size() != c->args.size()) return false; // defaults/variadic/mismatch
+            if (j >= params->size() || (*params)[j].variadic) return false;
+            return !g->paramEscapes(*body, (*params)[j].name);
+        }
+        void scanArgs(const CallExpr *c) {
+            for (size_t j = 0; j < c->args.size() && !escaped; ++j) {
+                const Expr *a = c->args[j].get();
+                if (a && isRef(*a)) {
+                    if (!argBorrowed(c, j)) escaped = true;
+                } else
+                    expr(a);
+            }
+        }
         void expr(const Expr *e) {
             if (!e || escaped) return;
             if (isRef(*e)) { escaped = true; return; } // used bare, in an unrecognised position
@@ -740,28 +780,28 @@ bool CodeGen::refEscapes(const Block &body, const std::function<bool(const Expr 
                     // escapes only if that base method lets self escape.
                     const MethodInfo *mi = g->reg_->findMethod(c->ownerClass, c->methodName);
                     if (!mi || g->selfEscapes(mi)) { escaped = true; return; }
-                    for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                    scanArgs(c);
                     return;
                 }
                 if (c->kind == CallKind::SuperConstructor) {
                     // super(args): the base constructor runs on self; its own
                     // self-escape is covered by ctorEscapesSelf walking the chain.
-                    for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                    scanArgs(c);
                     return;
                 }
                 if (auto *mm = as<const MemberExpr>(c->callee.get()); mm && mm->object && isRef(*mm->object)) {
-                    // `ref.method(args)` — safe only if the method keeps `self`
-                    // and the result cannot itself be the reference.
+                    // `ref.method(args)`: safe when the method does not let `self`
+                    // escape. selfEscapes being false also guarantees the result is
+                    // not `self` (nor aliased to it), so even a reference result —
+                    // e.g. a field getter — does not let the reference leave.
                     if (c->kind != CallKind::InstanceMethod || c->ifaceDispatch) { escaped = true; return; }
                     const MethodInfo *mi = g->reg_->findMethod(c->ownerClass, c->methodName);
                     if (!mi || g->selfEscapes(mi)) { escaped = true; return; }
-                    RefKind rk = g->refKind(c->type);
-                    if (rk == RefKind::Obj || rk == RefKind::Iface || rk == RefKind::Any) { escaped = true; return; }
-                    for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                    scanArgs(c);
                     return;
                 }
                 expr(c->callee.get());
-                for (const auto &a : c->args) { expr(a.get()); if (escaped) return; }
+                scanArgs(c);
                 return;
             }
             if (auto *b = as<const BinaryExpr>(e)) {
@@ -831,6 +871,21 @@ bool CodeGen::classStackDisposable(const std::string &fq) const {
     // back at stack storage without the object escaping), so owning references
     // and a destructor are fine: scope-end disposes with grav_free_obj.
     return !classStackTrivial(fq); // the trivial (no refs, no dtor) case is the fast path
+}
+
+bool CodeGen::paramEscapes(const Block &body, const std::string &paramName) const {
+    std::string key = std::to_string(reinterpret_cast<uintptr_t>(&body)) + "#" + paramName;
+    if (auto it = paramEscapeCache_.find(key); it != paramEscapeCache_.end()) return it->second == 1;
+    paramEscapeCache_[key] = 3; // in progress: assume non-escaping to break recursion
+    bool esc = refEscapes(
+        body,
+        [&](const Expr &e) {
+            auto *n = as<const NameExpr>(&e);
+            return n && n->name == paramName && n->resolvedGlobal.empty();
+        },
+        paramName);
+    paramEscapeCache_[key] = esc ? 1 : 2;
+    return esc;
 }
 
 bool CodeGen::ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const {
