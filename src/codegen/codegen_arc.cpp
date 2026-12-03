@@ -643,7 +643,7 @@ void CodeGen::ownAssignedParams(const Block &body, const std::vector<Param> &par
         line(n + " = " + retainOf(p.type, n) + ";");
         bool reg = blockMayThrow(body);
         if (reg) line(unwindPush(p.type, n));
-        cleanups_.push_back({Cleanup::Code, "", nullptr, ownedRelease(p.type, n, reg)});
+        cleanups_.push_back({Cleanup::Code, "", nullptr, ownedRelease(p.type, n, reg), "", n});
     }
 }
 

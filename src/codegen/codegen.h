@@ -213,6 +213,10 @@ private:
     mutable std::map<std::string, bool> selfReturnCache_;
     bool curMethodBorrowsSelf_ = false;
     std::string returnValue(const Expr &value) const;
+    // If `return <value>` returns a bare owning local by name, the name of that
+    // local (so the return can transfer its +1 instead of retaining and then
+    // releasing it at scope end); "" when no such move is safe.
+    std::string movableReturnLocal(const Expr &value) const;
     // The value of `e` converted to `target`, as an owned (+1) reference.
     std::string emitOwned(const Expr &e, const TypeRef &target) const;
     // The C statement storing `value` into the owning place `slot` (an lvalue).
@@ -281,6 +285,7 @@ private:
         const Block *body = nullptr; // Try/Finally: finally block; Defer: deferred body
         std::string code;            // Code: a C statement (e.g. freeing an owned string)
         std::string label;           // Loop: the C name behind a labeled loop's label
+        std::string owningVar;       // Code: name of the owning local released here (move-on-return)
     };
     std::vector<Cleanup> cleanups_;
     // `break outer` / `continue outer`: the Grav label -> its C name, innermost last.

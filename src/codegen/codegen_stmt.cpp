@@ -11,6 +11,31 @@ std::string CodeGen::returnValue(const Expr &value) const {
     return emitOwned(value, currentReturnType_);
 }
 
+std::string CodeGen::movableReturnLocal(const Expr &value) const {
+    // A borrowed-self method returns a borrowed reference (no +1 to move).
+    if (curMethodBorrowsSelf_) return "";
+    auto *n = as<const NameExpr>(&value);
+    if (!n || !n->resolvedGlobal.empty()) return "";
+    // The move nulls the local (`x = 0`) so its scope-end release becomes a
+    // no-op. That is only valid when the local is a plain pointer whose release
+    // is null-guarded: an object (grav_release) or a string (grav_str_release).
+    // Interface/closure/any/value locals are C structs — `x = 0` would not even
+    // compile — so they still retain on return.
+    RefKind rk = refKind(value.type);
+    if (rk != RefKind::Obj && rk != RefKind::Str) return "";
+    // Nulling the local must not be observable: no deferred/finally/try handler
+    // can run on the way out and read it.
+    for (const auto &c : cleanups_)
+        if (c.kind == Cleanup::Defer || c.kind == Cleanup::Finally || c.kind == Cleanup::Try)
+            return "";
+    // The local must be an owning reference (it holds the +1 we hand over). A
+    // duplicate name (shadowing) is ambiguous for a by-name null — leave it.
+    int owning = 0;
+    for (const auto &c : cleanups_)
+        if (c.kind == Cleanup::Code && c.owningVar == n->name) owning++;
+    return owning == 1 ? n->name : "";
+}
+
 void CodeGen::line(const std::string &text) {
     // Every C line of a statement maps to its .grav line, so multi-line
     // expansions (temporaries, trace marks) do not drift.
@@ -123,7 +148,7 @@ void CodeGen::emitStmt(const Stmt &stmt) {
             line(cTy(t) + (vol ? " volatile " : " ") + s->name + " = " + emitOwned(*s->init, t) + ";");
             bool reg = restOfBlockMayThrow(*s);
             if (reg) line(unwindPush(t, s->name));
-            cleanups_.push_back({Cleanup::Code, "", nullptr, ownedRelease(t, s->name, reg)});
+            cleanups_.push_back({Cleanup::Code, "", nullptr, ownedRelease(t, s->name, reg), "", s->name});
             endTemps(temps);
             return;
         }
@@ -184,9 +209,16 @@ void CodeGen::emitStmt(const Stmt &stmt) {
             // finally/defer code runs after the value is computed. Simple returns
             // stay direct (`return f(x);` keeps tail calls possible).
             if (cleanups || (trace_ && exprMayCall(s->value.get()))) {
+                // Move-on-return: returning a bare owning local transfers its +1
+                // to the caller instead of retaining it here and releasing it in
+                // the unwind below. Nulling the local makes that release a no-op.
+                std::string moved = movableReturnLocal(*s->value);
                 std::string rt = "__ret" + std::to_string(throwCounter_++);
                 line(cTy(currentReturnType_) + " " + rt + " = " +
-                     returnValue(*s->value) + ";");
+                     (moved.empty() ? returnValue(*s->value)
+                                    : emitAs(*s->value, currentReturnType_)) +
+                     ";");
+                if (!moved.empty()) line(moved + " = 0;");
                 endTemps(temps);
                 emitUnwind(false);
                 if (!fnPoolMark_.empty()) line("grav_pool_drain(" + fnPoolMark_ + ");");
