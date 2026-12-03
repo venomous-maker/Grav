@@ -90,6 +90,10 @@ void CodeGen::emitStmt(const Stmt &stmt) {
             else line(stor + ".__vt = 0;");
             line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
             line(stor + ".__rc = 1;");
+            // String fields start empty (never null), exactly as grav_zalloc +
+            // _new would set them before the constructor runs.
+            for (const auto &f : collectFields(fq))
+                cur_->append(stringDefaults(stor + "." + memberCName(f.name), f.type));
             line(cTy(t) + (vol ? " volatile " : " ") + s->name + " = &" + stor + ";");
             if (hasInit) {
                 std::vector<TypeRef> params;
