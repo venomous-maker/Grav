@@ -821,6 +821,16 @@ bool CodeGen::refEscapesImpl(const Block *body, const Expr *root,
                 expr(b->right.get());
                 return;
             }
+            if (auto *n = as<const NewExpr>(e)) {
+                // `new T(args)`: the arguments are evaluated and passed to the
+                // constructor. A field read such as `self.x` passes a value and does
+                // not let the reference leave; a bare reference argument is treated as
+                // escaping by the isRef check in expr(). Recursing over every argument
+                // (NewExpr has no other sub-expressions) keeps nested field reads safe
+                // instead of conservatively flagging the whole `new` as an escape.
+                for (const auto &a : n->args) expr(a.get());
+                return;
+            }
             // Anything else: if the reference is anywhere inside, call it an escape.
             if (hasRef(e)) escaped = true;
         }

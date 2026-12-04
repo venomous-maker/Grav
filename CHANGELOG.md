@@ -12,6 +12,14 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- More temporaries live on the stack: the escape analysis no longer treats a field
+  read such as `self.x` inside a `new T(...)` constructor argument as letting the
+  reference escape (it passes a value, not the reference). A short-lived `new`
+  object used as a method receiver in a chain — e.g. `new Vec(a, b).add(c)` — is now
+  allocated on the stack when it does not escape, removing a heap allocation, a
+  reference-count pair and an autorelease-list entry per occurrence. A reference
+  that genuinely escapes (passed bare to a constructor that keeps it) still stays on
+  the heap. Behaviour is identical.
 - Smaller objects: the per-object method-table pointer is dropped from classes that
   are never polymorphically dispatched (standalone classes whose methods are always
   called directly), shrinking each such object by 8 bytes and speeding up
