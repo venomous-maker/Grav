@@ -840,6 +840,10 @@ bool CodeGen::refEscapesImpl(const Block *body, const Expr *root,
                 return;
             }
             // Anything else: if the reference is anywhere inside, call it an escape.
+            // (Array literals are deliberately not special-cased: in this language
+            // they always lower to a heap collection whose element construction can
+            // capture a reference through a closure that is not reachable from the
+            // literal's `elements`, so the whole-expression check is the safe choice.)
             if (hasRef(e)) escaped = true;
         }
         void stmt(const Stmt *s) {
