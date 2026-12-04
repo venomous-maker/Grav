@@ -177,10 +177,13 @@ typedef struct GravItab { const char* iface; const void* tbl; } GravItab;
 #define GRAV_BIASED 0
 #endif
 
-/* Common object header: vtable pointer, runtime type descriptor, reference count.
-   Closure environments share the header (their type info releases the captures).
-   Every counted struct begins with GRAV_OBJ_HDR so its layout matches GravObject;
-   the runtime always reaches the counts through a GravObject* cast. */
+/* Common object header: runtime type descriptor and reference count. A class that
+   is polymorphically dispatched also carries a method-table pointer (__vt) right
+   after this common prefix; a class that is never dispatched omits it and its
+   objects are smaller. Closure environments share the header (their type info
+   releases the captures). Every counted struct begins with GRAV_OBJ_HDR so its
+   common prefix matches GravObject; the runtime always reaches the counts and type
+   through a GravObject* cast (never __vt, whose presence varies by class). */
 #if GRAV_BIASED
 /* Biased reference counting (after Choi et al., PACT'18; see also PEP 703).
    The strong count is split so the owning thread can update it without atomics:
@@ -190,7 +193,7 @@ typedef struct GravItab { const char* iface; const void* tbl; } GravItab;
    strong count is `__local + (__shared >> GRAV_SH_SHIFT)`. `__shared`'s low two
    bits hold a state (see below). `__owner` is the owning thread's id (0 = none).
    `__rc` keeps the weak count and the cycle collector's flags, as before. */
-#define GRAV_OBJ_HDR const void* __vt; const GravTypeInfo* __type; \
+#define GRAV_OBJ_HDR const GravTypeInfo* __type; \
     long long __rc; unsigned int __owner; unsigned int __local; long long __shared;
 /* Initialize a freshly allocated object's counts. OWNED: the creating thread owns
    the biased count. UNOWNED: a class a `weak` reference can target stays off the
@@ -203,7 +206,7 @@ typedef struct GravItab { const char* iface; const void* tbl; } GravItab;
 #else
 /* Adaptive reference counting: the strong count lives in the low bits of __rc
    (non-atomic on a single thread, atomic once any thread has started). */
-#define GRAV_OBJ_HDR const void* __vt; const GravTypeInfo* __type; long long __rc;
+#define GRAV_OBJ_HDR const GravTypeInfo* __type; long long __rc;
 #define GRAV_INIT_OWNED(p)   do { (p)->__rc = 1; } while (0)
 #define GRAV_INIT_UNOWNED(p) do { (p)->__rc = 1; } while (0)
 #define GRAV_INIT_STACK(s)   do { (s).__rc = 1; } while (0)

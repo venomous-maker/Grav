@@ -78,7 +78,7 @@ std::string CodeGen::emitDescribe(const std::string &objExpr, const TypeRef &typ
     if (const ClassInfo *ci = reg_->cls(type.name))
         for (const auto &s : ci->slots)
             if (s.name == mi->name) { slotOwner = s.slotOwner; break; }
-    std::string disp = "((" + vtableType(slotOwner) + "*)((struct GravObject*)(" + objExpr +
+    std::string disp = "((" + vtableType(slotOwner) + "*)((" + structName(slotOwner) + "*)(" + objExpr +
                        "))->__vt)->" + memberCName(mi->name);
     if (!reg_->isOverridden(slotOwner, mi->name))           // (vtables keep only overridden slots)
         disp = methodCName(reg_->findMethodImpl(slotOwner, mi->name), mi->name);
@@ -111,8 +111,7 @@ void CodeGen::emitStmt(const Stmt &stmt) {
             std::string stor = "__stk" + std::to_string(stackCounter_++);
             bool hasInit = ci && ne->ctorIndex >= 0 && ne->ctorIndex < static_cast<int>(ci->ctors.size());
             line(S + " " + stor + " = {0};");
-            if (ci && !ci->slots.empty()) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
-            else line(stor + ".__vt = 0;");
+            if (ci && !ci->slots.empty() && classCarriesVt(fq)) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
             line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
             // A stack object is scope-managed (disposed by grav_free_obj, never by
             // grav_release), so its owner/shared fields are never read — leave them

@@ -68,18 +68,22 @@ area=9 total=18
 
 ```c
 struct Square {
-    const void* __vt;              /* the method table */
     const GravTypeInfo* __type;    /* run-time type information */
     long long __rc;                /* strong count (+ weak count and cycle-collector flags) */
+    const void* __vt;              /* method table — only for classes that are dispatched */
     double side;
 };
 ```
 
-A program that can start a thread (it uses `async`, generators or `Thread`) is
-compiled with *biased reference counting* instead — the strong count is split into
-three extra header fields so the owning thread can update it without atomics (see
-[*How memory works*](15-memory.md)). A single-threaded program keeps the lean
-header above; the choice is made per program and never changes its behaviour.
+The header carries only what an object needs. The method-table pointer (`__vt`) is
+present only for a class that is polymorphically dispatched or part of an
+inheritance tree; a standalone class whose methods are always called directly omits
+it, and its objects are 8 bytes smaller. A program that can start a thread (it uses
+`async`, generators or `Thread`) is compiled with *biased reference counting*, which
+splits the strong count into three more header fields so the owning thread can
+update it without atomics (see [*How memory works*](15-memory.md)); a program that
+never starts a thread keeps the smaller header. Both choices are made per program
+and never change behaviour.
 
 ```c
 static inline double Shape__icall__area(struct GravIface self) {

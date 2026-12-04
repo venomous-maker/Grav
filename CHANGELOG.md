@@ -12,6 +12,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Smaller objects: the per-object method-table pointer is dropped from classes that
+  are never polymorphically dispatched (standalone classes whose methods are always
+  called directly), shrinking each such object by 8 bytes and speeding up
+  allocation- and memory-bound code. Classes that are dispatched, or that take part
+  in an inheritance tree, keep the pointer, so virtual-call speed is unchanged.
+  Behaviour is identical.
 - Biased reference counting. In a multithreaded program, the thread that owns an
   object now updates its reference count without atomic instructions; only other
   threads use atomics, queuing the object back to its owner to reconcile a

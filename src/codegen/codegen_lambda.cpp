@@ -66,7 +66,7 @@ void CodeGen::emitLambda(const LambdaExpr &lam, int id) {
         }
         lambdaDecls_ += "static GravFn grav_mk_lambda_" + n + "(" + ps + ") {\n    " + env +
                         "* grav_e = (" + env + "*)grav_alloc(sizeof *grav_e);" +
-                        " grav_e->__vt = 0; grav_e->__type = &" + env + "_typeinfo; GRAV_INIT_OWNED(grav_e);" + sets +
+                        " grav_e->__type = &" + env + "_typeinfo; GRAV_INIT_OWNED(grav_e);" + sets +
                         "\n    GravFn grav_f; grav_f.fn = (void (*)(void))" + fn +
                         "; grav_f.env = grav_e; return grav_f;\n}\n";
     }

@@ -890,6 +890,27 @@ bool CodeGen::classStackDisposable(const std::string &fq) const {
     return !classStackTrivial(fq); // the trivial (no refs, no dtor) case is the fast path
 }
 
+bool CodeGen::classCarriesVt(const std::string &fq) const {
+    const ClassInfo *ci = reg_->cls(fq);
+    if (!ci) return false;
+    if (!ci->baseClass.empty()) return true;     // has an ancestor: share the tree's layout
+    for (const auto &eb : ci->extraBases)
+        if (!eb.empty()) return true;
+    // Owns a method that is actually dispatched through a vtable. A method no
+    // subclass overrides is always called directly, so it needs no table pointer.
+    for (const auto &slot : ci->slots)
+        if (reg_->isOverridden(slot.slotOwner, slot.name)) return true;
+    if (!baseClassesComputed_) {                 // every class that is a base of some class
+        baseClassesComputed_ = true;
+        for (const auto &[name, info] : reg_->allClasses()) {
+            if (!info.baseClass.empty()) baseClasses_.insert(info.baseClass);
+            for (const auto &eb : info.extraBases)
+                if (!eb.empty()) baseClasses_.insert(eb);
+        }
+    }
+    return baseClasses_.count(fq) != 0;          // is a base: a derived class may carry __vt
+}
+
 bool CodeGen::classBiasable(const std::string &fq) const {
     if (!weakableComputed_) {
         weakableComputed_ = true;

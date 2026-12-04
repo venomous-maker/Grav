@@ -107,7 +107,7 @@ void CodeGen::emitAccessorBody(const std::string &classFq, const MethodInfo &m) 
             for (const auto &s : ac->slots)
                 if (s.name == m.name) { slotOwner = s.slotOwner; break; }
         std::string obj = "self->" + memberCName(m.accessorField);
-        std::string disp = "((" + vtableType(slotOwner) + "*)((struct GravObject*)(" +
+        std::string disp = "((" + vtableType(slotOwner) + "*)((" + structName(slotOwner) + "*)(" +
                            obj + "))->__vt)->" + memberCName(m.name);
         // Nothing overrides it: call it directly (vtables keep only overridden slots).
         if (reg_->isClass(slotOwner) && !reg_->isOverridden(slotOwner, m.name))
@@ -219,11 +219,11 @@ void CodeGen::emitConstructorAt(const ClassDecl &cls, const ConstructorDecl *cto
     defs_ += "    " + S + "* self = (" + S + "*)grav_zalloc(sizeof(" + S + "));\n";
 
     const ClassInfo *ci = reg_->cls(cls.fqName);
-    if (ci && !ci->slots.empty()) {
+    // Point the header's method-table pointer at this class's table. Only classes
+    // that carry the field (see emitStruct/classCarriesVt) and have a table of their
+    // own are set here; a class that carries the field only for layout keeps 0.
+    if (ci && !ci->slots.empty() && classCarriesVt(cls.fqName))
         defs_ += "    self->__vt = &" + vtableInstance(cls.fqName) + ";\n";
-    } else {
-        defs_ += "    self->__vt = 0;\n";
-    }
     defs_ += "    self->__type = &" + mangle(cls.fqName) + "_typeinfo;\n";
     // Initialize the reference counts. Under biased RC the creating thread owns the
     // count, except for a class a `weak` reference can target, which stays off the

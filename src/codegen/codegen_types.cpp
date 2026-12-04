@@ -515,7 +515,12 @@ void CodeGen::emitValueStructs() {
 void CodeGen::emitStruct(const std::string &classFq) {
     std::string s = structName(classFq);
     structs_ += "struct " + s + " {\n";
-    structs_ += "    GRAV_OBJ_HDR\n";   // header fields; layout set by GRAV_BIASED
+    structs_ += "    GRAV_OBJ_HDR\n";   // common header; layout set by GRAV_BIASED
+    // A class that is dispatched or part of an inheritance tree carries a method-
+    // table pointer right after the common prefix (0 when it has no vtable of its
+    // own); a standalone, never-dispatched class omits it and its objects are 8
+    // bytes smaller. The GravObject* cast (type + counts) is unaffected either way.
+    if (classCarriesVt(classFq)) structs_ += "    const void* __vt;\n";
     for (const auto &f : collectFields(classFq)) {
         structs_ += "    " + cTy(f.type) + " " + memberCName(f.name) + ";\n";
     }

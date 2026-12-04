@@ -251,6 +251,14 @@ private:
     mutable std::set<std::string> weakableClasses_;  // classes a weak ref may target
     mutable bool weakableComputed_ = false;
     mutable bool biasingDisabled_ = false;           // give up biasing entirely (conservative)
+    // Whether a class's object header carries a method-table pointer (__vt). A class
+    // that is never dispatched and never involved in inheritance omits it, so its
+    // objects are 8 bytes smaller. A class in an inheritance tree always carries it
+    // (even without a vtable of its own) so every class in the tree shares one field
+    // layout and an up/down-cast reads inherited fields at the same offset.
+    bool classCarriesVt(const std::string &fq) const;
+    mutable std::set<std::string> baseClasses_;      // classes that are a base of some class
+    mutable bool baseClassesComputed_ = false;
     bool ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const;
     bool selfEscapes(const MethodInfo *mi) const;
     // Whether the parameter named `paramName` can escape the function/method body

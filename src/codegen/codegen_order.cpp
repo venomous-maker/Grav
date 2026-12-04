@@ -207,8 +207,7 @@ std::vector<std::string> CodeGen::emitHoists(const std::vector<const Expr *> &hs
                 bool hasInit = ci && ne->ctorIndex >= 0 &&
                                ne->ctorIndex < static_cast<int>(ci->ctors.size());
                 line(structName(fq) + " " + stor + " = {0};");
-                if (ci && !ci->slots.empty()) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
-                else line(stor + ".__vt = 0;");
+                if (ci && !ci->slots.empty() && classCarriesVt(fq)) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
                 line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
                 // Stack temporary: scope-managed, owner/shared fields never read.
                 line("GRAV_INIT_STACK(" + stor + ");");
