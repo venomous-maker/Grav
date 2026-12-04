@@ -114,7 +114,10 @@ void CodeGen::emitStmt(const Stmt &stmt) {
             if (ci && !ci->slots.empty()) line(stor + ".__vt = &" + vtableInstance(fq) + ";");
             else line(stor + ".__vt = 0;");
             line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
-            line(stor + ".__owner = grav_my_tid(); " + stor + ".__local = 1;");
+            // A stack object is scope-managed (disposed by grav_free_obj, never by
+            // grav_release), so its owner/shared fields are never read — leave them
+            // zero (from `= {0}`) rather than pay grav_my_tid() per creation.
+            line(stor + ".__local = 1;");
             // String fields start empty (never null), exactly as grav_zalloc +
             // _new would set them before the constructor runs.
             for (const auto &f : collectFields(fq))

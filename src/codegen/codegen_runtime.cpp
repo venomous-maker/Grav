@@ -264,12 +264,14 @@ static void grav_brc_register(unsigned tid) {
     pthread_mutex_unlock(&grav_brc_reglock);
     grav_brc = b;
 }
-static unsigned grav_my_tid(void) {
-    if (GRAV_UNLIKELY(!grav_tid_)) {
-        grav_tid_ = __atomic_add_fetch(&grav_tid_next, 1, __ATOMIC_RELAXED);
-        grav_brc_register(grav_tid_); /* register before any object names us as owner */
-    }
+static unsigned grav_my_tid_init(void) {              /* slow path: first call per thread */
+    grav_tid_ = __atomic_add_fetch(&grav_tid_next, 1, __ATOMIC_RELAXED);
+    grav_brc_register(grav_tid_); /* register before any object names us as owner */
     return grav_tid_;
+}
+static inline unsigned grav_my_tid(void) {            /* hot: once assigned, just a TLS read */
+    unsigned t = grav_tid_;
+    return GRAV_LIKELY(t != 0) ? t : grav_my_tid_init();
 }
 static int grav_mt = 0;
 static void grav_obj_teardown(void* o) {
