@@ -831,6 +831,14 @@ bool CodeGen::refEscapesImpl(const Block *body, const Expr *root,
                 for (const auto &a : n->args) expr(a.get());
                 return;
             }
+            if (auto *sl = as<const StructLiteralExpr>(e)) {
+                // `Point { x: self.a, ... }`: a value aggregate. Like a constructor
+                // call, its field initialisers are the only sub-expressions, and a
+                // field read among them passes a value, not the reference. Recurse so
+                // `self.a` stays safe while a bare reference field value still escapes.
+                for (const auto &f : sl->fields) expr(f.value.get());
+                return;
+            }
             // Anything else: if the reference is anywhere inside, call it an escape.
             if (hasRef(e)) escaped = true;
         }
