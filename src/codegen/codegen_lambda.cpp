@@ -36,7 +36,7 @@ void CodeGen::emitLambda(const LambdaExpr &lam, int id) {
     if (!lam.captures.empty()) {
         // The environment is a counted object: same header as class instances, and
         // its type info releases the captured references when the count hits zero.
-        lambdaDecls_ += "typedef struct " + env + " { const void* __vt; const GravTypeInfo* __type; long long __rc; unsigned int __owner; unsigned int __local; long long __shared;";
+        lambdaDecls_ += "typedef struct " + env + " { GRAV_OBJ_HDR";
         for (const auto &c : lam.captures) lambdaDecls_ += " " + cTy(c.type) + " " + c.name + ";";
         lambdaDecls_ += " } " + env + ";\n";
         std::string rel;
@@ -66,8 +66,7 @@ void CodeGen::emitLambda(const LambdaExpr &lam, int id) {
         }
         lambdaDecls_ += "static GravFn grav_mk_lambda_" + n + "(" + ps + ") {\n    " + env +
                         "* grav_e = (" + env + "*)grav_alloc(sizeof *grav_e);" +
-                        " grav_e->__vt = 0; grav_e->__type = &" + env + "_typeinfo; grav_e->__rc = 0;"
-                        " grav_e->__owner = grav_my_tid(); grav_e->__local = 1; grav_e->__shared = 0;" + sets +
+                        " grav_e->__vt = 0; grav_e->__type = &" + env + "_typeinfo; GRAV_INIT_OWNED(grav_e);" + sets +
                         "\n    GravFn grav_f; grav_f.fn = (void (*)(void))" + fn +
                         "; grav_f.env = grav_e; return grav_f;\n}\n";
     }

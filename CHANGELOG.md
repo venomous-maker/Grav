@@ -19,7 +19,11 @@ Packages state the compiler versions they need in `grav.toml`
   pays no atomic cost even while other threads run, while objects shared across
   threads stay correct (validated under ThreadSanitizer). Objects a `weak`
   reference may point at keep a fully atomic count so weak loads stay safe.
-  Behaviour is unchanged; single-threaded programs are unaffected.
+  Behaviour is unchanged. Biased counting is enabled only for programs that can
+  start a thread (they use `async`, generators or `Thread`); a program that never
+  starts a thread keeps the smaller object header and the plain reference-counting
+  fast path, so it pays nothing — in memory or speed — for a capability it does
+  not use.
 - Escape analysis for stack allocation. An object created with `new` that the
   compiler can prove never escapes its function — not returned, stored in a field,
   global or collection, captured by a closure, or passed anywhere that keeps it —

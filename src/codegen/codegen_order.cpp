@@ -211,7 +211,7 @@ std::vector<std::string> CodeGen::emitHoists(const std::vector<const Expr *> &hs
                 else line(stor + ".__vt = 0;");
                 line(stor + ".__type = &" + mangle(fq) + "_typeinfo;");
                 // Stack temporary: scope-managed, owner/shared fields never read.
-                line(stor + ".__local = 1;");
+                line("GRAV_INIT_STACK(" + stor + ");");
                 for (const auto &f : collectFields(fq))
                     cur_->append(stringDefaults(stor + "." + memberCName(f.name), f.type));
                 if (hasInit) {

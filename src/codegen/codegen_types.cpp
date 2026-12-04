@@ -515,12 +515,7 @@ void CodeGen::emitValueStructs() {
 void CodeGen::emitStruct(const std::string &classFq) {
     std::string s = structName(classFq);
     structs_ += "struct " + s + " {\n";
-    structs_ += "    const void* __vt;\n";
-    structs_ += "    const GravTypeInfo* __type;\n";
-    structs_ += "    long long __rc;\n";
-    structs_ += "    unsigned int __owner;\n";
-    structs_ += "    unsigned int __local;\n";
-    structs_ += "    long long __shared;\n";
+    structs_ += "    GRAV_OBJ_HDR\n";   // header fields; layout set by GRAV_BIASED
     for (const auto &f : collectFields(classFq)) {
         structs_ += "    " + cTy(f.type) + " " + memberCName(f.name) + ";\n";
     }

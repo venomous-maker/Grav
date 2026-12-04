@@ -823,6 +823,20 @@ int main(int argc, char **argv) {
         // are written once (GRAV_FOLD=0 keeps every copy).
         if (const char *fo = std::getenv("GRAV_FOLD"); !fo || std::string(fo) != "0") c = grav::foldGenericInstances(c);
 
+        // Choose the reference-counting scheme (GRAV_BIASED). Biased RC scales across
+        // threads but carries a heavier object header, so use it only when the program
+        // can actually start a thread; otherwise the lean adaptive scheme (smaller
+        // header, faster single-threaded). The only paths that start a thread —
+        // async spawns, generators, Thread — all reach pthread_create, whose callers
+        // are dropped by the prune above when unreachable, so a reachable
+        // "pthread_create(" means the program is genuinely concurrent. Both schemes
+        // are correct for any number of threads, so an imprecise guess only affects
+        // speed, never correctness. GRAV_BIASED=1 forces biased RC on (e.g. to test
+        // it against a single-threaded program).
+        bool biasedRc = c.find("pthread_create(") != std::string::npos;
+        if (const char *b = std::getenv("GRAV_BIASED"); b && std::string(b) == "1") biasedRc = true;
+        c = std::string("#define GRAV_BIASED ") + (biasedRc ? "1" : "0") + "\n" + c;
+
         if (toStdout) {
             std::cout << grav::compactLineDirectives(resolveLineResets(c, "<stdout>"));
             return 0;

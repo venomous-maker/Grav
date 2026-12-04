@@ -126,7 +126,9 @@ static void* grav_alloc(size_t n) {
     if (GRAV_UNLIKELY(!p)) grav_panic("out of memory");
     return p;
 }
+#if GRAV_BIASED
 static void grav_brc_drain(void);   /* biased-RC safe point: merge our queued objects */
+#endif
 static void* grav_zalloc(size_t n) {
     void* p = calloc(1, n ? n : 1);
     if (GRAV_UNLIKELY(!p)) grav_panic("out of memory");
@@ -165,8 +167,21 @@ typedef struct GravItab { const char* iface; const void* tbl; } GravItab;
 #define GRAV_FN static inline
 #endif
 
+/* GRAV_BIASED selects the reference-counting scheme for the whole program. gravc
+   sets it (see the driver): 1 when the program can start a thread (biased RC with
+   a split strong count, heavier header), 0 otherwise (plain adaptive RC with the
+   lean 24-byte header). Both are correct for any number of threads; the choice is
+   purely a performance one, so an imprecise guess only costs speed, never safety.
+   The fallback keeps extracted C compilable on its own. */
+#ifndef GRAV_BIASED
+#define GRAV_BIASED 0
+#endif
+
 /* Common object header: vtable pointer, runtime type descriptor, reference count.
-   Closure environments share the header (their type info releases the captures). */
+   Closure environments share the header (their type info releases the captures).
+   Every counted struct begins with GRAV_OBJ_HDR so its layout matches GravObject;
+   the runtime always reaches the counts through a GravObject* cast. */
+#if GRAV_BIASED
 /* Biased reference counting (after Choi et al., PACT'18; see also PEP 703).
    The strong count is split so the owning thread can update it without atomics:
    `__local` is the owning thread's count (updated non-atomically by the owner),
@@ -174,18 +189,26 @@ typedef struct GravItab { const char* iface; const void* tbl; } GravItab;
    and decrefs need not balance, so it can be temporarily negative). The true
    strong count is `__local + (__shared >> GRAV_SH_SHIFT)`. `__shared`'s low two
    bits hold a state (see below). `__owner` is the owning thread's id (0 = none).
-   `__rc` keeps the weak count and the cycle collector's flags, as before.
-   Stage 1 (this layout): the split is established and correct, but the owner
-   fast path is not yet engaged -- multi-threaded programs still update __shared
-   atomically. Stage 2 adds owner biasing with per-thread merge queues. */
-struct GravObject {
-    const void* __vt;
-    const GravTypeInfo* __type;
-    long long __rc;        /* weak count + cycle-collector flags (atomic when shared) */
-    unsigned int __owner;  /* owning thread id, set at allocation (0 = unowned) */
-    unsigned int __local;  /* owner-thread strong count (non-atomic on the fast path) */
-    long long __shared;    /* other-thread strong count << 2 | state (atomic, signed) */
-};
+   `__rc` keeps the weak count and the cycle collector's flags, as before. */
+#define GRAV_OBJ_HDR const void* __vt; const GravTypeInfo* __type; \
+    long long __rc; unsigned int __owner; unsigned int __local; long long __shared;
+/* Initialize a freshly allocated object's counts. OWNED: the creating thread owns
+   the biased count. UNOWNED: a class a `weak` reference can target stays off the
+   owner fast path (owner 0 => all-atomic shared count). STACK: scope-managed, so
+   its owner/shared fields are never read. These set every count field explicitly
+   so they work for both zeroed (zalloc) and unzeroed (closure env) allocations. */
+#define GRAV_INIT_OWNED(p)   do { (p)->__rc = 0; (p)->__owner = grav_my_tid(); (p)->__local = 1; (p)->__shared = 0; } while (0)
+#define GRAV_INIT_UNOWNED(p) do { (p)->__rc = 0; (p)->__owner = 0; (p)->__local = 1; (p)->__shared = 0; } while (0)
+#define GRAV_INIT_STACK(s)   do { (s).__local = 1; } while (0)
+#else
+/* Adaptive reference counting: the strong count lives in the low bits of __rc
+   (non-atomic on a single thread, atomic once any thread has started). */
+#define GRAV_OBJ_HDR const void* __vt; const GravTypeInfo* __type; long long __rc;
+#define GRAV_INIT_OWNED(p)   do { (p)->__rc = 1; } while (0)
+#define GRAV_INIT_UNOWNED(p) do { (p)->__rc = 1; } while (0)
+#define GRAV_INIT_STACK(s)   do { (s).__rc = 1; } while (0)
+#endif
+struct GravObject { GRAV_OBJ_HDR };
 
 /* A function value: code pointer + captured environment (0 when nothing is
    captured). Called as ((R (*)(void*, A...))f.fn)(f.env, a...). */
@@ -218,6 +241,7 @@ static inline bool grav_iface_eq(struct GravIface a, struct GravIface b) { retur
 #define GRAV_RC_WEAKS(v) (((v) >> 32) & ((1LL << 24) - 1))
 #define GRAV_RC_COLOR(v) ((int)(((v) >> 56) & 3))
 enum { GRAV_BLACK = 0, GRAV_GRAY = 1, GRAV_WHITE = 2, GRAV_PURPLE = 3 };
+#if GRAV_BIASED
 /* __shared layout: strong count in the high bits, a 2-bit state in bits 0-1.
    States progress upward and an object is freed only from DEFAULT or MERGED. */
 #define GRAV_SH_SHIFT 2
@@ -273,6 +297,7 @@ static inline unsigned grav_my_tid(void) {            /* hot: once assigned, jus
     unsigned t = grav_tid_;
     return GRAV_LIKELY(t != 0) ? t : grav_my_tid_init();
 }
+#endif /* GRAV_BIASED */
 static int grav_mt = 0;
 static void grav_obj_teardown(void* o) {
     const GravTypeInfo* t = ((struct GravObject*)o)->__type;
@@ -323,9 +348,14 @@ static void grav_mt_on(void) { if (!grav_mt) __atomic_store_n(&grav_mt, 1, __ATO
 static inline void* grav_retain(void* o) {
     if (o) {
         struct GravObject* g = (struct GravObject*)o;
+#if GRAV_BIASED
         if (GRAV_LIKELY(!grav_mt)) g->__local++;        /* one thread: always biased */
         else if (g->__owner == grav_tid_) g->__local++; /* the owner: non-atomic fast path */
         else __atomic_add_fetch(&g->__shared, GRAV_SH_ONE, __ATOMIC_RELAXED);
+#else
+        if (GRAV_LIKELY(!grav_mt)) g->__rc++;
+        else __atomic_add_fetch(&g->__rc, 1, __ATOMIC_RELAXED);
+#endif
     }
     return o;
 }
@@ -348,6 +378,7 @@ static void grav_gc_candidate(void* o) {
     *rc |= GRAV_RC_BUFFERED;
     grav_gc_roots[grav_gc_nroots++] = o;
 }
+#if GRAV_BIASED
 /* --- Biased reference counting: merging and the owner's merge queue --- */
 static int grav_dec_shared_dead(void* o);  /* forward: used by the queue */
 /* Fold the owner-local count into the shared count and mark the object MERGED,
@@ -457,9 +488,11 @@ static inline void grav_maybe_candidate(struct GravObject* g, void* o) {
         g->__type && g->__type->visit)
         grav_gc_candidate(o);
 }
+#endif /* GRAV_BIASED */
 static inline void grav_release(void* o) {
     if (!o) return;
     struct GravObject* g = (struct GravObject*)o;
+#if GRAV_BIASED
     if (GRAV_LIKELY(!grav_mt)) {                        /* one thread: count in __local */
         long long strong = (long long)(--g->__local) + GRAV_SH_COUNT(g->__shared);
         if (GRAV_UNLIKELY(strong == 0)) grav_obj_destroy(o);
@@ -484,6 +517,15 @@ static inline void grav_release(void* o) {
     long long strong = (long long)g->__local + GRAV_SH_COUNT(s);
     if (GRAV_UNLIKELY(strong == 0)) grav_obj_destroy(o);
     else grav_maybe_candidate(g, o);
+#else
+    long long v;
+    if (GRAV_LIKELY(!grav_mt)) v = --g->__rc;
+    else v = __atomic_sub_fetch(&g->__rc, 1, __ATOMIC_ACQ_REL);
+    if (GRAV_UNLIKELY(GRAV_RC_COUNT(v) == 0)) grav_obj_destroy(o);
+    else if (!__atomic_load_n(&grav_gc_others, __ATOMIC_ACQUIRE) && !grav_gc_running &&
+             g->__type && g->__type->visit)
+        grav_gc_candidate(o);
+#endif
 }
 /* `free(obj)`: run the destructor and release the fields now (once). */
 static void grav_free_obj(void* o) {
@@ -498,7 +540,11 @@ static void grav_free_obj(void* o) {
 static GRAV_UNUSED void grav_uw_unbuilt(void* p) {
     void* o = *(void**)p;
     long long v = __atomic_load_n(&((struct GravObject*)o)->__rc, __ATOMIC_ACQUIRE);
+#if GRAV_BIASED
     if (grav_strong(o) == 1 && !(v & GRAV_RC_DEAD)) {
+#else
+    if (GRAV_RC_COUNT(v) == 1 && !(v & GRAV_RC_DEAD)) {
+#endif
         __atomic_fetch_or(&((struct GravObject*)o)->__rc, GRAV_RC_DEAD, __ATOMIC_ACQ_REL);
         const GravTypeInfo* t = ((struct GravObject*)o)->__type;
         if (t && t->fields) t->fields(o);
@@ -523,6 +569,7 @@ static void* grav_autorelease(void* o);
    once it is gone or disposed. Never revives an object that is being freed. */
 static void* grav_weak_load(void* o) {
     if (!o) return 0;
+#if GRAV_BIASED
     struct GravObject* g = (struct GravObject*)o;
     if (GRAV_LIKELY(!grav_mt)) {
         if ((g->__rc & (GRAV_RC_DEAD | GRAV_RC_GONE)) || grav_strong(o) <= 0) return 0;
@@ -541,6 +588,20 @@ static void* grav_weak_load(void* o) {
                                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
             return grav_autorelease(o);
     }
+#else
+    long long* rc = &((struct GravObject*)o)->__rc;
+    if (GRAV_LIKELY(!grav_mt)) {
+        if ((*rc & (GRAV_RC_DEAD | GRAV_RC_GONE)) || GRAV_RC_COUNT(*rc) == 0) return 0;
+        ++*rc;
+        return grav_autorelease(o);
+    }
+    long long v = __atomic_load_n(rc, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if ((v & (GRAV_RC_DEAD | GRAV_RC_GONE)) || GRAV_RC_COUNT(v) == 0) return 0;
+        if (__atomic_compare_exchange_n(rc, &v, v + 1, 1, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+            return grav_autorelease(o);
+    }
+#endif
 }
 static inline GravFn grav_fn_retain(GravFn f) { grav_retain(f.env); return f; }
 static inline void grav_fn_release(GravFn f) { grav_release(f.env); }
@@ -898,11 +959,23 @@ static inline void grav_gc_paint(void* o, int c) { long long* rc = grav_gc_rc(o)
    the owner-local count once (idempotent: a folded shared count is zero) and
    then does trial deletion on __local. Survivors keep the folded count; new
    cross-thread references accumulate in __shared again afterwards. */
+#if GRAV_BIASED
 static inline void grav_gc_fold(void* o) {
     struct GravObject* g = (struct GravObject*)o;
     long long c = GRAV_SH_COUNT(g->__shared);
     if (c) { g->__local = (unsigned)((long long)g->__local + c); g->__shared &= 3; }
 }
+/* Trial deletion works on the biased owner-local count (the shared count has been
+   folded in). When not biased, it works on the strong count in __rc directly. */
+#define GRAV_GC_STRONG(t)     ((long long)((struct GravObject*)(t))->__local)
+#define GRAV_GC_STRONG_INC(t) (++((struct GravObject*)(t))->__local)
+#define GRAV_GC_STRONG_DEC(t) (--((struct GravObject*)(t))->__local)
+#else
+static inline void grav_gc_fold(void* o) { (void)o; }   /* no shared count to fold */
+#define GRAV_GC_STRONG(t)     (GRAV_RC_COUNT(*grav_gc_rc(t)))
+#define GRAV_GC_STRONG_INC(t) (++*grav_gc_rc(t))
+#define GRAV_GC_STRONG_DEC(t) (--*grav_gc_rc(t))
+#endif
 static void grav_gc_children(void* o, void (*cb)(void*)) {
     const GravTypeInfo* t = ((struct GravObject*)o)->__type;
     if (!t || !t->visit || (*grav_gc_rc(o) & GRAV_RC_DEAD)) return; /* disposed: holds nothing */
@@ -911,11 +984,11 @@ static void grav_gc_children(void* o, void (*cb)(void*)) {
     t->visit(o);
 }
 static size_t grav_gc_work = 0;           /* objects the last pass traversed */
-static void grav_gc_gray_child(void* t) { grav_gc_fold(t); --((struct GravObject*)t)->__local; if (grav_gc_color(t) != GRAV_GRAY) { grav_gc_paint(t, GRAV_GRAY); grav_gc_push(t); grav_gc_work++; } }
-static void grav_gc_black_child(void* t) { grav_gc_fold(t); ++((struct GravObject*)t)->__local; if (grav_gc_color(t) != GRAV_BLACK) { grav_gc_paint(t, GRAV_BLACK); grav_gc_push(t); } }
+static void grav_gc_gray_child(void* t) { grav_gc_fold(t); GRAV_GC_STRONG_DEC(t); if (grav_gc_color(t) != GRAV_GRAY) { grav_gc_paint(t, GRAV_GRAY); grav_gc_push(t); grav_gc_work++; } }
+static void grav_gc_black_child(void* t) { grav_gc_fold(t); GRAV_GC_STRONG_INC(t); if (grav_gc_color(t) != GRAV_BLACK) { grav_gc_paint(t, GRAV_BLACK); grav_gc_push(t); } }
 static void grav_gc_scan_child(void* t) { grav_gc_push(t); }
 static void grav_gc_white_child(void* t) { if (grav_gc_color(t) == GRAV_WHITE) { grav_gc_paint(t, GRAV_BLACK); grav_gc_push(t); } }
-static void grav_gc_restore_child(void* t) { grav_gc_fold(t); ++((struct GravObject*)t)->__local; }
+static void grav_gc_restore_child(void* t) { grav_gc_fold(t); GRAV_GC_STRONG_INC(t); }
 static void grav_gc_scan_black(void* o) {
     size_t base = grav_gc_sn;
     grav_gc_paint(o, GRAV_BLACK);
@@ -962,7 +1035,7 @@ static size_t grav_gc_collect(void) {
         *rc &= ~GRAV_RC_BUFFERED;
         if (*rc & GRAV_RC_GONE) { if (GRAV_RC_WEAKS(*rc) == 0) free(o); continue; }
         grav_gc_fold(o);
-        if (grav_strong(o) == 0 || (*rc & GRAV_RC_DEAD)) { grav_gc_paint(o, GRAV_BLACK); continue; }
+        if (GRAV_GC_STRONG(o) == 0 || (*rc & GRAV_RC_DEAD)) { grav_gc_paint(o, GRAV_BLACK); continue; }
         grav_gc_roots[k++] = o;
     }
     grav_gc_nroots = k;
@@ -981,7 +1054,7 @@ static size_t grav_gc_collect(void) {
         while (grav_gc_sn) {
             void* o = grav_gc_stack[--grav_gc_sn];
             if (grav_gc_color(o) != GRAV_GRAY) continue;
-            if (((struct GravObject*)o)->__local > 0) { grav_gc_scan_black(o); continue; }
+            if (GRAV_GC_STRONG(o) > 0) { grav_gc_scan_black(o); continue; }
             grav_gc_paint(o, GRAV_WHITE);
             grav_gc_children(o, grav_gc_scan_child);
         }
@@ -1005,7 +1078,7 @@ static size_t grav_gc_collect(void) {
     /* 5. Give the garbage its real counts back, hold it, dispose of it (holders
        first), let go. */
     for (size_t i = 0; i < nw; i++) grav_gc_children(white[i], grav_gc_restore_child);
-    for (size_t i = 0; i < nw; i++) ++((struct GravObject*)white[i])->__local;
+    for (size_t i = 0; i < nw; i++) GRAV_GC_STRONG_INC(white[i]);
     for (size_t i = 0; i < nw; i++) grav_free_obj(white[i]);
     for (size_t i = 0; i < nw; i++) grav_release(white[i]);
     free(white);
@@ -1028,6 +1101,7 @@ static void grav_autorelease_box(void (*rel)(void*), const void* v, size_t n) {
    buffers (release list, destruction queue, cached string blocks), so threads
    that come and go (one per HTTP connection) leave nothing behind. */
 static void grav_thread_end(void) {
+#if GRAV_BIASED
     /* Biased RC: merge anything other threads queued for us, then leave the
        registry so a later enqueuer merges our objects directly instead of
        looking for a thread that is gone. Loop in case more arrives mid-exit. */
@@ -1054,6 +1128,7 @@ static void grav_thread_end(void) {
         free(b);
         grav_brc = 0;
     }
+#endif /* GRAV_BIASED */
     grav_pool_drain(0);
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);  /* counted in Thread.start */
     free(grav_pool); grav_pool = 0; grav_pool_cap = 0;
@@ -1909,7 +1984,9 @@ static void grav_task_exec(GravTask* t) {
     if (t->state != 0) { pthread_mutex_unlock(&t->mu); return; }   /* someone else has it */
     t->state = 1;
     pthread_mutex_unlock(&t->mu);
+#if GRAV_BIASED
     grav_brc_drain();   /* a safe point: merge anything queued for this thread */
+#endif
     /* Run under a handler of our own so an escaping exception is captured into
        the task instead of unwinding whatever this thread was doing. */
     int nf = grav_nframes;
@@ -1989,7 +2066,9 @@ static void* grav_await(GravTask* t) {
     while (t->state != 2) pthread_cond_wait(&t->cv, &t->mu);
     t->awaited = 1;
     pthread_mutex_unlock(&t->mu);
+#if GRAV_BIASED
     grav_brc_drain();   /* a safe point: merge objects a worker queued for us */
+#endif
     if (t->failed) {
         grav_exc_restore(t->exc);
         grav_retain(grav_current_exc.value);  /* the task keeps its copy too */

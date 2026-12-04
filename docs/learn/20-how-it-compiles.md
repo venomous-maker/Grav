@@ -70,13 +70,18 @@ area=9 total=18
 struct Square {
     const void* __vt;              /* the method table */
     const GravTypeInfo* __type;    /* run-time type information */
-    long long __rc;                /* weak count and cycle-collector flags */
-    unsigned int __owner;          /* the owning thread (biased reference counting) */
-    unsigned int __local;          /* the owner's strong count, updated without atomics */
-    long long __shared;            /* other threads' strong count (atomic) */
+    long long __rc;                /* strong count (+ weak count and cycle-collector flags) */
     double side;
 };
+```
 
+A program that can start a thread (it uses `async`, generators or `Thread`) is
+compiled with *biased reference counting* instead — the strong count is split into
+three extra header fields so the owning thread can update it without atomics (see
+[*How memory works*](15-memory.md)). A single-threaded program keeps the lean
+header above; the choice is made per program and never changes its behaviour.
+
+```c
 static inline double Shape__icall__area(struct GravIface self) {
     return ((const Shape_ITAB*)self.itab)->area(self.obj);
 }

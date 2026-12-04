@@ -90,12 +90,15 @@ A few details:
   stored or captured anywhere — is placed on the stack rather than the heap: no
   allocation, and nothing to count. Its destructor still runs at the same moment.
   You never see the difference; it is purely faster.
-- Objects can be shared between threads. The thread that created an object
-  updates its count without atomics (a *biased* count); other threads use atomic
-  updates, and hand the object back to its owner to reconcile when needed. So the
-  common case — an object only ever touched by its own thread — pays no atomic
-  cost even in a threaded program. (Objects a `weak` reference can point at keep
-  a fully atomic count, so a weak load on another thread is always safe.)
+- Objects can be shared between threads. In a program that can start a thread, the
+  thread that created an object updates its count without atomics (a *biased*
+  count); other threads use atomic updates, and hand the object back to its owner
+  to reconcile when needed. So the common case — an object only ever touched by its
+  own thread — pays no atomic cost even in a threaded program. (Objects a `weak`
+  reference can point at keep a fully atomic count, so a weak load on another
+  thread is always safe.) A program that never starts a thread skips this
+  machinery entirely and uses a smaller object header, so it is not charged for a
+  capability it does not use.
 - Long chains, like a linked list with a million nodes, are freed without deep
   recursion.
 - An exception releases the variables of every function it leaves on its way
