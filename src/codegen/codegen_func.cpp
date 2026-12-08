@@ -216,7 +216,9 @@ void CodeGen::emitConstructorAt(const ClassDecl &cls, const ConstructorDecl *cto
 
     // `_new(...)` allocates, installs the vtable / type info, then runs `_init`.
     defs_ += "GRAV_FN " + S + "* " + ctorCName(cls.fqName, idx) + paramList(params, "") + " {\n";
-    defs_ += "    " + S + "* self = (" + S + "*)grav_zalloc(sizeof(" + S + "));\n";
+    // Zeroed (see grav_obj_zalloc): fields the constructor never sets read as 0 /
+    // null, and an early throw leaves only zeroed fields for grav_uw_unbuilt.
+    defs_ += "    " + S + "* self = (" + S + "*)grav_obj_zalloc(sizeof(" + S + "));\n";
 
     const ClassInfo *ci = reg_->cls(cls.fqName);
     // Point the header's method-table pointer at this class's table. Only classes

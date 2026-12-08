@@ -31,6 +31,7 @@ helps one axis at the cost of the other is not shipped.
 | `cfc6425` | Drop the per-object method-table pointer from classes that are never polymorphically dispatched (standalone classes keep only what they use; dispatched / inheritance-tree classes keep it). | Standalone objects 8 bytes smaller; a memory-bound workload ~25% less peak RSS; virtual-dispatch speed unchanged. |
 | `4c72ffb` | Escape analysis: a field read such as `self.x` inside a `new T(...)` argument no longer counts as letting the reference escape. Short-lived `new` objects used as method-chain receivers now stack-allocate when they do not escape. | A chain-heavy loop ~2.7x faster (removes a heap allocation, a refcount pair and an autorelease-list entry per occurrence); peak RSS unchanged. |
 | `c999045` | Same relaxation for `T { ... }` struct literals. | Methods returning a struct built from `self`'s fields no longer pin their receiver to the heap. |
+| *(pending commit)* | Zero new heap objects with an inlined `malloc` + `memset` (`grav_obj_zalloc`) instead of `calloc`. Same bytes, same initialization order (fields the constructor never sets read as 0 / null, an early throw sees only zeroed fields), but the C compiler now sees the zeroing: it drops the zero stores the inlined constructor overwrites and folds reads of still-zero fields (the old value a field assignment releases). Stack-promoted objects already zeroed visibly (`= {0}`). | With gcc (the default `cc`) a linked-list build ~3% and a 12-field object with string fields ~5% less CPU; clang (which folds it back to `calloc`) unchanged; peak RSS unchanged on both. |
 | `9108497` | Documented why array literals are deliberately *not* given that relaxation (they always lower to a heap collection whose construction can capture a reference through a closure not reachable from the literal's elements — relaxing is unsound). | Prevents a future use-after-free regression. |
 
 Earlier escape-analysis / stack-promotion groundwork also landed on `main`
@@ -51,13 +52,17 @@ items last with their caveats called out.
    only if a profile shows pool traffic dominating a hot path; stack promotion is
    the better lever for the same temporaries and is already applied where it helps.
 
-2. **Reduce zeroing on construction** — *medium risk.* `new` zero-initializes the
+2. ~~**Reduce zeroing on construction**~~ — *done for the safe part* (see
+   `grav_obj_zalloc` above). Skipping the zeroing outright is still open and still
+   needs a watertight initialization analysis; the visible-memset change already
+   lets the C compiler remove the overwritten part. *Original note:* — *medium risk.* `new` zero-initializes the
    whole object; for objects whose constructor sets every field the zeroing is
    partly redundant. Needs care around partially-initialized state on an early
    throw and around string/reference field defaults. Only pursue with a watertight
    initialization analysis.
 
-3. **Immortal / skip-refcount constants** — *medium risk, mixed.* Known-immortal
+3. ~~**Immortal / skip-refcount constants**~~ — *investigated; nothing left to
+   take safely* (see "Investigated and rejected"). *Original note:* — *medium risk, mixed.* Known-immortal
    objects (string literals, singletons) could skip retain/release entirely, saving
    refcount traffic on hot constants. The per-operation immortal check must not slow
    the common path; measure before committing.
@@ -80,3 +85,14 @@ items last with their caveats called out.
   this language because array literals always lower to a heap collection; the safe
   guard makes the change dead code. Do not retry.
 - **Sub-16-byte header bit-packing**: rejected — reference-count overflow risk.
+- **Immortal constants** (to-do 3): string literals are already immortal at no
+  cost: codegen emits no retain when a literal is assigned or stored (across all
+  examples only two cold runtime paths still retain a literal), and releasing one
+  is the existing range check in `grav_shdr`. The only object candidate found is
+  field-less data-enum variants (`Shape.Empty`), which allocate on every use;
+  sharing one static instance would be observable — `==` without `operator==`,
+  `Object.identical` and identity-keyed `HashMap`s compare identity, and
+  `free`/`weak` on a shared instance would affect every use — so it breaks the
+  behaviour-preserving rule. A per-release immortal check would then cost every
+  `grav_release` with nothing to skip. Do not retry without an identity-free
+  language guarantee.

@@ -12,6 +12,9 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- `new` zeroes objects with a `memset` the C compiler can see, so it drops the
+  zeroing of fields the constructor sets (~3–5% less CPU on allocation-heavy code
+  with gcc).
 - More temporaries live on the stack: the escape analysis no longer treats a field
   read such as `self.x` inside a `new T(...)` constructor argument or a `T { ... }`
   struct literal as letting the reference escape (it passes a value, not the

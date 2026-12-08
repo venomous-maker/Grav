@@ -134,6 +134,16 @@ static void* grav_zalloc(size_t n) {
     if (GRAV_UNLIKELY(!p)) grav_panic("out of memory");
     return p;
 }
+/* A new object's memory, zeroed. The same bytes as grav_zalloc, but the zeroing
+   is a memset the C compiler can see once this is inlined into a constructor:
+   it then drops the zero stores the constructor body overwrites and folds reads
+   of still-zero fields (the old value an assignment releases), which it cannot do
+   through calloc. */
+static inline void* grav_obj_zalloc(size_t n) {
+    void* p = grav_alloc(n);
+    memset(p, 0, n ? n : 1);
+    return p;
+}
 static const char* grav_env(const char* n) { const char* v = getenv(n); return v ? v : ""; }
 static const char* grav_cwd(void) {
     static _Thread_local char b[4096]; return getcwd(b, sizeof b) ? b : "";
