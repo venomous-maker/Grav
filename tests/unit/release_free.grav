@@ -1,0 +1,144 @@
+// Borrowed values across calls that may (or may not) drop references.
+//
+// A field or element passed to a method, used as an operator's receiver, or
+// copied into a temporary while a later call runs is passed without an extra
+// reference only when nothing that runs meanwhile can release anything. Each
+// test here sets up a call that WOULD free such a borrowed value if it were
+// wrongly judged release-free; run it with --sanitize to see a use-after-free.
+import "std"
+
+class Holder {
+    public name: string
+    public items: Array<int>
+    constructor() {
+        self.name = Str.repeat("ab", 20)          // a counted string, freed when replaced
+        self.items = new Array<int>()
+        self.items.push(7)
+    }
+    // Stores a string into a field: the string passed in may be that field's.
+    fn rename(n: string) -> string {
+        self.name = "cd"
+        return n
+    }
+    // Stores an object into a field: the array passed in may be that field's.
+    fn replace(a: Array<int>) -> int {
+        self.items = new Array<int>()
+        return a[0]
+    }
+    fn index(i: int) -> int { return i % 1 }
+}
+
+test "a string field passed to a method that replaces it" {
+    let h = new Holder()
+    assertEq(h.rename(h.name), Str.repeat("ab", 20))
+    assertEq(h.name, "cd")
+}
+
+test "an object field passed to a method that replaces it" {
+    let h = new Holder()
+    assertEq(h.replace(h.items), 7)
+    assertEq(h.items.length(), 0)
+}
+
+test "an element read before a release-free call" {
+    let h = new Holder()
+    assertEq(h.items[h.index(5)], 7)
+}
+
+// Mutual recursion: `b` only calls `a`, and `a` replaces a field. `b` must not
+// be taken as release-free, whichever of the two is looked at first.
+class Loop {
+    public items: Array<int>
+    constructor() { self.items = new Array<int>(); self.items.push(3) }
+    fn a(n: int, x: Array<int>) -> int {
+        if (n > 0) { return self.b(n - 1, x) }
+        self.items = new Array<int>()
+        return x[0]
+    }
+    fn b(n: int, x: Array<int>) -> int { return self.a(n, x) }
+}
+
+test "mutual recursion that ends in a store" {
+    let l = new Loop()
+    assertEq(l.a(2, l.items), 3)
+    let m = new Loop()
+    assertEq(m.b(2, m.items), 3)
+}
+
+// An operator method that replaces the field its receiver came from.
+class Box { static current: Box = null  public v: int  constructor(v: int) { self.v = v } }
+class Num {
+    public v: int
+    constructor(v: int) { self.v = v }
+    fn operator+(o: Num) -> int {
+        Holders.num = new Num(100)                  // drops the receiver's other reference
+        return self.v + o.v
+    }
+}
+class Holders { static num: Num = null }
+
+test "an operator that drops its own receiver" {
+    Holders.num = new Num(1)
+    assertEq(Holders.num + new Num(2), 3)
+    assertEq(Holders.num.v, 100)
+}
+
+// A destructor runs code: creating and dropping such an object is not release-free.
+class Noisy {
+    destructor() { Shared.h.items = new Array<int>() }
+}
+class Shared { static h: Holder = null }
+class User {
+    fn touch(a: Array<int>) -> int {
+        new Noisy()                                 // dropped at once: its destructor replaces Shared.h.items
+        return a[0]
+    }
+}
+
+test "a destructor that replaces the borrowed field" {
+    Shared.h = new Holder()
+    let u = new User()
+    assertEq(u.touch(Shared.h.items), 7)
+}
+
+// A constructor may set the fields of its own object, but not another one's.
+class Taker {
+    public n: int
+    constructor(h: Holder) { h.items = new Array<int>(); self.n = 1 }
+}
+class Maker {
+    fn make(h: Holder, a: Array<int>) -> int {
+        let t = new Taker(h)
+        return a[0] + t.n
+    }
+}
+
+test "a constructor that replaces another object's field" {
+    let h = new Holder()
+    assertEq(new Maker().make(h, h.items), 8)
+}
+
+// Out-of-range indexing throws from inside operator[]: the statement is left.
+test "a throw from operator[] on a borrowed field" {
+    let h = new Holder()
+    let caught = false
+    try { assertEq(h.items[5], 0) } catch (e: IndexError) { caught = true }
+    assert(caught)
+    assertEq(h.items[0], 7)
+}
+
+// An exception with a destructor, caught and kept as the last exception; the
+// next throw releases it (running the destructor) before unwinding.
+class Sticky extends Exception {
+    constructor() { super("sticky") }
+    destructor() { Shared.h.items = new Array<int>() }
+}
+test "a throw that releases an earlier exception with a destructor" {
+    Shared.h = new Holder()
+    let first = false
+    try { throw new Sticky() } catch (e: Sticky) { first = true }
+    assert(first)
+    let caught = false
+    try { assertEq(Shared.h.items[9], 0) } catch (e: IndexError) { caught = true }
+    assert(caught)
+}

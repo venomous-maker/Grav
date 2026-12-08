@@ -12,6 +12,15 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Fixed a use-after-free: a string field passed to a method that reassigns that
+  field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
+  holding it, so the method could read the freed string.
+- Fewer reference-count operations: indexing a field (`self.cells[i]`), operator
+  methods and statements whose calls cannot release anything no longer hold the
+  field's object for the call. The analysis behind this now also understands
+  methods that throw (e.g. a bounds check) and create plain objects, and covers
+  operator methods, `for` loops over objects and property getters, which it
+  previously did not look into. A grid simulation runs ~26% fewer instructions.
 - `new` zeroes objects with a `memset` the C compiler can see, so it drops the
   zeroing of fields the constructor sets (~3–5% less CPU on allocation-heavy code
   with gcc).

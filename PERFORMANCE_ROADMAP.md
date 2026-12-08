@@ -32,6 +32,7 @@ helps one axis at the cost of the other is not shipped.
 | `4c72ffb` | Escape analysis: a field read such as `self.x` inside a `new T(...)` argument no longer counts as letting the reference escape. Short-lived `new` objects used as method-chain receivers now stack-allocate when they do not escape. | A chain-heavy loop ~2.7x faster (removes a heap allocation, a refcount pair and an autorelease-list entry per occurrence); peak RSS unchanged. |
 | `c999045` | Same relaxation for `T { ... }` struct literals. | Methods returning a struct built from `self`'s fields no longer pin their receiver to the heap. |
 | *(pending commit)* | Zero new heap objects with an inlined `malloc` + `memset` (`grav_obj_zalloc`) instead of `calloc`. Same bytes, same initialization order (fields the constructor never sets read as 0 / null, an early throw sees only zeroed fields), but the C compiler now sees the zeroing: it drops the zero stores the inlined constructor overwrites and folds reads of still-zero fields (the old value a field assignment releases). Stack-promoted objects already zeroed visibly (`= {0}`). | With gcc (the default `cc`) a linked-list build ~3% and a 12-field object with string fields ~5% less CPU; clang (which folds it back to `calloc`) unchanged; peak RSS unchanged on both. |
+| *(pending commit)* | Release-list traffic (to-do 1), via the release-free analysis rather than per-temporary pool removal. Profiled with callgrind: the release list was 4–16% of all instructions; the dominant source was holding a field for an `operator[]` call (`self.cells[i]`), because `Array.operator[]`'s bounds check throws and any `throw`/`new` disqualified a method. The analysis now accepts a `throw` (when the body has no `try`/`defer`, since `grav_throw` may run a destructor of the previous exception before unwinding), `new` of a destructor-free class whose constructor chain only sets its own fields, virtual calls on `self` resolved against the exact class being built/thrown, and `str()` of plain values; it now also inspects operator methods, `for` loops over objects/iterators and property getters, which it previously skipped. Operator sites (`[]`, `[]=`, binary operators) and statement hoists use it. Recursion results that rest on an in-progress assumption are kept only when the outermost question succeeds. Also fixes a pre-existing use-after-free (a string field passed to a method that reassigns it). | Grid simulation −26% instructions (release list 16% → 5.5%), object-chain workload −4.7%, JSON −0.5%, string workload unchanged; output identical; ASan/UBSan and TSan clean, plus adversarial tests in `tests/unit/release_free.grav`. |
 | `9108497` | Documented why array literals are deliberately *not* given that relaxation (they always lower to a heap collection whose construction can capture a reference through a closure not reachable from the literal's elements — relaxing is unsound). | Prevents a future use-after-free regression. |
 
 Earlier escape-analysis / stack-promotion groundwork also landed on `main`
@@ -44,8 +45,10 @@ defaults, single-base-class support, and borrowed-argument summaries.
 Safe, improve-both, regress-neither items first; riskier / constraint-touching
 items last with their caveats called out.
 
-1. **Autorelease-list traffic in provably non-throwing scopes** — *low priority,
-   marginal.* The autorelease pool exists mainly for exception safety (one unwind
+1. ~~**Autorelease-list traffic in provably non-throwing scopes**~~ — *done* (see
+   "Done": profiled, then attacked through the release-free analysis). What is
+   left on the list is mostly call results that are genuinely needed until the
+   statement ends. *Original note:* — *low priority, marginal.* The autorelease pool exists mainly for exception safety (one unwind
    handler drains all temporaries), so eliminating it per-temporary generally
    trades pool ops for *more* unwind bookkeeping. Only worthwhile for statements
    proven not to throw between a temporary's creation and its last use. Investigate

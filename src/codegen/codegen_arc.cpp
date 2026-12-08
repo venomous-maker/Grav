@@ -346,49 +346,198 @@ bool cBlockReleaseFree(const std::string &code) {
 }
 } // namespace
 
-// A method that can drop no reference while it runs: it stores no reference
-// (strings aside: freeing one runs no code), creates no object or closure,
-// throws nothing itself, calls only such methods (directly: not through a
-// function value, an interface or an overridden method) and runs only inline C
-// that cannot release. Everything it can reach then stays held by whatever held
-// it before the call, so a receiver or argument read from a field needs no extra
-// reference for the call (`self.items.size()`, `self.count.increment()`).
-bool CodeGen::releaseFree(const MethodInfo *mi) const {
+// Release-free code: code that can drop no reference while it runs. It stores
+// no reference outside its own locals (a constructor may also set the fields of
+// the object it is building, which nothing else can see yet), creates only
+// objects that are themselves built release-free and have no destructor in
+// their chain, creates no closure, may throw (but catches nothing and defers
+// nothing), calls only release-free methods (directly: not through a function
+// value, an interface or an overridden method; on `self` the exact class is
+// used when it is known) and runs only inline C that cannot release. Everything
+// it can reach then stays held by whatever held it before the call, so a
+// receiver or argument read from a field needs no extra reference for the call
+// (`self.items.size()`, `self.cells[i]`).
+//
+// Why each rule:
+//  - a string stored into a field, element or global releases the string that
+//    was there, which a caller may have passed in borrowed (`s.rename(s.name)`);
+//    a string local holds its own reference, so storing into one is fine;
+//  - a new object is unreachable from the caller's state, so setting its fields
+//    (its constructor) cannot drop anything the caller can see, and with no
+//    destructor anywhere in its chain dropping it runs no code;
+//  - a throw that leaves the outermost release-free call abandons the caller's
+//    statement, so its borrowed values are never used again; but grav_throw
+//    first releases the previously caught exception (a destructor may run) and
+//    the unwind then runs `defer`/`finally` code, so a body that could keep
+//    going after a throw (`try`, `defer`) is not release-free;
+//  - a throw also calls describe() on the thrown object, a virtual call that is
+//    checked against the exact class when the thrown value is `new X(...)`;
+//  - hidden calls (operator methods, `for` loops over objects or iterators, a
+//    getter behind a property, str() of an object) are checked like calls.
+//
+// Recursion is assumed release-free while being worked out; a result that rests
+// on such an assumption is kept only once the outermost question succeeds (a
+// failure higher up may have been the assumption itself).
+bool CodeGen::releaseFree(const MethodInfo *mi) const { return releaseFreeMethod(mi, ""); }
+
+bool CodeGen::releaseFreeMethod(const MethodInfo *mi, const std::string &exactSelf) const {
     if (!mi || !mi->decl || !mi->hasBody || mi->isAbstract) return false;
-    if (auto it = releaseFreeCache_.find(mi); it != releaseFreeCache_.end()) return it->second != 2;  // (3: assumed, for recursion)
-    releaseFreeCache_[mi] = 3;
+    return releaseFreeBody(mi, mi->decl->body, false, exactSelf);
+}
+
+bool CodeGen::releaseFreeBody(const void *key, const Block &body, bool ctorSelf,
+                              const std::string &exactSelf) const {
+    RFKey k{key, exactSelf, ctorSelf};
+    if (auto it = releaseFreeCache_.find(k); it != releaseFreeCache_.end()) return it->second != 2;  // (3: assumed)
+    releaseFreeCache_[k] = 3;
+    ++releaseFreeDepth_;
     bool ok = true;
-    auto refStore = [&](const TypeRef &t) { RefKind k = refKind(t); return k != RefKind::None && k != RefKind::Str; };
     auto onStmt = [&](Stmt &s) {
-        if (!ok) return;
-        if (auto *a = as<AssignStmt>(&s)) {
-            if (!a->target || refStore(a->target->type) || a->isCompound && refKind(a->target->type) != RefKind::None) ok = false;
-        } else if (as<ThrowStmt>(&s)) {
-            ok = false;
-        }
+        if (ok && !releaseFreeStmt(s, ctorSelf)) ok = false;
     };
     auto onExpr = [&](Expr &e) {
-        if (!ok) return;
-        if (as<NewExpr>(&e) || as<LambdaExpr>(&e) || as<AwaitExpr>(&e) ||
-            as<StructLiteralExpr>(&e) || as<SuperExpr>(&e)) {
-            ok = false;
-        } else if (auto *ix = as<IndexExpr>(&e)) {
-            if (!ix->overloadClass.empty() || ix->isSlice) ok = false;
-        } else if (auto *al = as<ArrayLiteralExpr>(&e)) {
-            // only fixed arrays of plain values (a collection literal builds an object)
-            if (al->built || !al->type.isArray() || !al->type.elem || refKind(*al->type.elem) != RefKind::None) ok = false;
-        } else if (auto *cb = as<CBlockExpr>(&e)) {
-            if (!cBlockReleaseFree(cb->code)) ok = false;
-        } else if (auto *c = as<CallExpr>(&e)) {
-            if (!releaseFreeCall(*c)) ok = false;
-        }
+        if (ok && !releaseFreeNode(e, ctorSelf, exactSelf)) ok = false;
     };
-    for (auto &st : mi->decl->body.statements) {
+    for (auto &st : body.statements) {
         visitStmt(*st, onStmt, onExpr);
         if (!ok) break;
     }
-    releaseFreeCache_[mi] = ok ? 1 : 2;
+    --releaseFreeDepth_;
+    if (!ok) {
+        releaseFreeCache_[k] = 2;                       // a failure is always safe to keep
+    } else if (releaseFreeDepth_ == 0) {
+        releaseFreeCache_[k] = 1;                       // everything assumed along the way held
+        for (const auto &p : releaseFreeProvisional_) releaseFreeCache_[p] = 1;
+        releaseFreeProvisional_.clear();
+    } else {
+        releaseFreeProvisional_.push_back(k);           // stays "assumed" until the outermost result
+    }
+    if (releaseFreeDepth_ == 0 && !ok) {
+        for (const auto &p : releaseFreeProvisional_) releaseFreeCache_.erase(p);  // work them out again later
+        releaseFreeProvisional_.clear();
+    }
     return ok;
+}
+
+bool CodeGen::releaseFreeStmt(Stmt &s, bool ctorSelf) const {
+    if (auto *a = as<AssignStmt>(&s)) {
+        if (!a->target) return false;
+        RefKind k = refKind(a->target->type);
+        if (k == RefKind::None) return true;
+        if (a->isCompound) return false;
+        // A constructor setting a field of the object it builds.
+        if (auto *m = as<const MemberExpr>(a->target.get());
+            ctorSelf && m && !m->optional && !m->bound && m->object && as<const SelfExpr>(m->object.get()))
+            return true;
+        // A string local (not a global) holds its own reference.
+        if (k == RefKind::Str)
+            if (auto *n = as<const NameExpr>(a->target.get()); n && n->resolvedGlobal.empty()) return true;
+        return false;
+    }
+    if (auto *t = as<ThrowStmt>(&s)) {
+        // grav_throw calls describe() (or message()) on the thrown object.
+        const TypeRef &vt = t->value ? t->value->type : TypeRef();
+        if (!vt.isNamed()) return true;
+        const MethodInfo *mi = reg_->findMethod(vt.name, "describe");
+        if (!mi) mi = reg_->findMethod(vt.name, "message");
+        if (!mi) return true;                           // no message to compute
+        if (auto *ne = as<const NewExpr>(t->value.get()))   // the exact class is known
+            return releaseFreeMethod(reg_->findMethod(reg_->findMethodImpl(ne->className, mi->name), mi->name),
+                                     ne->className);
+        return releaseFreeOperator(vt.name, vt.name, mi->name);
+    }
+    if (as<TryStmt>(&s) || as<DeferStmt>(&s)) return false;
+    if (auto *f = as<ForInStmt>(&s)) {
+        switch (f->iterKind) {
+            case ForInKind::Range: case ForInKind::Array: case ForInKind::Slice:
+            case ForInKind::Bytes: case ForInKind::Chars:
+                return true;
+            case ForInKind::Object: {                   // calls its length/size and get/at methods
+                const TypeRef &it = f->lo ? f->lo->type : TypeRef();
+                if (!it.isNamed()) return false;
+                return releaseFreeOperator(it.name, it.name, f->lenMethod) &&
+                       releaseFreeOperator(it.name, it.name, f->getMethod);
+            }
+            default:
+                return false;                           // iterators: hasNext()/next() and more
+        }
+    }
+    return true;
+}
+
+bool CodeGen::releaseFreeNode(Expr &e, bool ctorSelf, const std::string &exactSelf) const {
+    if (as<LambdaExpr>(&e) || as<AwaitExpr>(&e) || as<StructLiteralExpr>(&e)) return false;
+    if (as<SuperExpr>(&e)) return ctorSelf;             // `super(...)` (checked as the call below)
+    if (auto *ne = as<NewExpr>(&e)) return releaseFreeNew(ne->className, ne->ctorIndex);
+    if (auto *ix = as<IndexExpr>(&e)) {
+        if (ix->isSlice) return false;
+        if (ix->overloadClass.empty()) return true;
+        const TypeRef &bt = ix->base->type;
+        return releaseFreeOperator(bt.isNamed() ? bt.name : "", ix->overloadClass, ix->overloadMethod);
+    }
+    if (auto *b = as<BinaryExpr>(&e); b && !b->overloadMethod.empty()) {
+        const TypeRef &rt = (b->overloadSwap ? b->right : b->left)->type;
+        return releaseFreeOperator(rt.isNamed() ? rt.name : "", b->overloadClass, b->overloadMethod);
+    }
+    if (auto *al = as<ArrayLiteralExpr>(&e)) {
+        // only fixed arrays of plain values (a collection literal builds an object)
+        return !al->built && al->type.isArray() && al->type.elem && refKind(*al->type.elem) == RefKind::None;
+    }
+    if (auto *cb = as<CBlockExpr>(&e)) return cBlockReleaseFree(cb->code);
+    if (auto *c = as<CallExpr>(&e)) {
+        if (c->kind == CallKind::Builtin) {
+            // str() of a number, bool or string formats it; of anything else it may call toString().
+            if (c->targetName == "str" && c->args.size() == 1) {
+                RefKind k = refKind(c->args[0]->type);
+                return k == RefKind::None || k == RefKind::Str;
+            }
+            return false;
+        }
+        if (c->kind == CallKind::SuperConstructor) {
+            if (!ctorSelf) return false;
+            const ClassInfo *pc = reg_->cls(c->ownerClass);
+            if (!pc) return false;
+            if (c->resolvedOverload < 0 || c->resolvedOverload >= static_cast<int>(pc->ctors.size()))
+                return true;                            // the parent has no constructor body
+            const ConstructorDecl *cd = pc->ctors[c->resolvedOverload];
+            return cd && releaseFreeBody(cd, cd->body, true, exactSelf);
+        }
+        // `self.m(...)` on an object of a known class: that class's implementation.
+        if (c->kind == CallKind::InstanceMethod && !c->ifaceDispatch && !exactSelf.empty())
+            if (auto *mem = as<const MemberExpr>(c->callee.get());
+                mem && !mem->optional && mem->object && as<const SelfExpr>(mem->object.get()))
+                return releaseFreeMethod(
+                    reg_->findMethod(reg_->findMethodImpl(exactSelf, c->methodName), c->methodName), exactSelf);
+        return releaseFreeCall(*c);
+    }
+    return true;
+}
+
+// `new T(...)` creates an object nothing else can see: release-free when T (and
+// every class it extends) has no destructor, it has a single line of bases, and
+// its constructor chain is release-free for an object of exactly class T.
+bool CodeGen::releaseFreeNew(const std::string &fq, int ctorIndex) const {
+    const ClassInfo *ci = reg_->cls(fq);
+    if (!ci || ci->isAbstract) return false;
+    for (const ClassInfo *c = ci; c; c = c->baseClass.empty() ? nullptr : reg_->cls(c->baseClass)) {
+        if (!c->extraBases.empty()) return false;
+        if (c->destructor && c->destructor->present) return false;
+        if (!c->baseClass.empty() && !reg_->cls(c->baseClass)) return false;
+    }
+    if (ctorIndex < 0 || ctorIndex >= static_cast<int>(ci->ctors.size())) return true;  // allocation only
+    const ConstructorDecl *cd = ci->ctors[ctorIndex];
+    return cd && releaseFreeBody(cd, cd->body, true, fq);
+}
+
+// A method reached without a CallExpr (an operator, a loop's length/get, the
+// thrown object's describe): called directly on the receiver's static class, so
+// it must not be overridden.
+bool CodeGen::releaseFreeOperator(const std::string &recvType, const std::string &ownerClass,
+                                  const std::string &method) const {
+    if (method.empty()) return false;
+    std::string recv = !recvType.empty() && reg_->isClass(recvType) ? recvType : ownerClass;
+    if (!reg_->isClass(recv) || reg_->isOverridden(recv, method)) return false;
+    return releaseFree(reg_->findMethod(reg_->findMethodImpl(recv, method), method));
 }
 
 bool CodeGen::releaseFreeCall(const CallExpr &call) const {
@@ -399,6 +548,15 @@ bool CodeGen::releaseFreeCall(const CallExpr &call) const {
     std::string recv = mem->object->type.isNamed() && reg_->isClass(mem->object->type.name) ? mem->object->type.name : call.ownerClass;
     if (!reg_->isClass(recv) || reg_->isOverridden(recv, call.methodName)) return false;
     return releaseFree(reg_->findMethod(reg_->findMethodImpl(recv, call.methodName), call.methodName));
+}
+
+// Whether evaluating `e` can drop no reference (every part of it is release-free).
+bool CodeGen::releaseFreeExpr(const Expr &e) const {
+    bool ok = true;
+    visitExpr(const_cast<Expr &>(e), [&](Expr &x) {
+        if (ok && !releaseFreeNode(x, false, "")) ok = false;
+    });
+    return ok;
 }
 
 bool CodeGen::isRefProducer(const Expr &e) const {

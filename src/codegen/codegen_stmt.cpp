@@ -479,10 +479,14 @@ std::string CodeGen::emitAssign(const AssignStmt &s) const {
         std::vector<const Expr *> keys{ix->index.get()};
         for (const auto &m : ix->more) keys.push_back(m.get());
         std::string args;
+        // Held for the call unless operator[]= can release nothing.
+        bool borrowed = releaseFreeOperator(ix->base->type.isNamed() ? ix->base->type.name : "",
+                                            ix->overloadClass, ix->overloadMethod);
+        auto stable = [&](const Expr &x, const TypeRef &t) { return borrowed ? emitAs(x, t) : emitStable(x, t); };
         for (size_t i = 0; i < keys.size(); ++i)
-            args += (i ? ", " : "") + (i < params.size() ? emitStable(*keys[i], params[i]) : emitExpr(*keys[i]));
-        args += ", " + (params.size() == keys.size() + 1 ? emitStable(*s.value, params.back()) : emitExpr(*s.value));
-        return methodCall(emitStable(*ix->base, ix->base->type), ix->base->type, ix->overloadMethod, args);
+            args += (i ? ", " : "") + (i < params.size() ? stable(*keys[i], params[i]) : emitExpr(*keys[i]));
+        args += ", " + (params.size() == keys.size() + 1 ? stable(*s.value, params.back()) : emitExpr(*s.value));
+        return methodCall(stable(*ix->base, ix->base->type), ix->base->type, ix->overloadMethod, args);
     }
     std::string target = emitExpr(*s.target);
     if (!s.isCompound)

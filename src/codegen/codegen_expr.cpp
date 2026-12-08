@@ -274,7 +274,11 @@ std::string CodeGen::emitExprRaw(const Expr &expr) const {
             const Expr &recv = e->overloadSwap ? *e->right : *e->left;  // `a > b` calls b.op_lt(a)
             const Expr &other = e->overloadSwap ? *e->left : *e->right;
             std::string arg = params.empty() ? emitExpr(other) : emitAs(other, params[0]);
-            std::string call = methodCall(emitStable(recv, recv.type), recv.type, e->overloadMethod, arg);
+            // The receiver is held for the call unless the operator method can release nothing.
+            bool borrowed = releaseFreeOperator(recv.type.isNamed() ? recv.type.name : "", e->overloadClass,
+                                                e->overloadMethod);
+            std::string call = methodCall(borrowed ? emitAs(recv, recv.type) : emitStable(recv, recv.type),
+                                          recv.type, e->overloadMethod, arg);
             return e->overloadNegate ? "(!" + call + ")" : call;
         }
         // `+` chains on strings fuse into one allocation (see emitStringExpr).
@@ -454,10 +458,16 @@ std::string CodeGen::emitExprRaw(const Expr &expr) const {
                 params = mi->paramTypes;
             std::vector<const Expr *> keys{e->index.get()};
             for (const auto &m : e->more) keys.push_back(m.get());
+            // The receiver and keys are held for the call unless operator[] can release nothing.
+            bool borrowed = releaseFreeOperator(e->base->type.isNamed() ? e->base->type.name : "",
+                                                e->overloadClass, e->overloadMethod);
             std::string args;
             for (size_t i = 0; i < keys.size(); ++i)
-                args += (i ? ", " : "") + (i < params.size() ? emitStable(*keys[i], params[i]) : emitExpr(*keys[i]));
-            return methodCall(emitStable(*e->base, e->base->type), e->base->type, e->overloadMethod, args);
+                args += (i ? ", " : "") + (i < params.size() ? (borrowed ? emitAs(*keys[i], params[i])
+                                                                         : emitStable(*keys[i], params[i]))
+                                                             : emitExpr(*keys[i]));
+            return methodCall(borrowed ? emitAs(*e->base, e->base->type) : emitStable(*e->base, e->base->type),
+                              e->base->type, e->overloadMethod, args);
         }
         if (e->isSlice) return emitSlice(*e);
         std::string base = emitExpr(*e->base);

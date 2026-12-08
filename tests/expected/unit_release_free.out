@@ -1,0 +1,11 @@
+running 9 tests
+  ok    a string field passed to a method that replaces it
+  ok    an object field passed to a method that replaces it
+  ok    an element read before a release-free call
+  ok    mutual recursion that ends in a store
+  ok    an operator that drops its own receiver
+  ok    a destructor that replaces the borrowed field
+  ok    a constructor that replaces another object's field
+  ok    a throw from operator[] on a borrowed field
+  ok    a throw that releases an earlier exception with a destructor
+result: 9 passed, 0 failed

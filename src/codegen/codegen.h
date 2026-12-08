@@ -230,7 +230,32 @@ private:
     // receiver or argument read from a field needs no holding for them.
     bool releaseFree(const MethodInfo *mi) const;
     bool releaseFreeCall(const CallExpr &call) const;      // the call's target is such a method
-    mutable std::map<const MethodInfo *, int> releaseFreeCache_; // 1 yes, 2 no, 3 being worked out
+    // The same, for a method run on an object of exactly class `exactSelf` ("" when
+    // unknown), for a body (a constructor's when ctorSelf: it may set self's fields),
+    // for one statement / expression node, for `new T(...)`, for a method reached
+    // without a call (operators, loops, describe()), and for a whole expression.
+    bool releaseFreeMethod(const MethodInfo *mi, const std::string &exactSelf) const;
+    bool releaseFreeBody(const void *key, const Block &body, bool ctorSelf, const std::string &exactSelf) const;
+    bool releaseFreeStmt(Stmt &s, bool ctorSelf) const;
+    bool releaseFreeNode(Expr &e, bool ctorSelf, const std::string &exactSelf) const;
+    bool releaseFreeNew(const std::string &fq, int ctorIndex) const;
+    bool releaseFreeOperator(const std::string &recvType, const std::string &ownerClass,
+                             const std::string &method) const;
+    bool releaseFreeExpr(const Expr &e) const;
+    struct RFKey {
+        const void *body; std::string exactSelf; bool ctorSelf;
+        bool operator<(const RFKey &o) const {
+            if (body != o.body) return body < o.body;
+            if (ctorSelf != o.ctorSelf) return ctorSelf < o.ctorSelf;
+            return exactSelf < o.exactSelf;
+        }
+    };
+    mutable std::map<RFKey, int> releaseFreeCache_;        // 1 yes, 2 no, 3 assumed (being worked out)
+    mutable std::vector<RFKey> releaseFreeProvisional_;    // "yes" results that rest on an assumption
+    mutable int releaseFreeDepth_ = 0;
+    // Set while a statement's hoists are emitted when the whole statement is
+    // release-free: a field or element copied into a temporary then needs no hold.
+    bool hoistUnpinned_ = false;
     // Escape analysis for stack-promoting non-escaping `new` objects. A `let`
     // local bound to `new T(...)` is given C stack storage instead of a heap
     // allocation when T is "trivial" (no base, no destructor, no reference
@@ -383,6 +408,7 @@ private:
     void orderOperands(const std::vector<const Expr *> &ops, std::vector<const Expr *> &out,
                        bool hoistLast = true) const;
     std::string hoistValue(const Expr &h) const;
+    std::vector<std::string> emitHoistsFor(const std::vector<const Expr *> &hs, bool releaseFree);
     // Chain pieces in source order; when 2+ can run code they are hoisted in order.
     void orderChain(const Expr &chain, std::vector<const Expr *> &out) const;
     // Inside an expression: the hoists wrapped in a statement expression.

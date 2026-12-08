@@ -181,9 +181,10 @@ void CodeGen::collectHoists(const Expr *e, std::vector<const Expr *> &out) const
 }
 
 // A hoisted expression's value. A copied reference to a field, element or
-// global is held (on the release list) so the calls after it cannot free it.
+// global is held (on the release list) so the calls after it cannot free it,
+// unless nothing in the statement can release anything (hoistUnpinned_).
 std::string CodeGen::hoistValue(const Expr &h) const {
-    if (isUnstableRef(h)) return emitStable(h, h.type);
+    if (isUnstableRef(h) && !hoistUnpinned_) return emitStable(h, h.type);
     return h.type.kind == TypeRef::Kind::String ? emitToString(h) : emitExpr(h);
 }
 
@@ -241,7 +242,17 @@ std::vector<std::string> CodeGen::hoistTemps(const Expr *root) {
     planStackTemps(root);
     std::vector<const Expr *> hs;
     collectHoists(root, hs);
-    return emitHoists(hs);
+    return emitHoistsFor(hs, root && releaseFreeExpr(*root));
+}
+
+// Emits the hoists of a statement; `releaseFree` says the whole statement can
+// release nothing, so the temporaries it copies from fields need no hold.
+std::vector<std::string> CodeGen::emitHoistsFor(const std::vector<const Expr *> &hs, bool releaseFree) {
+    bool saved = hoistUnpinned_;
+    hoistUnpinned_ = releaseFree && !hs.empty();
+    auto temps = emitHoists(hs);
+    hoistUnpinned_ = saved;
+    return temps;
 }
 
 // An assignment's target comes before its value: the target's object and
@@ -266,7 +277,13 @@ std::vector<std::string> CodeGen::hoistAssignTemps(const Expr &target, const Exp
     }
     ops.push_back(value);
     orderOperands(ops, hs, /*hoistLast=*/false);
-    return emitHoists(hs);
+    // The assignment's own store comes after every use of the temporaries; an
+    // operator[]= target is a call and must be release-free too.
+    bool free = (!value || releaseFreeExpr(*value)) && releaseFreeExpr(target);
+    if (auto *ix = as<const IndexExpr>(&target); ix && !ix->overloadClass.empty())
+        free = free && releaseFreeOperator(ix->base->type.isNamed() ? ix->base->type.name : "",
+                                           ix->overloadClass, ix->overloadMethod);
+    return emitHoistsFor(hs, free);
 }
 
 // Overrides refer to a statement's temps only for that statement.
