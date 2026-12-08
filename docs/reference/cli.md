@@ -11,13 +11,14 @@ installed, it is `build/gravc`; both behave the same.)
 | `grav build [file.grav]` | builds a native executable next to the source |
 | `grav test [file.grav] [--filter text]` | runs the `test` blocks ([Testing](../learn/19-testing.md)) |
 | `grav bench [file.grav] [--filter text]` | times the `bench` blocks, built with `-O2` ([Benchmarks](../learn/19-testing.md#benchmarks)) |
-| `grav check [--json] [file.grav]` | type-checks without building; prints `gravc: ok` or the errors |
+| `grav check [--json] [--types] [file.grav]` | type-checks without building; prints `gravc: ok` or the errors ([check --json](#check---json)) |
 | `grav lint [--fix] [file.grav]` | the warnings and lints; `--fix` applies their fixes to your own files ([Warnings and lints](#warnings-and-lints)) |
 | `grav fmt [--check] [paths]` | formats source files; `grav fmt -` formats standard input |
 | `grav env [--json]` | shows where the compiler, standard library and packages are |
+| `grav cache [info]` / `grav cache clean [binaries\|lto\|infer]` | shows how much the build cache holds; empties it, or one part of it ([The build cache](#the-build-cache)) |
 | `grav self-update [--check] [--force] [--ref REF]` | updates a grav that `install.sh` installed ([Installing](../tools/install.md#updating-grav-self-update)) |
 | `grav new <name>` | creates a project folder with `grav.toml` and `src/main.grav` |
-| `grav add <repo>[@version]` | adds a dependency and installs it |
+| `grav add <repo>[@version] [--name n]` | adds a dependency and installs it (`--name` picks the name it is imported as) |
 | `grav add <directory>` | uses a package from a folder on this machine, as it is (`--git` clones its commits instead) |
 | `grav install` | installs the dependencies listed in `grav.lock` / `grav.toml` |
 | `grav update [name]` | moves dependencies to their newest tags |
@@ -25,9 +26,10 @@ installed, it is `build/gravc`; both behave the same.)
 | `grav packages` | lists dependencies and where they are installed |
 | `grav <file.grav> [options]` | compiles; by default writes C (`file.c`) |
 | `grav -` | reads source from standard input, writes C to standard output |
+| `grav --version` | prints the version |
 
 Inside a project (a folder with a `grav.toml`, found by searching upwards),
-`run`, `build` and `test` without a file use the project's `main`.
+`run`, `build`, `test` and `bench` without a file use the project's `main`.
 
 ## Options
 
@@ -47,14 +49,14 @@ These are passed to the C compiler.
 
 | Option | Meaning |
 |--------|---------|
-| `-O0` `-O1` `-O2` `-O3` `-Os` `-Ofast` `-Og` | optimisation level; default `-O2`, `-Og` for `grav test` (it compiles about three times as fast), and `-O0` when `-g` is given alone |
+| `-O0` `-O1` `-O2` `-O3` `-Os` `-Ofast` `-Og` | optimisation level; default `-O2`, `-Og` for `grav test` (it compiles about three times as fast), `-O2` for `grav bench`, and `-O0` when `-g` is given alone |
 | `--release` | `-O3`, `NDEBUG`, and no stack-trace bookkeeping |
 | `--no-trace` | no call-stack tracing: uncaught exceptions print no stack trace |
 | `--native` | tune for this machine (`-march=native`) |
 | `--no-lines` | leave out `#line` directives (errors in the C then point at the C file) |
 | `--race` | build with ThreadSanitizer to find data races |
 | `--sanitize` | build with AddressSanitizer and UBSan to find memory errors and undefined behaviour |
-| `-g`, `-g3` | include debug information |
+| `-g`, `-g0` … `-g3` | include debug information (at that level) |
 | `--cc <compiler>` | the C compiler to use (default: `$CC`, else `cc`) |
 
 ### Diagnostics
@@ -64,6 +66,7 @@ These are passed to the C compiler.
 | `-Werror` | treat warnings as errors |
 | `-v`, `--verbose` | print the C compiler command (instead of the progress lines a build prints in a terminal) |
 | `-h`, `--help` | show the usage summary |
+| `--version` | print the version |
 
 ### check --json
 

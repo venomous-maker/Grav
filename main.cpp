@@ -265,17 +265,28 @@ void registerVariantNames(const grav::Program &program) {
 int usage(const char *prog) {
     std::cerr <<
         "usage: " << prog << " <input.grav> [options] [-- args...]\n"
-        "       " << prog << " run <file.grav> [-- args]   build and run\n"
-        "       " << prog << " build <file.grav>           build a binary\n"
-        "       " << prog << " test <file.grav> [--filter text]   run the file's test blocks\n"
-        "       " << prog << " new <name> | add <repo>[@version] | install | update | remove <name> | packages\n"
+        "       " << prog << " run [file.grav] [-- args]      build and run\n"
+        "       " << prog << " build [file.grav]              build a binary\n"
+        "       " << prog << " test [file.grav] [--filter text]    run the file's test blocks\n"
+        "       " << prog << " bench [file.grav] [--filter text]   time the file's bench blocks (built with -O2)\n"
         "       " << prog << " check [--json] [--types] [file.grav]  type-check only (JSON diagnostics, binding types, for editors)\n"
-        "       " << prog << " lint [--fix] [file.grav]  the warnings and lints; --fix applies their fixes to your own files\n"
-        "       " << prog << " fmt [--check] [paths]           format source files (fmt - : stdin to stdout)\n"
-        "       " << prog << " env [--json]                    where the standard library and packages are\n"
+        "       " << prog << " lint [--fix] [file.grav]       the warnings and lints; --fix applies their fixes to your own files\n"
+        "       " << prog << " fmt [--check] [paths]          format source files (fmt - : stdin to stdout)\n"
+        "       " << prog << " env [--json]                   where the compiler, standard library and packages are\n"
         "       " << prog << " cache [info] | cache clean [binaries|lto|infer]   the build cache's size; empty it\n"
-        "       " << prog << " self-update [--check]           update grav (installed by install.sh)\n"
-        "       " << prog << " -                 read stdin, write C to stdout\n"
+        "       " << prog << " self-update [--check] [--force] [--ref REF]   update grav (installed by install.sh)\n"
+        "       " << prog << " -                              read stdin, write C to stdout\n"
+        "       " << prog << " --version                      print the version\n"
+        "  inside a project (a grav.toml found upwards), run/build/test/bench without a file use its main\n"
+        "\n"
+        "packages:\n"
+        "  new <name>                     create a project (grav.toml, src/main.grav)\n"
+        "  add <source>[@version] [--name n]   add a dependency and install it (a repo, git URL or path)\n"
+        "  add <dir> [--name n] [--git]   use a local package as it is (--git clones its commits instead)\n"
+        "  install                        install every dependency (exact commits from grav.lock)\n"
+        "  update [name]                  move dependencies to their newest tag\n"
+        "  remove <name>                  drop a dependency\n"
+        "  packages                       list dependencies and where they are installed\n"
         "\n"
         "output:\n"
         "  -o <path>            output path (binary, .c, or .s)\n"
@@ -287,20 +298,21 @@ int usage(const char *prog) {
         "  --keep-c             keep the generated .c when building a binary\n"
         "\n"
         "codegen (passed to the C compiler):\n"
-        "  -O0|-O1|-O2|-O3|-Os|-Ofast|-Og  optimization level (default: -O2; -Og for grav test, -O0 with -g)\n"
+        "  -O0|-O1|-O2|-O3|-Os|-Ofast|-Og  optimization level (default: -O2; -Og for grav test, -O2 for grav bench, -O0 with -g)\n"
         "  --release            -O3, no stack-trace bookkeeping, NDEBUG\n"
         "  --no-trace           drop call-stack tracing (exceptions report no trace)\n"
         "  --native             tune for this machine (-march=native)\n"
         "  --no-lines           omit #line directives (map generated C to itself)\n"
         "  --race               detect data races between threads (ThreadSanitizer)\n"
         "  --sanitize           detect memory errors and undefined behaviour (ASan+UBSan)\n"
-        "  -g | -g3             include debug info\n"
+        "  -g | -g0..-g3        include debug info (at that level)\n"
         "  --cc <compiler>      C compiler to use (default: $CC or cc)\n"
         "\n"
         "diagnostics:\n"
         "  -Werror              treat warnings as errors\n"
         "  -v, --verbose        print the C compiler command\n"
-        "  -h, --help           show this help\n";
+        "  -h, --help           show this help\n"
+        "  --version            print the version\n";
     return 2;
 }
 
@@ -487,7 +499,12 @@ int main(int argc, char **argv) {
     if (!projErr.empty()) { reportError(projErr); return 1; }
     if (!useStdin && inputPath.empty() && first == 2 && project.found && !project.main.empty())
         inputPath = project.main.string();
-    if (!useStdin && inputPath.empty()) return usage(argv[0]);
+    if (!useStdin && inputPath.empty()) {
+        // `grav bench` (etc.) outside a project: say what is missing before the summary.
+        if (first == 2)
+            std::cerr << "grav " << argv[1] << ": no input file (give one, or run it inside a project with a grav.toml)\n\n";
+        return usage(argv[0]);
+    }
 
     // In a terminal, a long build says what it is doing (see Progress); -v prints the
     // C compiler's command instead.
@@ -836,6 +853,9 @@ int main(int argc, char **argv) {
         bool biasedRc = c.find("pthread_create(") != std::string::npos;
         if (const char *b = std::getenv("GRAV_BIASED"); b && std::string(b) == "1") biasedRc = true;
         c = std::string("#define GRAV_BIASED ") + (biasedRc ? "1" : "0") + "\n" + c;
+        // Arena allocation (`arena { }`) costs a check on every `new` and every
+        // object free, so it is compiled in only for programs that use it.
+        c = std::string("#define GRAV_ARENAS ") + (codegen.usesArenas() ? "1" : "0") + "\n" + c;
 
         if (toStdout) {
             std::cout << grav::compactLineDirectives(resolveLineResets(c, "<stdout>"));
@@ -853,9 +873,6 @@ int main(int argc, char **argv) {
             if (exePath.empty()) exePath = base;
             cPath = base + ".c";
         } else { // Asm or Bin: the .c is intermediate unless --keep-c
-        // Arena allocation (`arena { }`) costs a check on every `new` and every
-        // object free, so it is compiled in only for programs that use it.
-        c = std::string("#define GRAV_ARENAS ") + (codegen.usesArenas() ? "1" : "0") + "\n" + c;
             if (exePath.empty() && testMode) {
                 std::error_code tec;
                 fs::path tmp = fs::temp_directory_path(tec);
