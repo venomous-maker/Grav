@@ -40,7 +40,7 @@ const KEYWORDS = [
   "import", "from", "export", "new", "return", "async", "await", "let", "const",
   "static", "readonly", "weak", "public", "private", "protected", "if", "else", "while", "for",
   "do", "switch", "case", "default", "match", "break", "continue", "in", "step", "try",
-  "catch", "finally", "throw", "as", "is", "sizeof", "defer", "yield", "operator", "test", "bench",
+  "catch", "finally", "throw", "as", "is", "sizeof", "defer", "arena", "yield", "operator", "test", "bench",
   "self", "this", "super", "true", "false", "null", "free", "auto", "typedef",
 ];
 const TYPES = [
@@ -143,6 +143,7 @@ const KEYWORD_DOCS = {
   throw: ["Raises an exception: any class instance.", "throw new ValueError(\"bad input\")"],
   yield: ["In a function returning Iterator<T>: hands one value to the loop walking it, and carries on from here when the loop asks for the next.", "fn evens() -> Iterator<int> { let i = 0; while (true) { yield i; i += 2 } }"],
   defer: ["Runs a statement when the enclosing block exits (last registered first).", "defer { lock.unlock() }"],
+  arena: ["Runs a block whose objects (made on this thread while it runs) come from a scoped region: fast to allocate, and given back together. An object still referenced after the block keeps its memory until it dies. `arena` is only a keyword before `{`.", "arena { let tree = parse(text); print(tree.count()) }"],
   as: ["Converts: numbers, enums from ints, down/up casts, interfaces, `any` (checked at run time).", "let d = animal as Dog"],
   is: ["Tests a value's runtime type: a class, an interface, or what an `any` holds.", "if (shape is Named) { }"],
   sizeof: ["The size in bytes of a type or value.", "sizeof(Point)"],
@@ -207,6 +208,7 @@ const SNIPPETS = [
   ["bench", "bench block (grav bench)", "bench \"${1:what it times}\" {\n\t${2:// one run of the code to time}\n}"],
   ["lambda", "lambda", "fn(${1:x}) => ${0}"],
   ["defer", "defer block", "defer { $0 }"],
+  ["arena", "arena block", "arena {\n\t$0\n}"],
   ["label", "labeled loop", "${1:outer}: for (${2:x} in ${3:xs}) {\n\t$0\n}"],
   ["letd", "destructuring let", "let (${1:a}, ${2:b}) = ${0}"],
   ["fnlocal", "function inside a block", "fn ${1:name}(${2:n}: ${3:int}) -> ${4:int} {\n\t$0\n}"],

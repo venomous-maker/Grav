@@ -33,6 +33,7 @@ helps one axis at the cost of the other is not shipped.
 | `c999045` | Same relaxation for `T { ... }` struct literals. | Methods returning a struct built from `self`'s fields no longer pin their receiver to the heap. |
 | *(pending commit)* | Zero new heap objects with an inlined `malloc` + `memset` (`grav_obj_zalloc`) instead of `calloc`. Same bytes, same initialization order (fields the constructor never sets read as 0 / null, an early throw sees only zeroed fields), but the C compiler now sees the zeroing: it drops the zero stores the inlined constructor overwrites and folds reads of still-zero fields (the old value a field assignment releases). Stack-promoted objects already zeroed visibly (`= {0}`). | With gcc (the default `cc`) a linked-list build ~3% and a 12-field object with string fields ~5% less CPU; clang (which folds it back to `calloc`) unchanged; peak RSS unchanged on both. |
 | *(pending commit)* | Release-list traffic (to-do 1), via the release-free analysis rather than per-temporary pool removal. Profiled with callgrind: the release list was 4–16% of all instructions; the dominant source was holding a field for an `operator[]` call (`self.cells[i]`), because `Array.operator[]`'s bounds check throws and any `throw`/`new` disqualified a method. The analysis now accepts a `throw` (when the body has no `try`/`defer`, since `grav_throw` may run a destructor of the previous exception before unwinding), `new` of a destructor-free class whose constructor chain only sets its own fields, virtual calls on `self` resolved against the exact class being built/thrown, and `str()` of plain values; it now also inspects operator methods, `for` loops over objects/iterators and property getters, which it previously skipped. Operator sites (`[]`, `[]=`, binary operators) and statement hoists use it. Recursion results that rest on an in-progress assumption are kept only when the outermost question succeeds. Also fixes a pre-existing use-after-free (a string field passed to a method that reassigns it). | Grid simulation −26% instructions (release list 16% → 5.5%), object-chain workload −4.7%, JSON −0.5%, string workload unchanged; output identical; ASan/UBSan and TSan clean, plus adversarial tests in `tests/unit/release_free.grav`. |
+| *(pending commit)* | `arena { }` scoped allocation (to-do 5, signed off as an additive syntax change). Contextual keyword (only before `{`); objects `new` creates on the thread while the block runs are bump-allocated from 64 KiB chunks; each chunk counts live objects against a bias the block's end removes, so whichever comes last frees it (any thread), and escaping objects keep their memory. Closed on every exit through the unwind registry. Compiled in only when a program uses it (`GRAV_ARENAS`), so other programs are byte-for-byte the same code. | Allocation-heavy loop with a per-iteration arena ~19% less CPU than without; programs without arenas: identical instruction counts. Grammars, LSP, docs and `tests/unit/arena.grav` updated. |
 | `9108497` | Documented why array literals are deliberately *not* given that relaxation (they always lower to a heap collection whose construction can capture a reference through a closure not reachable from the literal's elements — relaxing is unsound). | Prevents a future use-after-free regression. |
 
 Earlier escape-analysis / stack-promotion groundwork also landed on `main`
@@ -74,9 +75,8 @@ items last with their caveats called out.
    memory win, but a wrong uniqueness judgment silently corrupts data. Out of scope
    until there is a sound, well-tested uniqueness analysis.
 
-5. **User-facing `arena { }` scoped allocation** — *blocked: syntax addition.*
-   Would conflict with the no-syntax-change constraint. Needs explicit sign-off
-   before any work.
+5. ~~**User-facing `arena { }` scoped allocation**~~ — *done* (signed off as an
+   additive syntax change; see "Done").
 
 ## Investigated and rejected
 

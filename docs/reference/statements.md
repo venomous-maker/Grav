@@ -113,6 +113,7 @@ match (a, b) { ... }           (matches the tuple (a, b))
 throw value
 try { } catch (e: Type) { } [catch (e: Other) { }] [finally { }]
 defer statement                defer { statements }
+arena { statements }           (objects made while it runs come from a scoped region)
 fn name(params) -> R { }       (a local function)
 { statements }                 (a nested block with its own scope)
 %{ C statements %};
@@ -143,6 +144,13 @@ fn name(params) -> R { }       (a local function)
 - `defer`red code runs when its block exits (not when an exception passes
   through), in reverse order; it cannot `return`, `break` or `continue`.
 - `finally` runs on every exit, including exceptions.
+- `arena { }` is an ordinary block, except that the objects `new` creates on
+  this thread while it runs (in the block or in anything it calls) are carved
+  from a region owned by the block, given back together. It changes no
+  behaviour: counts, destructors and `weak` fields work as usual, an object that
+  is still referenced after the block keeps its memory until it dies, and the
+  region is closed on every way out (end, `return`, `break`, `continue`, an
+  exception). Arenas nest. See [Memory](../learn/15-memory.md#arenas).
 - A `catch` that can never run, because an earlier one catches a parent class, is an error.
 - Local functions see variables declared before them (like a lambda), may call
   themselves, and cannot have defaults. A generic one (`fn pair<T>(x: T)`) is a

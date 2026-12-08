@@ -134,12 +134,88 @@ static void* grav_zalloc(size_t n) {
     if (GRAV_UNLIKELY(!p)) grav_panic("out of memory");
     return p;
 }
+/* ---- Arenas (`arena { ... }`) ----------------------------------------------
+   While an arena block runs on a thread, the objects `new` creates there are
+   carved, zeroed, from 64 KiB chunks owned by the block (bigger objects still
+   come from malloc). Nothing else changes: counts, destructors and weak
+   references work as for any object. A chunk is given back when its block has
+   ended and every object carved from it has died: each chunk counts its live
+   objects against a large bias that the block's end removes, so whichever comes
+   last -- the end of the block or the last object's death, on any thread --
+   frees it, and an object that outlives the block keeps its memory. GRAV_ARENAS
+   (set by gravc when a program has an arena block) compiles this in; without it
+   allocation and freeing are exactly as before. */
+#ifndef GRAV_ARENAS
+#define GRAV_ARENAS 0
+#endif
+#if GRAV_ARENAS
+#define GRAV_ARENA_CHUNK ((size_t)64 * 1024)
+#define GRAV_ARENA_BIG (GRAV_ARENA_CHUNK / 8)       /* larger objects use malloc */
+#define GRAV_ARENA_BIAS (1LL << 40)                 /* the open block's hold on a chunk */
+typedef struct GravArenaChunk {
+    long long refs;                 /* bias + live objects - deaths (atomic) */
+    long long allocs;               /* objects carved (the owning thread only) */
+    struct GravArenaChunk* next;
+    long long pad;                  /* keeps objects 16-byte aligned */
+} GravArenaChunk;
+typedef struct GravArena { struct GravArena* prev; GravArenaChunk* chunks; char* bump; char* end; } GravArena;
+static _Thread_local GravArena* grav_arena_cur = 0;   /* innermost open block on this thread */
+static _Thread_local GravArena* grav_arena_spare = 0; /* a block record kept for reuse */
+static _Thread_local int grav_arena_hit = 0;          /* the last object allocation came from it */
+/* Emptied chunks this thread keeps for its next blocks (a loop's arena reuses
+   the same memory instead of asking the allocator each time). */
+#define GRAV_ARENA_KEEP 4
+static _Thread_local GravArenaChunk* grav_arena_free = 0;
+static _Thread_local int grav_arena_nfree = 0;
+static void grav_arena_chunk_done(GravArenaChunk* c) {
+    if (grav_arena_nfree < GRAV_ARENA_KEEP) { c->next = grav_arena_free; grav_arena_free = c; grav_arena_nfree++; }
+    else free(c);
+}
+static GRAV_COLD void grav_arena_grow(GravArena* a) {
+    GravArenaChunk* c = grav_arena_free;
+    if (c) { grav_arena_free = c->next; grav_arena_nfree--; }
+    else if (GRAV_UNLIKELY(!(c = (GravArenaChunk*)aligned_alloc(GRAV_ARENA_CHUNK, GRAV_ARENA_CHUNK))))
+        grav_panic("out of memory");
+    c->refs = GRAV_ARENA_BIAS; c->allocs = 0; c->next = a->chunks;
+    a->chunks = c;
+    a->bump = (char*)(c + 1);
+    a->end = (char*)c + GRAV_ARENA_CHUNK;
+}
+static void* grav_arena_zalloc(size_t n) {
+    size_t need = n ? (n + 15) & ~(size_t)15 : 16;
+    if (GRAV_UNLIKELY(need > GRAV_ARENA_BIG)) {
+        grav_arena_hit = 0;
+        void* p = grav_alloc(n);
+        memset(p, 0, n ? n : 1);
+        return p;
+    }
+    GravArena* a = grav_arena_cur;
+    if (GRAV_UNLIKELY((size_t)(a->end - a->bump) < need)) grav_arena_grow(a);
+    void* p = a->bump;
+    a->bump += need;
+    a->chunks->allocs++;
+    grav_arena_hit = 1;
+    return memset(p, 0, need);
+}
+static GravArena* grav_arena_enter(void) {
+    GravArena* a = grav_arena_spare;
+    if (a) grav_arena_spare = 0;
+    else if (GRAV_UNLIKELY(!(a = (GravArena*)malloc(sizeof *a)))) grav_panic("out of memory");
+    a->chunks = 0; a->bump = a->end = 0;
+    a->prev = grav_arena_cur;
+    grav_arena_cur = a;
+    return a;
+}
+#endif
 /* A new object's memory, zeroed. The same bytes as grav_zalloc, but the zeroing
    is a memset the C compiler can see once this is inlined into a constructor:
    it then drops the zero stores the constructor body overwrites and folds reads
    of still-zero fields (the old value an assignment releases), which it cannot do
    through calloc. */
 static inline void* grav_obj_zalloc(size_t n) {
+#if GRAV_ARENAS
+    if (GRAV_UNLIKELY(grav_arena_cur != 0)) return grav_arena_zalloc(n);
+#endif
     void* p = grav_alloc(n);
     memset(p, 0, n ? n : 1);
     return p;
@@ -249,6 +325,14 @@ static inline bool grav_iface_eq(struct GravIface a, struct GravIface b) { retur
 #define GRAV_RC_DEAD (1LL << 60)
 #define GRAV_RC_GONE (1LL << 61)
 #define GRAV_RC_BUFFERED (1LL << 58)
+#define GRAV_RC_ARENA (1LL << 59)    /* the object's memory belongs to an arena chunk */
+/* Right after a constructor's allocation: mark an object carved from an arena. */
+#if GRAV_ARENAS
+#define GRAV_ARENA_MARK(p) do { if (GRAV_UNLIKELY(grav_arena_cur != 0) && grav_arena_hit) \
+                                    ((struct GravObject*)(p))->__rc |= GRAV_RC_ARENA; } while (0)
+#else
+#define GRAV_ARENA_MARK(p) ((void)0)
+#endif
 #define GRAV_RC_WEAK1 (1LL << 32)
 #define GRAV_RC_COUNT(v) ((v) & (GRAV_RC_WEAK1 - 1))
 #define GRAV_RC_WEAKS(v) (((v) >> 32) & ((1LL << 24) - 1))
@@ -312,6 +396,40 @@ static inline unsigned grav_my_tid(void) {            /* hot: once assigned, jus
 }
 #endif /* GRAV_BIASED */
 static int grav_mt = 0;
+/* Gives back a dead object's memory: to its arena chunk, or to malloc. Without
+   arenas it is free() itself, so the C compiler sees exactly what it did before. */
+#if !GRAV_ARENAS
+#define grav_obj_mem_free(o) free(o)
+#else
+static inline void grav_obj_mem_free(void* o) {
+    if (GRAV_UNLIKELY(__atomic_load_n(&((struct GravObject*)o)->__rc, __ATOMIC_RELAXED) & GRAV_RC_ARENA)) {
+        GravArenaChunk* c = (GravArenaChunk*)((uintptr_t)o & ~(uintptr_t)(GRAV_ARENA_CHUNK - 1));
+        long long r = GRAV_LIKELY(!grav_mt) ? --c->refs : __atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL);
+        if (r == 0) grav_arena_chunk_done(c);
+        return;
+    }
+    free(o);
+}
+/* The end of an arena block (on any way out): it is unlinked from this thread's
+   open blocks (the innermost, unless a generator interleaved them), and each of
+   its chunks loses the block's hold -- freed now when nothing carved from it is
+   alive, else by its last object's death. */
+static void grav_arena_exit(GravArena* a) {
+    if (grav_arena_cur == a) grav_arena_cur = a->prev;
+    else for (GravArena* x = grav_arena_cur; x; x = x->prev)
+        if (x->prev == a) { x->prev = a->prev; break; }
+    for (GravArenaChunk* c = a->chunks; c;) {
+        GravArenaChunk* next = c->next;
+        long long d = c->allocs - GRAV_ARENA_BIAS;
+        long long r = GRAV_LIKELY(!grav_mt) ? (c->refs += d) : __atomic_add_fetch(&c->refs, d, __ATOMIC_ACQ_REL);
+        if (r == 0) grav_arena_chunk_done(c);
+        c = next;
+    }
+    if (!grav_arena_spare) grav_arena_spare = a;
+    else free(a);
+}
+static GRAV_UNUSED void grav_uw_arena(void* p) { grav_arena_exit((GravArena*)p); }
+#endif
 static void grav_obj_teardown(void* o) {
     const GravTypeInfo* t = ((struct GravObject*)o)->__type;
     if (t && t->drop) t->drop(o);
@@ -341,12 +459,12 @@ static void grav_obj_destroy(void* o) {
            copied from another) and outside the collector's list, the memory goes
            at once, with no atomic update. */
         v = __atomic_load_n(&((struct GravObject*)o)->__rc, __ATOMIC_ACQUIRE);
-        if (GRAV_RC_WEAKS(v) == 0 && !(v & GRAV_RC_BUFFERED)) free(o);
+        if (GRAV_RC_WEAKS(v) == 0 && !(v & GRAV_RC_BUFFERED)) grav_obj_mem_free(o);
         else {
             /* weak references keep the memory (not the object) until they go */
             long long old = __atomic_fetch_or(&((struct GravObject*)o)->__rc, GRAV_RC_GONE | GRAV_RC_DEAD, __ATOMIC_ACQ_REL);
             /* a cycle candidate stays until the collector drops it from its list */
-            if (GRAV_RC_WEAKS(old) == 0 && !(old & GRAV_RC_BUFFERED)) free(o);
+            if (GRAV_RC_WEAKS(old) == 0 && !(old & GRAV_RC_BUFFERED)) grav_obj_mem_free(o);
         }
         if (grav_dead_n == 0) break;
         o = grav_dead[--grav_dead_n];
@@ -575,7 +693,7 @@ static inline void grav_weak_release(void* o) {
     long long v;
     if (GRAV_LIKELY(!grav_mt)) v = (((struct GravObject*)o)->__rc -= GRAV_RC_WEAK1);
     else v = __atomic_sub_fetch(&((struct GravObject*)o)->__rc, GRAV_RC_WEAK1, __ATOMIC_ACQ_REL);
-    if ((v & GRAV_RC_GONE) && GRAV_RC_WEAKS(v) == 0 && !(v & GRAV_RC_BUFFERED)) free(o);
+    if ((v & GRAV_RC_GONE) && GRAV_RC_WEAKS(v) == 0 && !(v & GRAV_RC_BUFFERED)) grav_obj_mem_free(o);
 }
 static void* grav_autorelease(void* o);
 /* Read a weak reference: the object, held until the statement ends, or null
@@ -1046,7 +1164,7 @@ static size_t grav_gc_collect(void) {
         void* o = grav_gc_roots[i];
         long long* rc = grav_gc_rc(o);
         *rc &= ~GRAV_RC_BUFFERED;
-        if (*rc & GRAV_RC_GONE) { if (GRAV_RC_WEAKS(*rc) == 0) free(o); continue; }
+        if (*rc & GRAV_RC_GONE) { if (GRAV_RC_WEAKS(*rc) == 0) grav_obj_mem_free(o); continue; }
         grav_gc_fold(o);
         if (GRAV_GC_STRONG(o) == 0 || (*rc & GRAV_RC_DEAD)) { grav_gc_paint(o, GRAV_BLACK); continue; }
         grav_gc_roots[k++] = o;
@@ -1568,6 +1686,16 @@ extern size_t malloc_usable_size(void*);
 #define GRAV_MEM_USABLE(p) malloc_usable_size((void*)(p))
 #endif
 static GRAV_UNUSED long long grav_mem_block(const void* p) { return p ? (long long)GRAV_MEM_USABLE(p) : 0; }
+/* An object's own block: `size` rounded as an arena carves it, else malloc's size. */
+#if GRAV_ARENAS
+static GRAV_UNUSED long long grav_mem_objblock(const void* o, size_t size) {
+    if (__atomic_load_n(&((const struct GravObject*)o)->__rc, __ATOMIC_RELAXED) & GRAV_RC_ARENA)
+        return (long long)((size + 15) & ~(size_t)15);
+    return grav_mem_block(o);
+}
+#else
+#define grav_mem_objblock(o, size) grav_mem_block(o)
+#endif
 /* What a deep walk has counted already (open addressing; 0 when not walking). */
 static __thread const void** grav_mem_seen = 0;
 static __thread size_t grav_mem_seen_cap = 0, grav_mem_seen_n = 0;

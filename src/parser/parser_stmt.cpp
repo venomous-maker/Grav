@@ -117,6 +117,16 @@ StmtPtr Parser::parseStatement() {
                 else if (auto *fi = as<ForInStmt>(loop.get())) fi->label = label;
                 return loop;
             }
+            // `arena` is contextual (still usable as a name): followed by a block at
+            // the start of a statement it is an arena block.
+            if (peek().lexeme == "arena" && peekAt(1).type == TokenType::LBrace) {
+                const Token &t = advance();
+                auto s = std::make_unique<BlockStmt>();
+                s->line = t.line; s->col = t.col;
+                s->arena = true;
+                s->block = parseBlock();
+                return s;
+            }
             // `defer` is contextual (still usable as a name): it starts a defer
             // statement only when followed by a block or another statement.
             if (peek().lexeme == "defer" &&

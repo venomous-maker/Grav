@@ -354,12 +354,15 @@ struct Block {
     std::vector<StmtPtr> statements;
 };
 
-// A bare `{ ... }` used as a statement (e.g. an `else` body).
+// A bare `{ ... }` used as a statement (e.g. an `else` body), or an
+// `arena { ... }` block (arena set): objects created while it runs, on this
+// thread, are carved from a scoped region instead of the general allocator.
 struct BlockStmt : Stmt {
     Block block;
     // Names in it belong to this namespace, not the enclosing code's (the
     // initializer of a field copied from a trait).
     std::string ns;
+    bool arena = false;
 };
 
 struct IfStmt : Stmt {

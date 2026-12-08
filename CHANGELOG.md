@@ -12,6 +12,13 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- New `arena { ... }` block (`arena` is a keyword only before `{`, so existing
+  names are unaffected): objects `new` creates on the thread while it runs come
+  from a scoped region that is given back together. Behaviour is unchanged —
+  counts, destructors and `weak` work as usual, an object still referenced after
+  the block keeps its memory until it dies, and the block is closed on every way
+  out, exceptions included. Programs without an arena compile exactly as before.
+  See [Memory](docs/learn/15-memory.md#arenas).
 - Fixed a use-after-free: a string field passed to a method that reassigns that
   field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
   holding it, so the method could read the freed string.

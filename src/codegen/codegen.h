@@ -330,6 +330,11 @@ private:
         std::string owningVar;       // Code: name of the owning local released here (move-on-return)
     };
     std::vector<Cleanup> cleanups_;
+    void emitArena(const BlockStmt &s);
+    bool usesArenas_ = false;   // some `arena { }` block was emitted (GRAV_ARENAS)
+public:
+    bool usesArenas() const { return usesArenas_; }
+private:
     // `break outer` / `continue outer`: the Grav label -> its C name, innermost last.
     std::vector<std::pair<std::string, std::string>> loopLabels_;
     std::string loopLabelId(const std::string &label) const;
@@ -403,12 +408,12 @@ private:
     std::vector<std::string> hoistTemps(const Expr *root);
     std::vector<std::string> hoistAssignTemps(const Expr &target, const Expr *value);
     std::vector<std::string> emitHoists(const std::vector<const Expr *> &hs);
+    std::vector<std::string> emitHoistsFor(const std::vector<const Expr *> &hs, bool releaseFree);
     void collectHoists(const Expr *e, std::vector<const Expr *> &out) const;
     void endTemps(const std::vector<std::string> &temps);
     void orderOperands(const std::vector<const Expr *> &ops, std::vector<const Expr *> &out,
                        bool hoistLast = true) const;
     std::string hoistValue(const Expr &h) const;
-    std::vector<std::string> emitHoistsFor(const std::vector<const Expr *> &hs, bool releaseFree);
     // Chain pieces in source order; when 2+ can run code they are hoisted in order.
     void orderChain(const Expr &chain, std::vector<const Expr *> &out) const;
     // Inside an expression: the hoists wrapped in a statement expression.

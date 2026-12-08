@@ -853,6 +853,9 @@ int main(int argc, char **argv) {
             if (exePath.empty()) exePath = base;
             cPath = base + ".c";
         } else { // Asm or Bin: the .c is intermediate unless --keep-c
+        // Arena allocation (`arena { }`) costs a check on every `new` and every
+        // object free, so it is compiled in only for programs that use it.
+        c = std::string("#define GRAV_ARENAS ") + (codegen.usesArenas() ? "1" : "0") + "\n" + c;
             if (exePath.empty() && testMode) {
                 std::error_code tec;
                 fs::path tmp = fs::temp_directory_path(tec);

@@ -278,6 +278,71 @@ close b.txt
 failed
 ```
 
+## Arenas
+
+Code that builds many short-lived objects — a parse tree, a batch of records, the
+scratch objects of one request — can run them in an `arena` block:
+
+```grav
+import "std"
+
+class Node {
+    public v: int
+    public next: Node?
+    constructor(v: int, next: Node?) { self.v = v; self.next = next }
+}
+
+fn build(n: int) -> Node? {
+    let head: Node? = null
+    for (i in 0..n) { head = new Node(i, head) }
+    return head
+}
+
+fn total(h: Node?) -> int {
+    let s = 0
+    let p = h
+    while (p != null) { s += p.v; p = p.next }
+    return s
+}
+
+fn main() {
+    let kept: Node? = null
+    for (round in 0..3) {
+        arena {
+            let scratch = build(1000)          // made and dropped in the block
+            kept = build(round + 2)            // outlives it
+            print("${total(scratch)} ${total(kept)}")
+        }
+    }
+    print(total(kept))
+}
+```
+
+Output:
+
+```text
+499500 1
+499500 3
+499500 6
+6
+```
+
+While the block runs, every object `new` creates on this thread — in the block
+or in any function it calls — is carved from memory the block owns, which is
+quicker than asking the general allocator object by object, and the memory goes
+back together. Nothing else changes: objects are still counted, destructors run
+when the last reference goes, `weak` fields work, and an object that is still
+referenced when the block ends (like `kept`) keeps its memory until it dies, so
+nothing is ever freed under you. The block is closed on every way out — falling
+off the end, `return`, `break`, `continue` or an exception — and arenas nest.
+
+An arena suits work whose objects mostly die together. Memory an object frees
+inside the block is reused only once the block's region is given back, so for a
+long loop, put the `arena` inside the loop (as above), not around it. Very large
+objects and the buffers inside collections still come from the general
+allocator. `arena` is a keyword only before `{`; elsewhere it is an ordinary
+name.
+
 ## Strings
 
 Strings are counted the same way as objects. Text built at run time (with `+`,

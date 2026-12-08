@@ -874,6 +874,11 @@
           "name": "keyword.control.grav"
         },
         {
+          "comment": "`arena { ... }`: contextual, a keyword only before a block",
+          "match": "\\barena(?=\\s*\\{)",
+          "name": "keyword.control.grav"
+        },
+        {
           "match": "\\b(async|await)\\b",
           "name": "keyword.control.async.grav"
         },

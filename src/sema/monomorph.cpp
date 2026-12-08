@@ -214,7 +214,7 @@ StmtPtr cloneStmt(const Stmt *s) {
         auto n = mkS<ExprStmt>(s); n->expr = cloneExpr(x->expr.get()); return n;
     }
     if (auto *x = as<const BlockStmt>(s)) {
-        auto n = mkS<BlockStmt>(s); n->block = cloneBlock(x->block); n->ns = x->ns; return n;
+        auto n = mkS<BlockStmt>(s); n->block = cloneBlock(x->block); n->ns = x->ns; n->arena = x->arena; return n;
     }
     if (auto *x = as<const IfStmt>(s)) {
         auto n = mkS<IfStmt>(s); n->cond = cloneExpr(x->cond.get());

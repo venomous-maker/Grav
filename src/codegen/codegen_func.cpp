@@ -233,6 +233,7 @@ void CodeGen::emitConstructorAt(const ClassDecl &cls, const ConstructorDecl *cto
     // the program is compiled without biased RC (see GRAV_BIASED).
     defs_ += std::string("    ") +
              (classBiasable(cls.fqName) ? "GRAV_INIT_OWNED(self)" : "GRAV_INIT_UNOWNED(self)") + ";\n";
+    defs_ += "    GRAV_ARENA_MARK(self);\n";   // (nothing unless the program has an arena block)
     for (const auto &f : collectFields(cls.fqName))
         defs_ += stringDefaults("self->" + memberCName(f.name), f.type);
 

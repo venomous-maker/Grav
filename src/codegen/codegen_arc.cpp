@@ -190,7 +190,7 @@ std::string CodeGen::emitMemBytes(const std::string &classFq) {
     std::string S = structName(classFq);
     std::string fn = mangle(classFq) + "__mem_bytes";
     vtables_ += "static long long " + fn + "(void* o) {\n    " + S + "* self = (" + S + "*)o; (void)self;\n" +
-                "    long long n = grav_mem_block(o);\n" + body + "    return n;\n}\n";
+                "    long long n = grav_mem_objblock(o, sizeof(" + S + "));\n" + body + "    return n;\n}\n";
     return fn;
 }
 

@@ -1,0 +1,10 @@
+running 8 tests
+  ok    objects made and dropped in the block
+  ok    an object that outlives the block keeps its memory
+  ok    return, break and continue leave the block
+  ok    destructors run when the last reference goes
+  ok    an exception leaving the block
+  ok    nested blocks
+  ok    arena is still an ordinary name
+  ok    blocks on several threads
+result: 8 passed, 0 failed

@@ -30,6 +30,8 @@ syn keyword gravKeyword async await
 syn keyword gravConditional if else switch case default match
 syn keyword gravRepeat     while for do in step
 syn keyword gravStatement  break continue defer yield
+" `arena { ... }` (contextual: `arena` stays usable as a name)
+syn match   gravStatement  /\<arena\ze\s*{/
 syn keyword gravException  try catch finally throw
 syn keyword gravOperatorKw as is
 

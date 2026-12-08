@@ -124,6 +124,7 @@ elsewhere:
 | `use` | at the top of a namespace or file |
 | `test` | `test "name" { ... }` at the top level |
 | `defer` | at the start of a statement |
+| `arena` | at the start of a statement, before `{` |
 | `step` | in a range: `for (i in 0..10 step 2)` |
 | `final` | before `class` or `fn` |
 | `destructor` | in a class body |

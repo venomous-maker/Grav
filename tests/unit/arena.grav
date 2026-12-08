@@ -1,0 +1,108 @@
+// `arena { ... }`: objects made while the block runs come from a scoped region.
+// Behaviour must be exactly that of a plain block.
+import "std"
+
+class Node {
+    public v: int
+    public next: Node?
+    constructor(v: int, next: Node?) { self.v = v; self.next = next }
+}
+class Live { static n: int = 0 }
+class Tracked {
+    public v: int
+    constructor(v: int) { self.v = v; Live.n += 1 }
+    destructor() { Live.n -= 1 }
+}
+
+fn build(n: int) -> Node? {
+    let head: Node? = null
+    for (i in 0..n) { head = new Node(i, head) }
+    return head
+}
+fn sum(h: Node?) -> int {
+    let s = 0
+    let p = h
+    while (p != null) { s += p.v; p = p.next }
+    return s
+}
+fn early(n: int) -> int {
+    arena {
+        let h = build(n)
+        if (n > 2) { return sum(h) }
+    }
+    return -1
+}
+
+test "objects made and dropped in the block" {
+    arena { assertEq(sum(build(1000)), 499500) }
+}
+
+test "an object that outlives the block keeps its memory" {
+    let kept: Node? = null
+    arena {
+        kept = build(5)
+        assertEq(sum(build(100)), 4950)
+    }
+    assertEq(sum(kept), 10)
+}
+
+test "return, break and continue leave the block" {
+    assertEq(early(10), 45)
+    assertEq(early(1), -1)
+    let n = 0
+    for (i in 0..10) {
+        arena {
+            if (i == 2) { continue }
+            if (i == 5) { break }
+            n += sum(build(i))
+        }
+    }
+    assertEq(n, 0 + 0 + 3 + 6)
+}
+
+test "destructors run when the last reference goes" {
+    let base = Live.n
+    arena {
+        let t = new Tracked(1)
+        assertEq(Live.n, base + 1)
+        assertEq(t.v, 1)
+    }
+    assertEq(Live.n, base)
+}
+
+test "an exception leaving the block" {
+    let msg = ""
+    try {
+        arena { throw new ValueError("boom ${sum(build(10))}") }
+    } catch (e: ValueError) { msg = e.message() }
+    assertEq(msg, "boom 45")
+    arena { assertEq(sum(build(3)), 3) }                   // the next block starts clean
+}
+
+test "nested blocks" {
+    let kept: Node? = null
+    arena {
+        let a = build(3)
+        arena { kept = build(4) }
+        assertEq(sum(a) + sum(kept), 9)
+    }
+    assertEq(sum(kept), 6)
+    assert(Mem.sizeOf(kept!) > 0)
+}
+
+test "arena is still an ordinary name" {
+    let arena = 5
+    assertEq(arena + 1, 6)
+}
+
+test "blocks on several threads" {
+    let ts = new Array<Thread>()
+    for (t in 0..4) {
+        ts.push(Thread.spawn(fn() {
+            let s = 0
+            for (r in 0..20) { arena { s += sum(build(100)) } }
+            assertEq(s, 20 * 4950)
+        }))
+    }
+    for (t in ts) { t.join() }
+}

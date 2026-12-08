@@ -245,6 +245,7 @@ void CodeGen::emitStmt(const Stmt &stmt) {
         return;
     }
     if (auto *s = as<const BlockStmt>(&stmt)) {
+        if (s->arena) { emitArena(*s); return; }
         emitBraced(s->block);
         return;
     }
@@ -478,11 +479,11 @@ std::string CodeGen::emitAssign(const AssignStmt &s) const {
             params = mi->paramTypes;
         std::vector<const Expr *> keys{ix->index.get()};
         for (const auto &m : ix->more) keys.push_back(m.get());
-        std::string args;
         // Held for the call unless operator[]= can release nothing.
         bool borrowed = releaseFreeOperator(ix->base->type.isNamed() ? ix->base->type.name : "",
                                             ix->overloadClass, ix->overloadMethod);
         auto stable = [&](const Expr &x, const TypeRef &t) { return borrowed ? emitAs(x, t) : emitStable(x, t); };
+        std::string args;
         for (size_t i = 0; i < keys.size(); ++i)
             args += (i ? ", " : "") + (i < params.size() ? stable(*keys[i], params[i]) : emitExpr(*keys[i]));
         args += ", " + (params.size() == keys.size() + 1 ? stable(*s.value, params.back()) : emitExpr(*s.value));
@@ -506,6 +507,28 @@ std::string CodeGen::emitAssign(const AssignStmt &s) const {
         s.target->type.kind == TypeRef::Kind::Int && s.value->type.kind == TypeRef::Kind::Int)
         return checkedDivisionAssign(s.compoundOp, s.target->type, target, emitExpr(*s.value), *s.value);
     return target + " " + binaryOpSymbol(s.compoundOp) + "= " + emitExpr(*s.value);
+}
+
+// `arena { ... }`: objects created on this thread while the block runs come from
+// a scoped region (see grav_arena_enter). The region is closed on every way out:
+// falling off the end, return/break/continue (a cleanup, like an owned local's
+// release) and a throw (an unwind entry). Closing frees the memory of whatever
+// already died; an object that is still referenced keeps its part of the region
+// until it dies too, so nothing that escapes the block is freed under it.
+void CodeGen::emitArena(const BlockStmt &s) {
+    usesArenas_ = true;
+    std::string v = "__arena" + std::to_string(throwCounter_++);
+    line("{");
+    indent_++;
+    line("GravArena* " + v + " = grav_arena_enter();");
+    line("grav_uw_push((void*)" + v + ", grav_uw_arena);");
+    std::string close = "grav_uw_top--; grav_arena_exit(" + v + ");";
+    cleanups_.push_back({Cleanup::Code, "", nullptr, close, "", ""});
+    emitBraced(s.block);
+    cleanups_.pop_back();
+    line(close);   // (unreachable after a return/break, which closed it already)
+    indent_--;
+    line("}");
 }
 
 } // namespace grav
