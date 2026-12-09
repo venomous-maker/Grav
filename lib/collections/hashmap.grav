@@ -272,9 +272,9 @@ namespace std.collections {
             %{ memset(self->used, 0, (size_t)n); %};
             self.count = 0;
         }
-        // (Mem.sizeOf) the slot buffers, and the strings in used slots
+        // (Mem.sizeOf) the slot buffers (one, when keys and values share it), and the strings in used slots
         private fn __bytesExtra() -> long {
-            let n = %{ grav_mem_block(self->ks) + grav_mem_block(self->vs) + grav_mem_block(self->used) + grav_mem_block(self->hs) %} as long
+            let n = %{ grav_mem_block(self->ks) + (GRAV_HM_INTER(self) ? 0 : grav_mem_block(self->vs)) + grav_mem_block(self->used) + grav_mem_block(self->hs) %} as long
             let kst = %{ GRAV_HM_KST(self) %} as int
             let vst = %{ GRAV_HM_VST(self) %} as int
             for (i in 0..self.cap) {

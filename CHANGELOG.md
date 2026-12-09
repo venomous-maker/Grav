@@ -37,6 +37,9 @@ Packages state the compiler versions they need in `grav.toml`
   builds (the sanitizers' `strstr` measures the whole rest of the text on each
   call): splitting a 1 MB text under `--race` went from 49 s to 0.1 s.
   Regular builds are unchanged.
+- Fixed `Mem.sizeOf` on a `HashMap` whose keys and values share one buffer: it
+  asked the allocator for the size of a pointer into the middle of that buffer,
+  and so reported a wrong size.
 - Fixed a use-after-free: a string field passed to a method that reassigns that
   field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
   holding it, so the method could read the freed string.
@@ -51,6 +54,7 @@ Packages state the compiler versions they need in `grav.toml`
   with gcc).
 - `grav --help` now lists `bench`, `--version` and the package commands' options,
   and `grav bench` with no file explains what is missing.
+
 - More temporaries live on the stack: the escape analysis no longer treats a field
   read such as `self.x` inside a `new T(...)` constructor argument or a `T { ... }`
   struct literal as letting the reference escape (it passes a value, not the
