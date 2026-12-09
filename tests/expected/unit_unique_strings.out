@@ -1,4 +1,4 @@
-running 13 tests
+running 16 tests
   ok    the appended string itself
   ok    appending a string to itself
   ok    a copy in another variable
@@ -12,4 +12,7 @@ running 13 tests
   ok    threads and tasks get their own reference
   ok    exceptions keep their message
   ok    held once, the string grows in its own block
-result: 13 passed, 0 failed
+  ok    s = s + ... appends, and other holders keep the old text
+  ok    s = s + ... on fields and statics
+  ok    s = s + f() reads s before f runs
+result: 16 passed, 0 failed

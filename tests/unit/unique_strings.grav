@@ -224,3 +224,61 @@ test "held once, the string grows in its own block" {
     for (i in 0..10000) { big += "0123456789" }
     assertEq(big.length, 100000)
 }
+
+// `s = s + ...` and `s = "${s}..."` append the same way as `s += ...`.
+class Order { static s: string = "" }
+fn changeOrder() -> string { Order.s = "Z"; return "b" }
+class Named2 { public n: string  constructor() { self.n = Str.repeat("n", 3) } fn grow() { self.n = self.n + "+" } }
+
+test "s = s + ... appends, and other holders keep the old text" {
+    let s = fresh()
+    let at = addressOf(s)
+    s = s + "1"
+    s = "${s}2"
+    s = s + "3" + "${4}"
+    assertEq(s, "ababab1234")
+    let inPlace = %{ GRAV_STR_INPLACE %} as int
+    assertEq(addressOf(s) == at, inPlace == 1)
+    let t = s
+    s = s + "5"
+    assertEq(t, "ababab1234")
+    assertEq(s, "ababab12345")
+    s = s + s
+    assertEq(s, "ababab12345ababab12345")
+    let u = fresh()
+    u = "${u}${u}%"
+    assertEq(u, "abababababab%")
+    let w = fresh()
+    let keep = w
+    w = "${w}!"
+    assertEq(keep, "ababab")
+    let x = fresh()
+    x = "<" + x                                            // not starting with x: a new string
+    assertEq(x, "<ababab")
+}
+
+test "s = s + ... on fields and statics" {
+    let n = new Named2()
+    let before = n.n
+    n.grow()
+    n.grow()
+    assertEq(n.n, "nnn++")
+    assertEq(before, "nnn")
+    let b = new Box(fresh())
+    b.s = b.s + "?"
+    assertEq(b.s, "ababab?")
+    Order.s = fresh()
+    let kept = Order.s
+    Order.s = Order.s + "!"
+    assertEq(Order.s, "ababab!")
+    assertEq(kept, "ababab")
+}
+
+test "s = s + f() reads s before f runs" {
+    Order.s = "a"
+    Order.s = Order.s + changeOrder()
+    assertEq(Order.s, "ab")
+    Order.s = "a"
+    Order.s = "${Order.s}-${changeOrder()}"
+    assertEq(Order.s, "a-b")
+}

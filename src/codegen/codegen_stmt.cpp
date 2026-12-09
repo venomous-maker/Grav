@@ -6,6 +6,54 @@
 
 namespace grav {
 
+namespace {
+// The top-level arguments of the C text `raw` when it is exactly one call to `fn`
+// (string and character literals, and nested brackets, are skipped over).
+std::optional<std::vector<std::string>> callArgs(const std::string &raw, const std::string &fn) {
+    if (raw.size() < fn.size() + 2 || raw.compare(0, fn.size() + 1, fn + "(") != 0 || raw.back() != ')')
+        return std::nullopt;
+    auto trim = [](std::string x) {
+        size_t a = x.find_first_not_of(' '), b = x.find_last_not_of(' ');
+        return a == std::string::npos ? std::string() : x.substr(a, b - a + 1);
+    };
+    std::vector<std::string> args;
+    std::string cur;
+    int depth = 0;
+    char quote = 0;
+    for (size_t i = fn.size(); i < raw.size(); ++i) {
+        char c = raw[i];
+        if (quote) {
+            cur += c;
+            if (c == '\\' && i + 1 < raw.size()) cur += raw[++i];
+            else if (c == quote) quote = 0;
+            continue;
+        }
+        if (c == '"' || c == '\'') { quote = c; cur += c; continue; }
+        if (c == '(' || c == '[' || c == '{') {
+            if (depth++ > 0) cur += c;
+            continue;
+        }
+        if (c == ')' || c == ']' || c == '}') {
+            if (--depth == 0) {
+                if (i + 1 != raw.size()) return std::nullopt;   // the call is only part of `raw`
+                args.push_back(trim(cur));
+                return args;
+            }
+            cur += c;
+            continue;
+        }
+        if (c == ',' && depth == 1) { args.push_back(trim(cur)); cur.clear(); continue; }
+        cur += c;
+    }
+    return std::nullopt;
+}
+std::string joinArgs(const std::vector<std::string> &args, size_t from) {
+    std::string out;
+    for (size_t i = from; i < args.size(); ++i) out += (i > from ? ", " : "") + args[i];
+    return out;
+}
+} // namespace
+
 // The value a `return` hands back: +1 for the caller, except the receiver of a
 // method that returns it borrowed (see returnsSelfBorrowed).
 std::string CodeGen::returnValue(const Expr &value) const {
@@ -440,6 +488,39 @@ std::string CodeGen::inlineSimple(const Stmt *s) const {
     return "";
 }
 
+// `s = s + ...` or `s = "${s}..."`: when the new string starts with the slot's own
+// string, append the rest to it as `s += ...` does (in place when the slot holds
+// the only reference). Only for a slot that names the same place however often
+// it is evaluated (a variable, or a chain of fields from a variable or `self`),
+// and only when the generated call's first piece is that slot itself: when a
+// later operand could change it, the slot is read into a temporary first (left
+// to right), and the call no longer starts with it. "" when it does not apply.
+std::string CodeGen::emitSelfAppend(const AssignStmt &s) const {
+    if (s.isCompound || s.target->type.kind != TypeRef::Kind::String) return "";
+    if (s.value->type.kind != TypeRef::Kind::String || !isRefProducer(*s.value)) return "";
+    std::function<bool(const Expr *)> place = [&](const Expr *e) -> bool {
+        if (as<const NameExpr>(e) || as<const SelfExpr>(e)) return true;
+        if (auto *m = as<const MemberExpr>(e))
+            return !m->optional && !isWeakField(*m) &&
+                   (m->kind == MemberKind::StaticField ||
+                    (m->kind == MemberKind::InstanceField && m->object && place(m->object.get())));
+        return false;
+    };
+    if (!place(s.target.get())) return "";
+    if (!exprOverride_.empty() && exprOverride_.count(s.value.get())) return "";   // hoisted whole
+    std::string t = emitExpr(*s.target);
+    std::string raw = emitStringExpr(*s.value);
+    std::string slot = "{ const char** __slot = &(" + t + "); ";
+    if (auto a = callArgs(raw, "grav_fmt"); a && a->size() >= 2 && (*a)[1] == t && (*a)[0].rfind("\"%s", 0) == 0)
+        return slot + "grav_str_appendf(__slot, \"" + (*a)[0].substr(3) + (a->size() > 2 ? ", " + joinArgs(*a, 2) : "") +
+               "); }";
+    if (auto a = callArgs(raw, "grav_concatn"); a && a->size() >= 3 && (*a)[1] == t)
+        return slot + "grav_str_appendn(__slot, " + std::to_string(std::stoi((*a)[0]) - 1) + ", " + joinArgs(*a, 2) + "); }";
+    if (auto a = callArgs(raw, "grav_str_concat"); a && a->size() == 2 && (*a)[0] == t)
+        return slot + "grav_str_appendn(__slot, 1, " + (*a)[1] + "); }";
+    return "";
+}
+
 // Renders an assignment (plain or compound) without a trailing ';'. `string +=`
 // has no C equivalent, so it lowers to an explicit concat re-assignment.
 std::string CodeGen::emitAssign(const AssignStmt &s) const {
@@ -447,6 +528,7 @@ std::string CodeGen::emitAssign(const AssignStmt &s) const {
     if (!s.isCompound && refKind(s.target->type) != RefKind::None) {
         const TypeRef &tt = s.target->type;
         const Expr *tgt = s.target.get();
+        if (std::string app = emitSelfAppend(s); !app.empty()) return app;
         if (auto *n = as<const NameExpr>(tgt)) {
             std::string v = n->resolvedGlobal.empty() ? n->name : n->resolvedGlobal;
             return "{ " + cTy(tt) + " __new = " + emitOwned(*s.value, tt) + "; " + cTy(tt) + " __old = " + v +
@@ -504,23 +586,10 @@ std::string CodeGen::emitAssign(const AssignStmt &s) const {
         std::string slot = "{ const char** __slot = &(" + target + "); ";
         if (s.value->type.kind == TypeRef::Kind::String && isRefProducer(*s.value)) {
             std::string raw = emitStringExpr(*s.value);
-            // The arguments of `raw` when it is exactly one call to `fn`.
-            auto argsOf = [&](const std::string &fn) -> std::optional<std::string> {
-                if (raw.rfind(fn + "(", 0) != 0 || raw.back() != ')') return std::nullopt;
-                int depth = 0;
-                bool str = false;
-                for (size_t i = fn.size(); i < raw.size(); ++i) {
-                    char c = raw[i];
-                    if (str) { if (c == '\\') ++i; else if (c == '"') str = false; continue; }
-                    if (c == '"') str = true;
-                    else if (c == '(') ++depth;
-                    else if (c == ')' && --depth == 0 && i + 1 != raw.size()) return std::nullopt;
-                }
-                return raw.substr(fn.size() + 1, raw.size() - fn.size() - 2);
-            };
-            if (auto a = argsOf("grav_fmt")) return slot + "grav_str_appendf(__slot, " + *a + "); }";
-            if (auto a = argsOf("grav_concatn")) return slot + "grav_str_appendn(__slot, " + *a + "); }";
-            if (auto a = argsOf("grav_str_concat")) return slot + "grav_str_appendn(__slot, 2, " + *a + "); }";
+            if (auto a = callArgs(raw, "grav_fmt")) return slot + "grav_str_appendf(__slot, " + joinArgs(*a, 0) + "); }";
+            if (auto a = callArgs(raw, "grav_concatn")) return slot + "grav_str_appendn(__slot, " + joinArgs(*a, 0) + "); }";
+            if (auto a = callArgs(raw, "grav_str_concat"))
+                return slot + "grav_str_appendn(__slot, 2, " + joinArgs(*a, 0) + "); }";
         }
         return slot + "grav_str_append(__slot, " + emitToString(*s.value) + "); }";
     }

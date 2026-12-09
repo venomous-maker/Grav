@@ -18,6 +18,10 @@ Packages state the compiler versions they need in `grav.toml`
   caller's strings and objects, which the caller then read. Such a parameter now
   takes references of its own first, as an assigned string parameter does; the
   caller's value is never changed.
+- `s = s + ...` and `s = "${s}..."` append the same way as `s += ...` (in place
+  while `s` holds the only reference to its string), for a variable or a field
+  path, when nothing on the right can change `s`: 160,000 appends, 12 s before,
+  4 ms now.
 - `s += x` on a string no longer copies the whole string each time. While the
   variable (or field) holds the only reference to its string, `x` is written
   after the old text in the string's own memory; once anything else holds the

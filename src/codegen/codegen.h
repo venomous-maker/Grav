@@ -364,6 +364,7 @@ private:
     void emitFinallyThenRethrow(const Block *fin);      // try / catch / finally via setjmp
     int tryCounter_ = 0;
     std::string emitAssign(const AssignStmt &s) const; // plain or compound assignment
+    std::string emitSelfAppend(const AssignStmt &s) const; // `s = s + ...` as an append ("" if not)
     void emitBraced(const Block &block); // "{\n …\n}" at the current indent
     std::string inlineSimple(const Stmt *s) const; // render a for-header clause
     int switchCounter_ = 0;

@@ -400,9 +400,10 @@ See [`Regex`](../std/text/regex.md) for the pattern syntax.
 
 ## Building long strings
 
-Each `+` creates a new string. `s += x` is different: while `s` is the only
-holder of its string, `x` is added to that string's own memory, so building text
-in a loop with `+=` takes time in proportion to its length. Once the string is
+Each `+` creates a new string. Appending to a variable is different: for
+`s += x` (or `s = s + x`, or `s = "${s}..."`), while `s` is the only holder of
+its string, the new text is added to that string's own memory, so building text
+in a loop this way takes time in proportion to its length. Once the string is
 also held elsewhere (another variable, a field, a collection), the next `+=`
 makes a new string, and the other holder keeps the text it had.
 
