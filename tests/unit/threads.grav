@@ -1,0 +1,71 @@
+// Thread: joining, failures, detaching, and threads that are never joined.
+import "std"
+
+fn virtualMb() -> long {
+    return %{ ({ long grav_p = 0, grav_r = 0; FILE* grav_f = fopen("/proc/self/statm", "r");
+                 if (grav_f) { if (fscanf(grav_f, "%ld %ld", &grav_p, &grav_r) != 2) grav_p = 0; fclose(grav_f); }
+                 (long long)grav_p * 4 / 1024; }) %} as long
+}
+fn spawnAndForget(n: int) {
+    let wg = new WaitGroup()
+    for (i in 0..n) {
+        wg.add(1)
+        Thread.spawn(fn() { wg.done() })                   // never joined
+    }
+    wg.wait()
+    Thread.sleepMs(20)                                     // let the last ones end
+}
+
+test "join waits for the body" {
+    let n = new AtomicLong(0)
+    let t = Thread.spawn(fn() { Thread.sleepMs(20); n.increment() })
+    t.join()
+    assertEq(n.get(), 1 as long)
+    t.join()                                               // a second join returns at once
+    assertEq(t.joinResult(), "")
+}
+
+test "a body that throws is reported by join" {
+    let t = Thread.spawn(fn() { throw new ValueError("bad input") })
+    let msg = ""
+    try { t.join() } catch (e: StateError) { msg = e.message() }
+    assert(Str.contains(msg, "bad input"))
+    assert(Str.contains(t.joinResult(), "bad input"))
+}
+
+test "several threads can join the same thread" {
+    let gate = new CountDownLatch(1)
+    let t = Thread.spawn(fn() { gate.wait() })
+    let seen = new AtomicLong(0)
+    let joiners = new Array<Thread>()
+    for (i in 0..3) { joiners.push(Thread.spawn(fn() { t.join(); seen.increment() })) }
+    gate.countDown()
+    for (j in joiners) { j.join() }
+    assertEq(seen.get(), 3 as long)
+}
+
+test "join on a thread that was never started" {
+    let t = new Thread(fn() {})
+    let msg = ""
+    try { t.join() } catch (e: StateError) { msg = e.message() }
+    assert(Str.contains(msg, "never started"))
+    assertEq(t.joinResult(), "never started")
+}
+
+test "detached threads still run" {
+    let wg = new WaitGroup()
+    wg.add(1)
+    let t = new Thread(fn() { wg.done() })
+    t.start()
+    t.detach()
+    assert(wg.waitFor(5000))
+}
+
+// A thread that is never joined gave back nothing: each kept its stack (8 MB of
+// address space), so a program starting threads this way ran out of memory.
+test "threads that are never joined give their memory back" {
+    spawnAndForget(100)                                    // warm up
+    let before = virtualMb()
+    for (r in 0..5) { spawnAndForget(100) }               // 500 threads: 4 GB if kept
+    assert(virtualMb() - before < 1024)
+}

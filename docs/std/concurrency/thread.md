@@ -53,6 +53,9 @@ initialised once
 | `RWLock` | many readers or one writer: `withRead(body)`, `withWrite(body)` |
 | `Once` | running an initialiser exactly once, however many threads call `run` |
 
+A thread need not be joined or detached: what it holds is given back when it
+ends either way. Any number of threads may `join()` the same thread.
+
 An exception or a panic inside a thread ends that thread only; `join()` reports
 it. `withPanicRecovery(false)` before `start()` makes a panic in that thread stop
 the whole program instead.

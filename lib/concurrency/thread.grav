@@ -28,12 +28,39 @@ namespace std.concurrency {
     #include <errno.h>
     #include <time.h>
     #include <unistd.h>
-    typedef struct { void (*run)(void*); void* obj; } GravThreadStart;
+    /* A Thread's OS thread runs detached: the system frees it (its stack) as soon
+       as it ends, whether or not the Thread object is ever joined or freed. join()
+       waits on this record instead, shared by the thread and its Thread object and
+       freed by whichever of the two lets go of it last. */
+    typedef struct { pthread_mutex_t mu; pthread_cond_t cv; int done; int refs; } GravJoin;
+    static GravJoin* grav_join_new(void) {
+        GravJoin* j = (GravJoin*)malloc(sizeof(GravJoin));
+        if (!j) abort();
+        pthread_mutex_init(&j->mu, 0);
+        pthread_cond_init(&j->cv, 0);
+        j->done = 0;
+        j->refs = 2;                                   /* the thread and its Thread object */
+        return j;
+    }
+    static void grav_join_drop(GravJoin* j, int finished) {
+        pthread_mutex_lock(&j->mu);
+        if (finished) { j->done = 1; pthread_cond_broadcast(&j->cv); }
+        int left = --j->refs;
+        pthread_mutex_unlock(&j->mu);
+        if (left == 0) { pthread_mutex_destroy(&j->mu); pthread_cond_destroy(&j->cv); free(j); }
+    }
+    static void grav_join_wait(GravJoin* j) {
+        pthread_mutex_lock(&j->mu);
+        while (!j->done) pthread_cond_wait(&j->cv, &j->mu);
+        pthread_mutex_unlock(&j->mu);
+    }
+    typedef struct { void (*run)(void*); void* obj; GravJoin* j; } GravThreadStart;
     static void* grav_thread_tramp(void* p) {
         GravThreadStart s = *(GravThreadStart*)p;
         free(p);
         s.run(s.obj);
         grav_thread_end();
+        grav_join_drop(s.j, 1);                        /* finished: wake join() */
         return 0;
     }
     /* A counter guarded by a mutex + condition variable (WaitGroup, Semaphore, Latch). */
@@ -118,7 +145,7 @@ namespace std.concurrency {
             self.name = name;
             self.recovery = -1;
         }
-        destructor() { %{ free(self->h); %}; }
+        destructor() { %{ if (self->h) grav_join_drop((GravJoin*)self->h, 0); %}; }
 
         // Create and start a thread in one step.
         static fn spawn(body: fn()) -> Thread {
@@ -163,16 +190,25 @@ namespace std.concurrency {
             self.started = true;
             let rc = 0;
             %{
-                self->h = (unsigned char*)malloc(sizeof(pthread_t));
+                GravJoin* grav_j = grav_join_new();
                 GravThreadStart* st = (GravThreadStart*)malloc(sizeof(GravThreadStart));
-                if (!self->h || !st) abort();
+                if (!st) abort();
+                st->j = grav_j;
                 st->run = (void (*)(void*))std__concurrency__Thread_m_runBody;
                 grav_retain(self);         /* the thread keeps its Thread object alive while it runs */
                 st->obj = self;
                 grav_mt_on();              /* reference counts become atomic from here on */
                 __atomic_add_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST); /* no cycle collection meanwhile */
-                rc = pthread_create((pthread_t*)self->h, 0, grav_thread_tramp, st);
-                if (rc != 0) { free(st); grav_release(self); __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST); }
+                pthread_t grav_th;
+                pthread_attr_t grav_at;
+                pthread_attr_init(&grav_at);
+                pthread_attr_setdetachstate(&grav_at, PTHREAD_CREATE_DETACHED);
+                rc = pthread_create(&grav_th, &grav_at, grav_thread_tramp, st);
+                pthread_attr_destroy(&grav_at);
+                if (rc != 0) {
+                    free(st); grav_join_drop(grav_j, 1); grav_join_drop(grav_j, 0);
+                    grav_release(self); __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);
+                } else self->h = (unsigned char*)grav_j;
             %};
             if (rc != 0) { throw new StateError("could not start thread '" + self.name + "'"); }
         }
@@ -180,10 +216,9 @@ namespace std.concurrency {
         // Wait for the thread to finish. Throws StateError if its body threw.
         public fn join() {
             if (!self.started) { throw new StateError("Thread '" + self.name + "' was never started"); }
-            if (!self.joined) {
-                %{ pthread_join(*(pthread_t*)self->h, 0); %};
-                self.joined = true;
-            }
+            // (waiting again is free once the thread has ended, and leaves nothing
+            // to write: several threads may join the same one)
+            if (!self.joined) { %{ if (self->h) grav_join_wait((GravJoin*)self->h); %}; }
             if (self.failure != "") {
                 throw new StateError("thread '" + self.name + "' failed: " + self.failure);
             }
@@ -191,18 +226,14 @@ namespace std.concurrency {
         // Like join(), but returns the failure ("" when the body finished normally).
         public fn joinResult() -> string {
             if (!self.started) { return "never started"; }
-            if (!self.joined) {
-                %{ pthread_join(*(pthread_t*)self->h, 0); %};
-                self.joined = true;
-            }
+            // (waiting again is free once the thread has ended, and leaves nothing
+            // to write: several threads may join the same one)
+            if (!self.joined) { %{ if (self->h) grav_join_wait((GravJoin*)self->h); %}; }
             return self.failure;
         }
         // Let the thread run on its own; it can no longer be joined.
         public fn detach() {
-            if (self.started && !self.joined) {
-                %{ pthread_detach(*(pthread_t*)self->h); %};
-                self.joined = true;
-            }
+            if (self.started && !self.joined) { self.joined = true; }   // (the OS thread already runs detached)
         }
         // The thread's name.
         public fn getName() -> string { return self.name; }

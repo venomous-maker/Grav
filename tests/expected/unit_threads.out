@@ -1,0 +1,8 @@
+running 6 tests
+  ok    join waits for the body
+  ok    a body that throws is reported by join
+  ok    several threads can join the same thread
+  ok    join on a thread that was never started
+  ok    detached threads still run
+  ok    threads that are never joined give their memory back
+result: 6 passed, 0 failed

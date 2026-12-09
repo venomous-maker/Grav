@@ -23,6 +23,11 @@ Packages state the compiler versions they need in `grav.toml`
   rule: using a null reference panics (and `Panic.recover`, tests and `try`
   regions recover from it) instead of the sanitizer aborting the program. Every
   other bad access is still handed to the sanitizer for its full report.
+- Fixed a memory leak in `Thread`: a thread that was started and never joined
+  (`Thread.spawn(...)` with a `WaitGroup`, say) kept its stack — 8 MB of
+  address space each — for the rest of the program, so a program starting such
+  threads over time ran out of memory. Threads now run detached and `join()`
+  waits on a record of its own. Several threads may now also join the same one.
 - Fixed a use-after-free: a string field passed to a method that reassigns that
   field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
   holding it, so the method could read the freed string.
