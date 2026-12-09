@@ -1,0 +1,37 @@
+// grav fmt breaks lines longer than 100 columns: after `+`, `&&`, `||` or `??`
+// outside brackets, after a `,` inside them (never inside type arguments), after
+// the bracket when nothing inside fits; a continuation goes one level in. Strings,
+// comments and imports are never broken. Short lines stay as they are.
+import "std"
+
+fn describe(name: string, n: int) -> string {
+    let message = "the quick brown fox jumps over the lazy dog " + name +
+        " and then some more text " + str(n) + " end"
+    let ok = message.length > 10 && message.length < 1000 && Str.contains(message, "fox") &&
+        Str.contains(message, "dog") && n > 0
+    let picked = Str.trim(name) ??
+        "nobody at all, which is the fallback when the name is missing" ??
+        "and another fallback here"
+    if (ok && n > 3 && message.length > 20 && Str.contains(message, "lazy") &&
+        Str.contains(message, "brown")) {
+        return message
+    }
+    let r = Result.Ok::<int, string>(n).andThen(
+        fn(v: int) => v > 3 ? Result.Ok::<int, string>(v) : Result.Err::<int, string>("small"))
+    arena {
+        let parts = someFunctionWithALongName("first argument string here",
+            "second argument string", 12345, n, "tail end")
+        println(parts)
+    }
+    // a comment that is longer than the width stays exactly as it is, however long it happens to run on the line
+    let short = "fine"
+    return describeAgain(
+        "a single string argument that is far too long to fit within the width of one line at all")
+}
+
+// A line ending in a comment keeps its shape: its blocks are not spread and it
+// is not broken, however long.
+class Io {
+    static fn write(message: string) { print(message); flush() }   // no newline
+    fn later() -> string { return "a much longer line than fits, so it is broken" + " after the plus" }  // allow(lints)
+}

@@ -18,6 +18,7 @@
 // The second pass (formatGrav) then indents every line.
 #include "driver/format.h"
 
+#include <algorithm>
 #include <cctype>
 #include <set>
 #include <string>
@@ -385,7 +386,134 @@ bool declBody(const std::vector<Tok> &t, const std::vector<Role> &r, const std::
     return false;
 }
 
+// One line too long for `width`: where to break it (the index of the token the
+// break goes after), or npos. The places, best first: after a `;` between
+// statements; else, at the outermost bracket depth that has any: after a binary
+// `+`, `&&`, `||` or `??` outside brackets;
+// inside brackets after a `,` (else after such an operator); after the opening
+// bracket itself when nothing inside fits. The last place that keeps the
+// first part within the width wins; when none does, the first place.
+size_t wrapPoint(const std::vector<Tok> &t, const std::vector<Role> &r, size_t from, size_t to, int width) {
+    // kind: 0 operator, 1 comma, 2 bracket; a bracket's `close` is the column its
+    // closing one ends at (past the line: not closed on it)
+    struct Place { size_t at; int depth; int end; int kind; int close = 1 << 30; };
+    std::vector<Place> places;
+    std::vector<char> open;
+    std::vector<long> openPlace; // per open bracket: its place (-1: none)
+    int col = 0;
+    size_t genericEnd = 0; // inside type arguments `<...>` up to here: no place
+    for (size_t i = from; i < to; ++i) {
+        col += static_cast<int>(t[i].ws.size() + t[i].text.size());
+        if (t[i].k != K::Punct) continue;
+        if (i < genericEnd) continue;
+        if (t[i].text == "<" && opensGeneric(t, i)) {
+            size_t close = genericClose(t, i);
+            if (close != std::string::npos) { genericEnd = close + 1; continue; }
+        }
+        const std::string &x = t[i].text;
+        int depth = static_cast<int>(open.size());
+        bool inBlock = !open.empty() && open.back() == '{';
+        if ((x == "+" || x == "&&" || x == "||" || x == "??") && r[i] == Role::Binary && !inBlock)
+            places.push_back({i, depth, col, 0});
+        else if (x == "," && depth > 0 && !inBlock) places.push_back({i, depth, col, 1});
+        else if (x == ";" && depth == 0) places.push_back({i, 0, col, 3}); // statements on one line
+        if (x == "(" || x == "[") {
+            bool empty = i + 1 < to && t[i + 1].k == K::Punct && (t[i + 1].text == ")" || t[i + 1].text == "]");
+            openPlace.push_back(empty || i + 1 >= to ? -1 : static_cast<long>(places.size()));
+            if (openPlace.back() >= 0) places.push_back({i, depth + 1, col, 2});
+            open.push_back(x[0]);
+        } else if (x == "{") { open.push_back('{'); openPlace.push_back(-1); }
+        else if ((x == ")" || x == "]" || x == "}") && !open.empty()) {
+            if (openPlace.back() >= 0) places[static_cast<size_t>(openPlace.back())].close = col;
+            open.pop_back();
+            openPlace.pop_back();
+        }
+    }
+    // (the last token is never a place: nothing would follow the break; nor a
+    // bracket that closes within the width: breaking there would not help)
+    while (!places.empty() && places.back().at + 1 >= to) places.pop_back();
+    places.erase(std::remove_if(places.begin(), places.end(), [&](const Place &p) { return p.kind == 2 && p.close <= width; }),
+                 places.end());
+    // A block written on the line (`try { ... }`, `if (c) { ... }`, a lambda's
+    // body): opened out after its `{` (the layout then puts its `}` on a line
+    // of its own), the one in the fewest brackets first, then the first.
+    {
+        size_t pick = std::string::npos;
+        int pickDepth = 1 << 30, parens = 0;
+        std::vector<size_t> braces;
+        for (size_t i = from; i < to; ++i) {
+            if (t[i].k != K::Punct) continue;
+            const std::string &x = t[i].text;
+            if (x == "(" || x == "[") ++parens;
+            else if (x == ")" || x == "]") --parens;
+            else if (x == "{") braces.push_back(i);
+            else if (x == "}" && !braces.empty()) {
+                size_t o = braces.back();
+                braces.pop_back();
+                if (r[o] == Role::Literal || o + 1 == i) continue; // a map literal, or `{}`
+                int depth = parens;
+                if (depth < pickDepth || (depth == pickDepth && o < pick)) { pick = o; pickDepth = depth; }
+            }
+        }
+        if (pick != std::string::npos) return pick;
+    }
+    if (places.empty()) return std::string::npos;
+    int best = 1 << 30;
+    for (const auto &p : places) best = std::min(best, p.depth);
+    // at that depth: statements first (`a; b`); operators outside brackets;
+    // commas inside them, else operators
+    std::vector<Place> at;
+    for (const auto &p : places) if (p.kind == 3) at.push_back(p);
+    if (!at.empty()) {
+        size_t pick = std::string::npos;
+        for (const auto &p : at) if (p.end <= width) pick = p.at;
+        return pick == std::string::npos ? at.front().at : pick;
+    }
+    bool hasComma = false;
+    for (const auto &p : places) if (p.depth == best && p.kind == 1) hasComma = true;
+    for (const auto &p : places)
+        if (p.depth == best && (best == 0 ? p.kind == 0 : (hasComma ? p.kind != 0 : true))) at.push_back(p);
+    if (at.empty()) return std::string::npos;
+    size_t pick = std::string::npos;
+    for (const auto &p : at)
+        if (p.end <= width) pick = p.at;
+    return pick == std::string::npos ? at.front().at : pick;
+}
+
 } // namespace
+
+std::string wrapLongLines(const std::string &src, int width, bool &changed) {
+    changed = false;
+    std::vector<Tok> t = lex(src);
+    std::vector<Role> r = roles(t);
+    std::string out;
+    size_t i = 0;
+    while (i < t.size()) {
+        size_t end = i;
+        while (end < t.size() && t[end].k != K::Newline) ++end;
+        int len = 0;
+        bool atomic = false; // a token spanning lines, or one that keeps a line as written
+        for (size_t k = i; k < end; ++k) {
+            len += static_cast<int>(t[k].ws.size() + t[k].text.size());
+            if (t[k].text.find('\n') != std::string::npos || t[k].k == K::CBlock) atomic = true;
+        }
+        bool skip = atomic || len <= width || i == end ||
+                    (t[i].k == K::Word && (t[i].text == "import" || t[i].text == "use")) || t[i].k == K::Comment;
+        // A line ending in a comment keeps its shape: the comment is about the
+        // line (a declaration's doc, an `allow(...)`, why a `catch` is empty),
+        // and a break would part it from what it explains.
+        if (end > i + 1 && t[end - 1].k == K::Comment && t[end - 1].text.rfind("//", 0) == 0) skip = true;
+        size_t at = skip ? std::string::npos : wrapPoint(t, r, i, end, width);
+        for (size_t k = i; k < end; ++k) {
+            out += (k == i || k != at + 1) ? t[k].ws : "";
+            out += t[k].text;
+            if (k == at) { out += "\n"; changed = true; }
+        }
+        if (end < t.size()) out += "\n";
+        i = end + 1;
+    }
+    return out;
+}
 
 std::string layoutGrav(const std::string &src) {
     std::vector<Tok> t = lex(src);
@@ -403,6 +531,17 @@ std::string layoutGrav(const std::string &src) {
     // A `{ ... }` on one line spreads over lines when it holds a `;` between
     // statements, or a block that does (worked out innermost first); `{ a; }` stays.
     std::vector<bool> spread(t.size(), false), keepSemis(t.size(), false);
+    // A line ending in a comment keeps its blocks on it: the comment is about
+    // that line (a declaration's doc, the `// allow(...)` for a lint pointing
+    // at it), and spreading the line would move it under the closing `}`.
+    std::vector<bool> allows(t.size(), false);
+    for (size_t i = 0; i < t.size();) {
+        size_t e = i;
+        while (e < t.size() && t[e].k != K::Newline) ++e;
+        bool a = e > i + 1 && t[e - 1].k == K::Comment && t[e - 1].text.rfind("//", 0) == 0;
+        for (size_t k = i; k < e; ++k) allows[k] = a;
+        i = e + 1;
+    }
     {
         std::vector<size_t> open;
         for (size_t i = 0; i < t.size(); ++i) {
@@ -410,7 +549,7 @@ std::string layoutGrav(const std::string &src) {
             else if (is(&t[i], "}") && !open.empty()) {
                 size_t o = open.back();
                 open.pop_back();
-                if (m[o] != i || lineHasBreak(o, i)) continue;
+                if (m[o] != i || lineHasBreak(o, i) || allows[o]) continue;
                 int depth = 0;
                 bool body = o + 1 < i && declBody(t, r, m, o);
                 for (size_t k = o + 1; k < i && !spread[o]; ++k) {

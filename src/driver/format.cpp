@@ -14,6 +14,7 @@
 // are; lines inside multi-line inline C and block comments keep their own text.
 #include "driver/format.h"
 
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -121,7 +122,7 @@ std::string rtrim(const std::string &s) {
 bool endsWithContinuation(const std::string &code) {
     std::string t = rtrim(code);
     if (t.empty()) return false;
-    static const char *ops[] = {"&&", "||", "=>", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%",
+    static const char *ops[] = {"&&", "||", "??", "=>", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%",
                                 "&", "|", "^", "=", "<", ">", "?", ":"};
     for (const char *op : ops) {
         std::string o = op;
@@ -141,8 +142,8 @@ bool endsWithContinuation(const std::string &code) {
 
 } // namespace
 
-std::string formatGrav(const std::string &source) {
-    std::string src = layoutGrav(source);
+// The second pass: every line of laid-out source indented.
+std::string indentGrav(const std::string &src) {
     std::vector<std::string> lines;
     {
         std::string cur;
@@ -215,6 +216,20 @@ std::string formatGrav(const std::string &source) {
     return out;
 }
 
+std::string formatGrav(const std::string &source, int width) {
+    std::string out = indentGrav(layoutGrav(source));
+    // Lines longer than the width: broken one place at a time, re-indented after
+    // each round (a continuation line goes one level in), until all fit or none
+    // can be broken further.
+    for (int round = 0; width > 0 && round < 16; ++round) {
+        bool changed = false;
+        std::string wrapped = wrapLongLines(out, width, changed);
+        if (!changed) break;
+        out = indentGrav(layoutGrav(wrapped));
+    }
+    return out;
+}
+
 namespace {
 
 void collect(const fs::path &p, std::vector<fs::path> &out) {
@@ -237,21 +252,26 @@ void collect(const fs::path &p, std::vector<fs::path> &out) {
 
 int runFormat(const std::vector<std::string> &args) {
     bool check = false;
+    int width = kFormatWidth;
     std::vector<std::string> targets;
-    for (const auto &a : args) {
+    for (size_t i = 0; i < args.size(); ++i) {
+        const std::string &a = args[i];
         if (a == "--check") check = true;
+        else if ((a == "--width" || a == "-w") && i + 1 < args.size()) width = std::atoi(args[++i].c_str());
+        else if (a.rfind("--width=", 0) == 0) width = std::atoi(a.c_str() + 8);
         else if (a == "-h" || a == "--help") {
-            std::cerr << "usage: grav fmt [--check] [files or directories...]\n"
+            std::cerr << "usage: grav fmt [--check] [--width N] [files or directories...]\n"
                          "       grav fmt -          format stdin to stdout\n"
                          "Without arguments, formats the project (or the current directory).\n"
-                         "--check lists files that are not formatted and exits 1, changing nothing.\n";
+                         "--check lists files that are not formatted and exits 1, changing nothing.\n"
+                         "--width N breaks lines longer than N columns (default 100; 0: never).\n";
             return 0;
         } else targets.push_back(a);
     }
     if (targets.size() == 1 && targets[0] == "-") {
         std::stringstream ss;
         ss << std::cin.rdbuf();
-        std::cout << formatGrav(ss.str());
+        std::cout << formatGrav(ss.str(), width);
         return 0;
     }
     if (targets.empty()) targets.push_back(".");
@@ -263,7 +283,7 @@ int runFormat(const std::vector<std::string> &args) {
         if (!in) { std::cerr << "grav fmt: cannot read " << f.string() << "\n"; return 2; }
         std::stringstream ss;
         ss << in.rdbuf();
-        std::string before = ss.str(), after = formatGrav(before);
+        std::string before = ss.str(), after = formatGrav(before, width);
         if (before == after) continue;
         ++unformatted;
         if (check) { std::cout << f.string() << "\n"; continue; }
