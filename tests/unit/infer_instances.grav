@@ -41,3 +41,19 @@ test "a list literal passed for an Array<T> gives T" {
     ints.items.push(4)                                            // an Array<int>, not a fixed int[3]
     assertEq("${ints.items.size()} ${words.items[1]} ${Util.count([1.5, 2.5])} ${Util.firstOr(["x"], "-")}", "4 b 2 x")
 }
+
+// A generic method's instances each infer their own calls too (count$int calls
+// items$int, count$string items$string), static or not.
+class Lists {
+    static fn items<T>(xs: Array<T>) -> Array<any> { let out = new Array<any>(); for (x in xs) { out.push(x as any) } return out }
+    static fn count<T>(xs: Array<T>) -> int { return Lists.items(xs).size() }
+    fn twice<T>(xs: Array<T>) -> int { return Lists.count(xs) * 2 }
+}
+
+test "inferred calls in each instance of a generic method" {
+    let ints: Array<int> = [1, 2, 3]
+    let words: Array<string> = ["a"]
+    assertEq("${Lists.count(ints)} ${Lists.count(words)}", "3 1")
+    let l = new Lists()
+    assertEq("${l.twice(ints)} ${l.twice(words)}", "6 2")
+}

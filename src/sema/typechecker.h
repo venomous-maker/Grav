@@ -304,6 +304,7 @@ private:
 
     std::string currentClass_; // FQ, empty in a free function
     std::string currentFunction_; // FQ of the free function being checked (with currentClass_: where inferences are recorded)
+    std::string currentInferScope_; // a generic method instance's own (MethodDecl::inferScope), else empty
     std::string currentNs_;    // namespace context
     TypeRef currentReturn_;
     bool currentReturnsSelf_ = false; // in a method returning Self (see isSelfValue)

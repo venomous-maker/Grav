@@ -223,7 +223,8 @@ std::optional<TypeRef> TypeChecker::recordInference(int line, int col, const std
                                                     const Subst &s, const TypeRef &ret) {
     std::vector<TypeRef> args;
     for (const auto &tp : tps) args.push_back(toSource(s.at(tp)));
-    std::string key = siteKey(currentClass_.empty() ? currentFunction_ : currentClass_, line, col, name);
+    std::string scope = !currentInferScope_.empty() ? currentInferScope_ : currentClass_.empty() ? currentFunction_ : currentClass_;
+    std::string key = siteKey(scope, line, col, name);
     if (!infer_) {
         error(line, col, "cannot infer type arguments here; write them explicitly with ::<...>");
         return TypeRef::prim(TypeRef::Kind::Error);

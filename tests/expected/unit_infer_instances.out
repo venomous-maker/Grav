@@ -1,4 +1,5 @@
-running 2 tests
+running 3 tests
   ok    inferred calls in each instance
   ok    a list literal passed for an Array<T> gives T
-result: 2 passed, 0 failed
+  ok    inferred calls in each instance of a generic method
+result: 3 passed, 0 failed

@@ -274,11 +274,13 @@ void TypeChecker::checkClass(ClassDecl &cls) {
         inStatic_ = m.isStatic;
         currentReturn_ = m.returnType;
         currentReturnsSelf_ = m.returnsSelf;
+        currentInferScope_ = m.inferScope;
         checkDefaults(m.params);
         pushScope();
         for (auto &p : m.params) declareLocal(p.name, p.type, true, false, m.line, m.col);
         checkBlock(m.body);
         popScope();
+        currentInferScope_.clear();
         currentReturnsSelf_ = false;
         checkFallthrough(m.body, m.returnType, m.line, m.col,
                          (propertyOf(m.name).empty() ? "method '" : "property '") + cls.fqName + "." +

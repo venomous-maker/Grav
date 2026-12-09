@@ -282,7 +282,7 @@ MethodDecl cloneMethod(const MethodDecl &m) {
     MethodDecl n;
     n.access = m.access; n.isStatic = m.isStatic; n.isAbstract = m.isAbstract;
     n.name = m.name; n.params = m.params; n.returnType = m.returnType;
-    n.hasBody = m.hasBody; n.isFinal = m.isFinal; n.line = m.line; n.col = m.col;
+    n.hasBody = m.hasBody; n.isFinal = m.isFinal; n.line = m.line; n.col = m.col; n.inferScope = m.inferScope;
     n.typeParams = m.typeParams;
     n.typeParamBounds = m.typeParamBounds;
     n.decorators = m.decorators;
@@ -1322,6 +1322,9 @@ void Mono::instantiateGenericMethods() {
                 for (size_t i = 0; i < args.size(); ++i) s[m.typeParams[i]] = args[i];
                 m.name = inst;
                 m.typeParams.clear();
+                // (each instance has its own inferred calls: in `count<T>`, `items(xs)` is items<A> in count$A, items<B> in count$B)
+                m.inferScope = owner->fqName + "." + inst;
+                ScopeGuard scope(scope_, m.inferScope);
                 rewriteParams(m.params, s, m.line, m.col);
                 rewriteType(m.returnType, s, m.line, m.col);
                 if (m.hasBody) walkBlock(m.body, s);
@@ -1354,6 +1357,8 @@ void Mono::instantiateGenericMethods() {
                 for (size_t i = 0; i < args.size(); ++i) s[m.typeParams[i]] = args[i];
                 m.name = inst;
                 m.typeParams.clear();
+                m.inferScope = owner->fqName + "." + inst;
+                ScopeGuard scope(scope_, m.inferScope);
                 rewriteParams(m.params, s, m.line, m.col);
                 rewriteType(m.returnType, s, m.line, m.col);
                 if (m.hasBody) walkBlock(m.body, s);

@@ -12,6 +12,15 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixes
+
+- Inside a generic method, a call whose type arguments are inferred now gets
+  them per instance of the method. Before, the first instance's answer was
+  used for every other: in `static fn count<T>(xs: Array<T>) { return
+  items(xs).size() }`, `count(strings)` after `count(ints)` failed with
+  "expects Array<int>, but got Array<string>". (Generic classes and free
+  functions were not affected.)
+
 ## 1.15.1 (2026-12-09)
 
 ### Fixes

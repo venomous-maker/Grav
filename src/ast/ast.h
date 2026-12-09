@@ -540,6 +540,9 @@ struct MethodDecl {
     // call gives back the caller's own static type. Set by the registry, which
     // makes `returnType` the defining class.
     bool returnsSelf = false;
+    // An instance of a generic method (`Util.count$A`): where the type types its
+    // calls' inferred type arguments, apart from the method's other instances.
+    std::string inferScope;
     std::vector<Decorator> decorators;
     // Copied from a trait in another namespace: names in it are that namespace's.
     std::string ns;
