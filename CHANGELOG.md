@@ -12,6 +12,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Fixed a use-after-free with struct and fixed-array parameters: a function
+  that changed something inside one (`p.name = ...`, `xs[0] += ...`, a struct
+  method that assigns `self`'s fields, or the same in a lambda) released the
+  caller's strings and objects, which the caller then read. Such a parameter now
+  takes references of its own first, as an assigned string parameter does; the
+  caller's value is never changed.
 - New `arena { ... }` block (`arena` is a keyword only before `{`, so existing
   names are unaffected): objects `new` creates on the thread while it runs come
   from a scoped region that is given back together. Behaviour is unchanged —

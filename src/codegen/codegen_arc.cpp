@@ -772,12 +772,42 @@ void CodeGen::emitReleaseFields(const std::string &classFq) {
 void CodeGen::ownAssignedParams(const Block &body, const std::vector<Param> &params) {
     // A parameter the body assigns to becomes an owning local for the body.
     std::set<std::string> assigned;
+    // A struct or fixed array is passed as a copy that borrows the caller's
+    // references, so changing what is inside it (`p.name = ...`, `xs[0] += ...`,
+    // through any chain of struct fields and fixed-array elements, or through its
+    // address, as a struct method that assigns `self`'s fields does) changes the
+    // parameter too, which must first hold references of its own. The name at the
+    // root of such a chain ("" when the chain leaves values, e.g. through an
+    // object's field).
+    auto valueRoot = [&](const Expr *t) -> std::string {
+        for (;;) {
+            if (auto *m = as<const MemberExpr>(t); m && m->kind == MemberKind::InstanceField && m->object &&
+                                                      m->object->type.isNamed() && reg_->isStruct(m->object->type.name)) {
+                t = m->object.get();
+                continue;
+            }
+            if (auto *ix = as<const IndexExpr>(t); ix && ix->overloadClass.empty() && !ix->isSlice && ix->base &&
+                                                   ix->base->type.kind == TypeRef::Kind::Array) {
+                t = ix->base.get();
+                continue;
+            }
+            break;
+        }
+        auto *n = as<const NameExpr>(t);
+        return n && n->resolvedGlobal.empty() ? n->name : "";
+    };
+    // (A struct method is called with its receiver's address, and `&p.field` may
+    // be written through: either way, an address taken inside the parameter.)
+    visitBlockExprs(const_cast<Block &>(body), [&](Expr &e) {
+        auto *a = as<const AddrOfExpr>(&e);
+        if (!a || !a->operand) return;
+        if (std::string r = valueRoot(a->operand.get()); !r.empty()) assigned.insert(r);
+    });
     std::function<void(const Block &)> scanBlock;
     std::function<void(const Stmt *)> scan = [&](const Stmt *s) {
         if (!s) return;
         if (auto *a = as<const AssignStmt>(s)) {
-            if (auto *n = as<const NameExpr>(a->target.get()); n && n->resolvedGlobal.empty())
-                assigned.insert(n->name);
+            if (std::string r = valueRoot(a->target.get()); !r.empty()) assigned.insert(r);
         } else if (auto *b = as<const BlockStmt>(s)) scanBlock(b->block);
         else if (auto *i = as<const IfStmt>(s)) { scanBlock(i->thenBlock); scan(i->elseStmt.get()); }
         else if (auto *w = as<const WhileStmt>(s)) scanBlock(w->body);

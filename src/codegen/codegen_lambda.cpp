@@ -115,7 +115,9 @@ void CodeGen::emitLambda(const LambdaExpr &lam, int id) {
     } else {
         beginBody(lam.body);
         emitEnter("<lambda>", lam.line);
+        ownAssignedParams(lam.body, lam.params);     // (as a function does)
         emitBlock(lam.body);
+        emitBodyEndCleanups();
         if (trace_) line("grav_leave();");
     }
     indent_ = 0;

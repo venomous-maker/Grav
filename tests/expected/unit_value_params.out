@@ -1,0 +1,8 @@
+running 6 tests
+  ok    a field of a struct parameter
+  ok    an element of a fixed-array parameter
+  ok    nested structs and arrays
+  ok    a struct method that changes self
+  ok    a lambda parameter
+  ok    loop variables over structs
+result: 6 passed, 0 failed

@@ -1,0 +1,74 @@
+// A struct or fixed array is passed as a copy. Changing what is inside the
+// parameter — a field, an element, through a struct method, in a function or a
+// lambda — must leave the caller's value as it was (and its strings alive).
+import "std"
+
+struct Pair { a: string  n: int }
+struct Inner { s: string }
+struct Outer { inner: Inner  tags: string[2] }
+struct Named {
+    a: string
+    fn bumped() -> string { self.a += "m"; return self.a }
+    fn renamed(to: string) { self.a = to }
+}
+
+fn setField(p: Pair) -> string { p.a += "x"; return p.a }
+fn setElement(xs: string[2]) -> string { xs[0] += "y"; return xs[0] }
+fn replaceField(p: Pair) -> string { p.a = "new"; return p.a }
+fn deep(o: Outer) -> string { o.inner.s += "d"; o.tags[1] += "t"; return o.inner.s + "/" + o.tags[1] }
+fn viaMethod(n: Named) -> string { return n.bumped() }
+fn viaSetter(n: Named) -> string { n.renamed("other"); return n.a }
+fn copyThenSet(p: Pair) -> string { let q = p; q.a += "z"; return q.a }
+
+test "a field of a struct parameter" {
+    let p = Pair { a: Str.repeat("ab", 3), n: 1 }
+    assertEq(setField(p), "abababx")
+    assertEq(p.a, "ababab")
+    assertEq(replaceField(p), "new")
+    assertEq(p.a, "ababab")
+    assertEq(copyThenSet(p), "abababz")
+    assertEq(p.a, "ababab")
+}
+
+test "an element of a fixed-array parameter" {
+    let xs: string[2] = [Str.repeat("cd", 3), "e"]
+    assertEq(setElement(xs), "cdcdcdy")
+    assertEq(xs[0], "cdcdcd")
+}
+
+test "nested structs and arrays" {
+    let o = Outer { inner: Inner { s: Str.repeat("ab", 3) }, tags: ["x", Str.repeat("cd", 2)] }
+    assertEq(deep(o), "abababd/cdcdt")
+    assertEq(o.inner.s, "ababab")
+    assertEq(o.tags[1], "cdcd")
+}
+
+test "a struct method that changes self" {
+    let n = Named { a: Str.repeat("gh", 2) }
+    assertEq(viaMethod(n), "ghghm")
+    assertEq(n.a, "ghgh")
+    assertEq(viaSetter(n), "other")
+    assertEq(n.a, "ghgh")
+    assertEq(n.bumped(), "ghghm")                          // on the variable itself: it changes
+    assertEq(n.a, "ghghm")
+}
+
+test "a lambda parameter" {
+    let f = fn(p: Inner) -> string { p.s += "L"; return p.s }
+    let i = Inner { s: Str.repeat("ef", 2) }
+    assertEq(f(i), "efefL")
+    assertEq(i.s, "efef")
+    let g = fn(s: string) -> string { s += "!"; return s }
+    let t = Str.repeat("ij", 2)
+    assertEq(g(t), "ijij!")
+    assertEq(t, "ijij")
+}
+
+test "loop variables over structs" {
+    let ps = new Array<Pair>()
+    ps.push(Pair { a: Str.repeat("gh", 2), n: 0 })
+    let out = ""
+    for (p in ps) { p.a += "w"; out += p.a }
+    assertEq(out, "ghghw")
+    assertEq(ps[0].a, "ghgh")
+}
