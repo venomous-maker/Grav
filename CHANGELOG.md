@@ -12,6 +12,15 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixes
+
+- A package's `import { A } from "..."` no longer reaches the programs that
+  import the package. Written at the top of a file that keeps its code in
+  namespaces, it now holds in those namespaces only. Before, it acted as a
+  `use x.A` for the whole program and outranked the program's own `use y.*`:
+  with the 1.15.0 Apogee releases (whose library code names its imports),
+  `new RateLimiter()` in an app meant grav-cache's, not apogee-routing's.
+
 ## 1.15.0 (2026-12-09)
 
 - Editors (VS Code extension 1.19.0, the Neovim plugin and the language

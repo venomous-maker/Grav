@@ -265,6 +265,8 @@ grav packages                                     # list dependencies and where 
   imports. `grav check` says so in the package's library code
   ([explicit-imports](../reference/cli.md#warnings-and-lints)) and
   `grav lint --fix` writes the lists; programs and tests import whole, as before.
+  In a package file that keeps its code in namespaces, such an import holds in
+  those namespaces only: it does not reach the programs that use the package.
 - **Local packages:** `grav add ../grav-db` uses a package straight from a folder
   on your machine, before it is published. It writes
   `grav-db = { path = "../grav-db" }` to `grav.toml`: the folder is read in

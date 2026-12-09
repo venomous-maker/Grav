@@ -809,6 +809,29 @@ bool ModuleLoader::load(const fs::path &path, std::string &out, std::vector<SrcL
         err = "cannot open '" + path.string() + "'";
         return false;
     }
+    // A dependency's file that keeps everything in namespaces: the names its
+    // `import { A } from "..."` lines take are visible in those namespaces only,
+    // so they cannot outrank what the program importing it gets from its own
+    // `use x.*` (a `use x.A` written at the top level would, everywhere).
+    std::vector<std::string> scopeTo;
+    if (!library && !packageRootOf(key).empty()) {
+        std::istringstream scan(text);
+        std::string ln;
+        bool topLevelCode = false;
+        while (std::getline(scan, ln)) {
+            if (ln.empty() || ln[0] == ' ' || ln[0] == '\t' || ln[0] == '}' || ln[0] == '#') continue;
+            if (ln.rfind("//", 0) == 0 || ln.rfind("/*", 0) == 0 || ln.rfind("import", 0) == 0 || ln.rfind("use ", 0) == 0) continue;
+            if (ln.rfind("namespace ", 0) == 0) {
+                size_t e = ln.find_first_of(" {", 10);
+                std::string ns = trim(ln.substr(10, e == std::string::npos ? std::string::npos : e - 10));
+                if (std::find(scopeTo.begin(), scopeTo.end(), ns) == scopeTo.end()) scopeTo.push_back(ns);
+                continue;
+            }
+            topLevelCode = true;
+            break;
+        }
+        if (topLevelCode) scopeTo.clear();
+    }
     std::istringstream file(text);
     ModInfo &mi = info_[key];
     std::string currentNs;
@@ -887,6 +910,11 @@ bool ModuleLoader::load(const fs::path &path, std::string &out, std::vector<SrcL
                     err = path.string() + ":" + std::to_string(lineNo) + ": " + uerr;
                     return false;
                 }
+            }
+            if (!only.empty() && !scopeTo.empty() && !uses.empty()) {
+                std::string scoped;
+                for (const auto &ns : scopeTo) scoped += "namespace " + ns + " { " + uses + "} ";
+                uses = scoped;
             }
             out += uses + "\n";
             srcMap.push_back({path.string(), lineNo});

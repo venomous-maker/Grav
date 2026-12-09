@@ -120,6 +120,19 @@ grep -q '^import { area, perimeter } from "geo"$' src/frame.grav || fail "explic
 "$GRAV" check src/frame.grav >/dev/null 2>&1 || fail "explicit-imports: the fixed package compiles"
 cd "$T/app3" && [ "$("$GRAV" run 2>/dev/null)" = "9" ] || fail "explicit-imports: a program importing a package whole"
 "$GRAV" check src/main.grav 2>&1 | grep -q 'explicit-imports' && fail "explicit-imports: reported for a program (it is for packages)"
+# A dependency's `import { Limiter } from "lima"` holds in its own namespace:
+# it does not outrank, for the program, the `Limiter` its `use limb.*` brings.
+mkdir -p "$T/lima/src" "$T/limb/src" "$T/limq/src" "$T/limapp/src" &&
+  printf 'name = "lima"\nlib = "src/lima.grav"\n' > "$T/lima/grav.toml" &&
+  printf 'namespace lima {\n    class Limiter {\n        constructor(store: string) {}\n        fn kind() -> string { return "a" }\n    }\n}\n' > "$T/lima/src/lima.grav" &&
+  printf 'name = "limb"\nlib = "src/limb.grav"\n' > "$T/limb/grav.toml" &&
+  printf 'namespace limb {\n    class Limiter {\n        fn kind() -> string { return "b" }\n    }\n}\n' > "$T/limb/src/limb.grav" &&
+  printf 'name = "limq"\nlib = "src/limq.grav"\n\n[dependencies]\nlima = { path = "../lima" }\n' > "$T/limq/grav.toml" &&
+  printf 'import { Limiter } from "lima"\nnamespace limq {\n    fn which() -> string { return new Limiter("s").kind() }\n}\n' > "$T/limq/src/limq.grav" &&
+  printf 'name = "limapp"\nmain = "src/main.grav"\n\n[dependencies]\nlimb = { path = "../limb" }\nlimq = { path = "../limq" }\n' > "$T/limapp/grav.toml" &&
+  printf 'import "limb"\nimport "limq"\nfn main() { print(new Limiter().kind() + limq.which()) }\n' > "$T/limapp/src/main.grav"
+cd "$T/limapp" && [ "$("$GRAV" run 2>/dev/null)" = "ba" ] || fail "a dependency's named import stays in its namespace"
+cd "$T/app3"
 # An unused import: `lint --fix` removes its line, unless the line allows it.
 printf 'namespace util {\n    fn one() -> int { return 1 }\n}\n' > src/util.grav
 printf 'namespace spare {\n    fn two() -> int { return 2 }\n}\n' > src/spare.grav
