@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.15.2 (2026-12-09)
+
 ### Fixes
 
 - Inside a generic method, a call whose type arguments are inferred now gets
