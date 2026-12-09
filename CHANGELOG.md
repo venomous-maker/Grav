@@ -28,6 +28,8 @@ Packages state the compiler versions they need in `grav.toml`
   address space each — for the rest of the program, so a program starting such
   threads over time ran out of memory. Threads now run detached and `join()`
   waits on a record of its own. Several threads may now also join the same one.
+- Fixed `BloomFilter.approximateCount()` losing counts when several threads
+  `add` at once: the counter is now updated atomically, like the bits.
 - Fixed a use-after-free: a string field passed to a method that reassigns that
   field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
   holding it, so the method could read the freed string.

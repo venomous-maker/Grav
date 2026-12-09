@@ -83,7 +83,7 @@ namespace std.collections {
         // Adds an item; whether it was new (false when it probably was there).
         fn add(item: string) -> bool {
             let fresh = %{ grav_bloom_add(self->bits, (uint64_t)self->bitCount, self->hashCount, item) %} as int;
-            if (fresh > 0) { self.added += 1; }
+            if (fresh > 0) { %{ __atomic_add_fetch(&self->added, 1, __ATOMIC_RELAXED); %}; }   // (adds may run on several threads)
             return fresh > 0;
         }
         fn addAll(items: Array<string>) { for (x in items) { self.add(x); } }
@@ -92,7 +92,7 @@ namespace std.collections {
             return %{ grav_bloom_has(self->bits, (uint64_t)self->bitCount, self->hashCount, item) %} as bool;
         }
         // About how many distinct items were added.
-        fn approximateCount() -> long { return self.added; }
+        fn approximateCount() -> long { return %{ __atomic_load_n(&self->added, __ATOMIC_RELAXED) %} as long; }
         // The false positive rate now, from how full the bits are.
         fn currentFalsePositiveRate() -> double {
             let set = %{ grav_bloom_popcount(self->bits, (self->bitCount + 7) / 8) %} as long;
