@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.15.3 (2026-12-09)
+
 ### Fixes
 
 - A package that two dependencies pin at different versions is now one copy,
