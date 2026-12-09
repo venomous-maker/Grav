@@ -67,5 +67,9 @@ test "threads that are never joined give their memory back" {
     spawnAndForget(100)                                    // warm up
     let before = virtualMb()
     for (r in 0..5) { spawnAndForget(100) }               // 500 threads: 4 GB if kept
+    // (done() runs before a thread has quite ended: on a busy machine give the
+    // last ones a few seconds to exit; kept stacks would never be given back)
+    let waited = 0
+    while (virtualMb() - before >= 1024 && waited < 5000) { Thread.sleepMs(50); waited += 50 }
     assert(virtualMb() - before < 1024)
 }
