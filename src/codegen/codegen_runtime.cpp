@@ -497,12 +497,17 @@ static void grav_obj_destroy(void* o) {
    increments and decrements; afterwards they are atomic for good. */
 /* Written once, while only one thread exists; read-only afterwards. */
 static void grav_mt_on(void) { if (!grav_mt) __atomic_store_n(&grav_mt, 1, __ATOMIC_SEQ_CST); }
+#if GRAV_BIASED
+/* Another thread may clear `__owner` (when the owner merges its count) while this
+   one reads it: a relaxed atomic load (a plain load on x86 and ARM), not a race. */
+#define GRAV_OWNER(g) __atomic_load_n(&(g)->__owner, __ATOMIC_RELAXED)
+#endif
 static inline void* grav_retain(void* o) {
     if (o) {
         struct GravObject* g = (struct GravObject*)o;
 #if GRAV_BIASED
         if (GRAV_LIKELY(!grav_mt)) g->__local++;        /* one thread: always biased */
-        else if (g->__owner == grav_tid_) g->__local++; /* the owner: non-atomic fast path */
+        else if (GRAV_OWNER(g) == grav_tid_) g->__local++; /* the owner: non-atomic fast path */
         else __atomic_add_fetch(&g->__shared, GRAV_SH_ONE, __ATOMIC_RELAXED);
 #else
         if (GRAV_LIKELY(!grav_mt)) g->__rc++;
@@ -651,12 +656,12 @@ static inline void grav_release(void* o) {
         else grav_maybe_candidate(g, o);
         return;
     }
-    if (g->__owner == grav_tid_) {                      /* the owner: non-atomic */
+    if (GRAV_OWNER(g) == grav_tid_) {                   /* the owner: non-atomic */
         if (--g->__local == 0) grav_merge_zero_local(o);
         else grav_maybe_candidate(g, o);
         return;
     }
-    if (g->__owner != 0) {                              /* non-owner of a biased object */
+    if (GRAV_OWNER(g) != 0) {                           /* non-owner of a biased object */
         /* dec_shared_dead may hand the object to the owner's merge queue and even
            free it (when the owner has exited), so `o` must not be touched again
            here when it returns 0 -- no candidate buffering on this path. */

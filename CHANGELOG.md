@@ -30,6 +30,9 @@ Packages state the compiler versions they need in `grav.toml`
   waits on a record of its own. Several threads may now also join the same one.
 - Fixed `BloomFilter.approximateCount()` losing counts when several threads
   `add` at once: the counter is now updated atomically, like the bits.
+- Fixed a data race in reference counting (programs with threads): reading
+  which thread owns an object raced with that thread giving it up. The answer
+  was right either way, but the read is now atomic; `--race` reported it.
 - Fixed a use-after-free: a string field passed to a method that reassigns that
   field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
   holding it, so the method could read the freed string.
