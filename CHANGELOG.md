@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.15.1 (2026-12-09)
+
 ### Fixes
 
 - A package's `import { A } from "..."` no longer reaches the programs that
