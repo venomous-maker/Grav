@@ -83,7 +83,11 @@ std::string unknownNameHint(const std::string &msg) {
 // `grav check --json`: diagnostics are collected and printed as one JSON
 // document when the driver exits (see JsonReport).
 bool gJson = false;
-struct JsonDiag { std::string file; int line = 0, col = 0; std::string severity, stage, message, note; };
+struct JsonDiag {
+    std::string file; int line = 0, col = 0; std::string severity, stage, message, note;
+    // A lint's fix: replace [line:col, endLine:endCol) with text (1-based; endCol exclusive).
+    bool hasFix = false; int fixLine = 0, fixCol = 0, fixEndLine = 0, fixEndCol = 0; std::string fixText;
+};
 std::vector<JsonDiag> gJsonDiags;
 // `grav check --json --types`: the type of every local binding in the checked file.
 bool gTypes = false;
@@ -118,7 +122,11 @@ struct JsonReport {
             std::cout << (i ? ",\n  " : "\n  ") << "{\"file\": \"" << jsonEscape(d.file) << "\", \"line\": " << d.line
                       << ", \"column\": " << d.col << ", \"severity\": \"" << d.severity << "\", \"stage\": \""
                       << d.stage << "\", \"message\": \"" << jsonEscape(d.message) << "\""
-                      << (d.note.empty() ? "" : ", \"note\": \"" + jsonEscape(d.note) + "\"") << "}";
+                      << (d.note.empty() ? "" : ", \"note\": \"" + jsonEscape(d.note) + "\"");
+            if (d.hasFix)
+                std::cout << ", \"fix\": {\"line\": " << d.fixLine << ", \"column\": " << d.fixCol << ", \"endLine\": "
+                          << d.fixEndLine << ", \"endColumn\": " << d.fixEndCol << ", \"text\": \"" << jsonEscape(d.fixText) << "\"}";
+            std::cout << "}";
         }
         std::cout << (gJsonDiags.empty() ? "" : "\n") << "], \"errors\": " << errors << ", \"warnings\": " << warnings;
         if (gTypes) {
@@ -204,6 +212,16 @@ void printDiag(const grav::GravError &d, const std::vector<SrcLoc> &srcMap) {
         std::string hint = unknownNameHint(d.message());
         if (!hint.empty()) j.note = hint.substr(hint.find("note: ") + 6);
         if (!help.empty()) j.note = help.substr(help.find("help: ") == 0 ? 6 : 0);
+        if (d.hasFix()) {
+            const auto &f = d.fix();
+            if (f.line >= 1 && f.endLine >= 1 && f.line <= (int)srcMap.size() && f.endLine <= (int)srcMap.size() &&
+                srcMap[f.line - 1].file == srcMap[f.endLine - 1].file) {
+                j.hasFix = true;
+                j.fixLine = srcMap[f.line - 1].line; j.fixCol = f.col;
+                j.fixEndLine = srcMap[f.endLine - 1].line; j.fixEndCol = f.endCol;
+                j.fixText = f.text;
+            }
+        }
         gJsonDiags.push_back(j);
         return;
     }
@@ -352,6 +370,7 @@ std::string stem(const std::string &input) {
 int main(int argc, char **argv) {
     std::string inputPath, outputPath, ccOverride, optFlag, debugFlag;
     bool useStdin = false, toStdout = false, werror = false;
+    std::string stdinFor; // --stdin-for FILE
     bool runAfter = false, keepC = false, verbose = false;
     bool trace = true, native = false, release = false, race = false, sanitize = false;
     bool lineDirectives = true;
@@ -457,6 +476,10 @@ int main(int argc, char **argv) {
             native = true;
         } else if (arg == "--json") {
             gJson = true;
+        } else if (arg == "--stdin-for" && i + 1 < argc) {
+            // an editor's unsaved buffer for this file, on stdin; its imports from disk
+            stdinFor = argv[++i];
+            if (inputPath.empty()) inputPath = stdinFor;
         } else if (arg == "--types") {
             gJson = gTypes = true;
         } else if (arg == "--version") {
@@ -519,6 +542,7 @@ int main(int argc, char **argv) {
     } else {
         static grav::ModuleLoader loader(project);
         gLoader = &loader;
+        if (!stdinFor.empty()) loader.overrideFile(stdinFor, readStream(std::cin));
         std::string err;
         if (!loader.load(inputPath, source, srcMap, err)) {
             reportError(err);
@@ -606,7 +630,7 @@ int main(int argc, char **argv) {
         };
         // The last build's inferences that still hold seed the first pass (see
         // driver/infer_cache.h): an edit usually needs one pass instead of three.
-        std::string seedPath = useStdin ? "" : grav::inferCache::pathFor(inputPath, testMode);
+        std::string seedPath = useStdin || !stdinFor.empty() ? "" : grav::inferCache::pathFor(inputPath, testMode);
         size_t seeded = 0;
         for (int attempt = 0;; ++attempt) {
         bool retry = false;
@@ -686,8 +710,9 @@ int main(int argc, char **argv) {
                 auto key = std::make_pair(loc.file, loc.line);
                 auto it = lines.find(key);
                 if (it != lines.end()) return it->second;
-                std::ifstream f(loc.file);
-                std::string ln;
+                std::string text, ln;
+                gLoader->readText(loc.file, text);
+                std::istringstream f(text);
                 for (int i = 0; i < loc.line && std::getline(f, ln); ++i) {}
                 return lines.emplace(key, ln).first->second;
             };
@@ -706,6 +731,21 @@ int main(int argc, char **argv) {
                     ", which are brought in whole; it means " + c.chosen + " [ambiguous-use]" +
                     std::string(1, grav::kLintHelp) + "help: write `use " + c.chosen + "` (or `use " + c.other +
                     "`) to choose, or call it by its full name");
+            }
+            // Package code that takes another package's names through its import alone.
+            {
+                std::set<std::string> lookedUp;
+                for (const grav::UseTable *t : std::initializer_list<const grav::UseTable *>{&program.uses, &registry.uses()})
+                    for (const auto &[key, c] : t->candidates) lookedUp.insert(key.substr(0, key.find('\0')));
+                for (const auto &wi : gLoader->wholeImports(lookedUp))
+                    for (size_t i = 0; i < srcMap.size(); ++i)
+                        if (srcMap[i].line == wi.line && canonical(srcMap[i].file) == wi.file) {
+                            grav::GravError w("warning", static_cast<int>(i) + 1, wi.col, wi.message + " [explicit-imports]" +
+                                std::string(1, grav::kLintHelp) + "help: write `" + wi.replacement + "`");
+                            w.setFix({static_cast<int>(i) + 1, wi.col, static_cast<int>(i) + 1, wi.endCol, wi.replacement});
+                            lintWarnings.push_back(std::move(w));
+                            break;
+                        }
             }
             for (auto &w : lintWarnings) {
                 if (w.line() < 1 || w.line() > (int)srcMap.size()) continue;
@@ -755,7 +795,15 @@ int main(int argc, char **argv) {
             for (const auto &u : gLoader->unusedImports(discoverable))
                 for (size_t i = 0; i < srcMap.size(); ++i)
                     if (srcMap[i].line == u.line && canonical(srcMap[i].file) == u.file) {
-                        warnings.emplace_back("warning", static_cast<int>(i) + 1, u.col, u.message);
+                        // `// allow(unused-import)` (or `allow(lints)`) on the import keeps it quiet
+                        const std::string text = sourceLine(srcMap[i]);
+                        if (text.find("allow(unused-import)") != std::string::npos ||
+                            text.find("allow(lints)") != std::string::npos) break;
+                        grav::GravError w("warning", static_cast<int>(i) + 1, u.col, u.message);
+                        // its fix (for editors' quick fixes): the line, removed
+                        if (i + 1 < srcMap.size() && srcMap[i + 1].file == srcMap[i].file && srcMap[i + 1].line == srcMap[i].line + 1)
+                            w.setFix({static_cast<int>(i) + 1, 1, static_cast<int>(i) + 2, 1, ""});
+                        warnings.push_back(std::move(w));
                         break;
                     }
         }

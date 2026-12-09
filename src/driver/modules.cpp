@@ -515,12 +515,10 @@ std::vector<ModuleLoader::Unused> ModuleLoader::unusedImports(const std::set<std
     }
     for (const auto &[file, mi] : info_) {
         if (mi.importLines.empty() || isLibrary(file) || !packageRootOf(file).empty()) continue;
-        std::ifstream in(file);
-        if (!in) continue;
-        std::stringstream buf;
-        buf << in.rdbuf();
+        std::string text;
+        if (!readText(file, text)) continue;
         bool hasC = false, declares = false;
-        std::set<std::string> used = usedWords(buf.str(), hasC, declares);
+        std::set<std::string> used = usedWords(text, hasC, declares);
         if (hasC || !declares) continue; // (inline C's names are unseen; a file of imports only re-exports)
         for (const auto &il : mi.importLines) {
             if (il.allowed || il.spec == "std") continue;
@@ -549,6 +547,103 @@ std::vector<ModuleLoader::Unused> ModuleLoader::unusedImports(const std::set<std
             }
             if (!isUsed && known)
                 out.push_back({file, il.line, il.col, "unused import \"" + il.spec + "\" (nothing it declares is used here)"});
+        }
+    }
+    return out;
+}
+
+void ModuleLoader::overrideFile(const fs::path &p, std::string text) {
+    std::error_code ec;
+    fs::path canon = fs::weakly_canonical(p, ec);
+    overrides_[ec ? p.string() : canon.string()] = std::move(text);
+}
+
+bool ModuleLoader::readText(const fs::path &p, std::string &text) const {
+    if (!overrides_.empty()) {
+        std::error_code ec;
+        fs::path canon = fs::weakly_canonical(p, ec);
+        auto it = overrides_.find(ec ? p.string() : canon.string());
+        if (it != overrides_.end()) { text = it->second; return true; }
+    }
+    std::ifstream in(p, std::ios::binary);
+    if (!in) return false;
+    std::stringstream buf;
+    buf << in.rdbuf();
+    text = buf.str();
+    return true;
+}
+
+std::vector<ModuleLoader::WholeImport> ModuleLoader::wholeImports(const std::set<std::string> &lookedUp) const {
+    std::vector<WholeImport> out;
+    if (!project_.found || project_.lib.empty()) return out;
+    std::error_code ec;
+    std::string libKey = fs::weakly_canonical(project_.root / project_.lib, ec).string();
+    if (!info_.count(libKey)) return out;
+    for (const auto &file : closure(libKey)) {
+        auto it = info_.find(file);
+        if (it == info_.end() || it->second.importLines.empty() || !isOwnFile(file)) continue;
+        std::string src;
+        if (!readText(file, src)) continue;
+        bool hasC = false, declares = false;
+        std::set<std::string> used = usedWords(src, hasC, declares);
+        std::vector<std::string> lines;
+        for (size_t s0 = 0; s0 <= src.size();) {
+            size_t e = src.find('\n', s0);
+            if (e == std::string::npos) e = src.size();
+            lines.push_back(src.substr(s0, e - s0));
+            s0 = e + 1;
+        }
+        // Each name the file uses goes to one import: the one whose package
+        // declares it, else the first that brings it (a package that re-exports
+        // its dependencies).
+        struct Provided { std::string ns; bool own; };
+        std::vector<const ModInfo::ImportLine *> whole;
+        std::vector<std::map<std::string, Provided>> provides;
+        for (const auto &il : it->second.importLines) {
+            if (!il.alias.empty() || !il.only.empty() || isLibrary(il.key) || packageRootOf(il.key).empty()) continue;
+            std::string root = packageRootOf(il.key);
+            std::map<std::string, Provided> p;
+            for (const auto &f : closure(il.key)) {
+                if (isLibrary(f)) continue;
+                auto jt = info_.find(f);
+                if (jt == info_.end()) continue;
+                bool own = packageRootOf(f) == root;
+                for (const auto &[name, ns] : jt->second.names)
+                    if (!ns.empty() && used.count(name) && lookedUp.count(name)) {
+                        auto [kt, fresh] = p.try_emplace(name, Provided{ns, own});
+                        if (!fresh && own && !kt->second.own) kt->second = {ns, true};
+                    }
+            }
+            whole.push_back(&il);
+            provides.push_back(std::move(p));
+        }
+        std::map<std::string, size_t> owner; // name -> index in whole
+        for (size_t i = 0; i < whole.size(); ++i)
+            for (const auto &[name, pr] : provides[i]) {
+                auto [ot, fresh] = owner.try_emplace(name, i);
+                if (!fresh && pr.own && !provides[ot->second].at(name).own) ot->second = i;
+            }
+        for (size_t i = 0; i < whole.size(); ++i) {
+            const auto &il = *whole[i];
+            std::set<std::string> names, spaces;
+            for (const auto &[name, idx] : owner)
+                if (idx == i) { names.insert(name); spaces.insert(provides[i].at(name).ns); }
+            if (names.empty() || il.line < 1 || il.line > (int)lines.size()) continue;
+            const std::string &text = lines[il.line - 1];
+            size_t at = text.find("import"), q1 = text.find('"', at), q2 = q1 == std::string::npos ? q1 : text.find('"', q1 + 1);
+            if (at == std::string::npos || q2 == std::string::npos) continue;
+            std::string list, spaceList;
+            for (const auto &n : names) list += (list.empty() ? "" : ", ") + n;
+            for (const auto &sp : spaces) spaceList += (spaceList.empty() ? "" : ", ") + sp;
+            WholeImport w;
+            w.file = file;
+            w.line = il.line;
+            w.col = static_cast<int>(at) + 1;
+            w.endCol = static_cast<int>(q2) + 2;
+            w.replacement = "import { " + list + " } from \"" + il.spec + "\"";
+            w.message = "package code imports \"" + il.spec + "\" whole (" + spaceList +
+                        "): a name it adds later could change what this means; this file uses " + list;
+            out.push_back(std::move(w));
         }
     }
     return out;
@@ -709,11 +804,12 @@ bool ModuleLoader::load(const fs::path &path, std::string &out, std::vector<SrcL
         if (isFile(prelude) && !load(prelude, out, srcMap, err)) return false;
     }
 
-    std::ifstream file(path);
-    if (!file) {
+    std::string text;
+    if (!readText(path, text)) {
         err = "cannot open '" + path.string() + "'";
         return false;
     }
+    std::istringstream file(text);
     ModInfo &mi = info_[key];
     std::string currentNs;
     std::string lineText;

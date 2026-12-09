@@ -13,7 +13,7 @@ installed, it is `build/gravc`; both behave the same.)
 | `grav bench [file.grav] [--filter text]` | times the `bench` blocks, built with `-O2` ([Benchmarks](../learn/19-testing.md#benchmarks)) |
 | `grav check [--json] [--types] [file.grav]` | type-checks without building; prints `gravc: ok` or the errors ([check --json](#check---json)) |
 | `grav lint [--fix] [file.grav]` | the warnings and lints; `--fix` applies their fixes to your own files ([Warnings and lints](#warnings-and-lints)) |
-| `grav fmt [--check] [paths]` | formats source files; `grav fmt -` formats standard input |
+| `grav fmt [--check] [--width N] [paths]` | formats source files; `grav fmt -` formats standard input |
 | `grav env [--json]` | shows where the compiler, standard library and packages are |
 | `grav cache [info]` / `grav cache clean [binaries\|lto\|infer]` | shows how much the build cache holds; empties it, or one part of it ([The build cache](#the-build-cache)) |
 | `grav self-update [--check] [--force] [--ref REF]` | updates a grav that `install.sh` installed ([Installing](../tools/install.md#updating-grav-self-update)) |
@@ -80,6 +80,14 @@ scripts:
 ], "errors": 1, "warnings": 0}
 ```
 
+A lint that can be fixed carries the edit as `"fix": {"line", "column",
+"endLine", "endColumn", "text"}` (the end column exclusive), as `grav lint --fix`
+would make it.
+
+`--stdin-for FILE` checks standard input as if it were FILE (its imports, and
+the project around it, read from disk). Editors use it to check the text as it
+is being typed: `grav check --json --stdin-for src/main.grav < buffer`.
+
 With `--types` (which implies `--json`) the report also lists the type of every
 local binding in the file (`let`, `for` and `catch` variables, lambda and
 function parameters, `match` bindings), written as in Grav. Editors use it for
@@ -113,6 +121,12 @@ gravc: app.grav:12:5: warning: this `if` returns its own condition [needless-boo
   `ambiguous-use` (two `use x.*`, or packages' namespaces, both have a name the
   code uses: the first one's is taken; `use x.Name` says which. The standard
   library's names never count: a program's own always win over them).
+- **Packages**: `explicit-imports`, in a package's library code (the files its
+  `grav.toml` `lib` reaches): an import that brings another package in whole
+  (`import "grav-db"` is `use db.*`), so a name that package adds in a later
+  release could change what this code means. It names the ones the file uses,
+  and `--fix` writes them: `import { Connection, Pool } from "grav-db"`.
+  Programs, and a package's tests, import packages whole without it.
 - **Plainer ways to say it**: `bool-comparison` (`ok == true` is `ok`),
   `needless-bool` (`c ? true : false`, an `if` returning `true` or `false`),
   `negated-comparison` (`!(a == b)` is `a != b`), `double-negation`,
@@ -128,7 +142,11 @@ gravc: app.grav:12:5: warning: this `if` returns its own condition [needless-boo
   that overrides or implements another, one that `for`, `x[i]` and the like
   call by name, a function passed around as a value, an empty body, or a name
   starting with `_`), and `empty-catch` (a `catch` with nothing in it hides the
-  error; a comment beside it, saying why, makes it fine).
+  error; a comment beside it, saying why, makes it fine), and unused imports
+  (`--fix` removes the line; `// allow(unused-import)` keeps it).
+- **Memory**: `arena-loop` (an `arena { }` holding only a loop: memory a round
+  frees is not reused until the block ends, so every round's garbage piles up;
+  put the `arena` inside the loop), `empty-arena`.
 
 #### grav lint --fix
 
@@ -185,8 +203,20 @@ dependency's folder) without fetching anything.
 - **Indentation**: 4 spaces per level (brackets opened on one line indent the
   following lines once), continuation lines one level more after a trailing
   operator or before a leading `.`, `?`, `:`, `&&` or `||`, unless already set
-  further in (lined up under an open bracket). Trailing spaces and extra blank
-  lines go.
+  further in (lined up under an open bracket). `arena { }`, `test`, `match` and
+  lambda bodies indent like any block. Trailing spaces and extra blank lines go.
+- **Line width**: a line longer than 100 columns (`--width N` to change it,
+  `--width 0` to never break) is broken and the rest indented one level more:
+  between statements written `a; b` on one line; else at the outermost bracket
+  depth that has a place: after `+`, `&&`, `||` or `??` outside brackets, after
+  a `,` inside them, or after the opening bracket when nothing inside fits. It
+  breaks as late as still fits, again until every line fits or has no place
+  left. Type arguments (`Result.Err::<int, string>`), strings, comments,
+  imports and inline C are never broken, so a long string stays long.
+- **A line ending in a comment** keeps its shape: its `{ ... }` blocks are not
+  spread and it is not broken however long, since the comment is about that
+  line (a declaration's doc, an `// allow(...)` for a lint on it, why a
+  `catch` is empty).
 
 It only changes whitespace, line breaks and those `;`s: strings (`"""` ones
 line by line), comments, inline C and preprocessor lines are untouched, and

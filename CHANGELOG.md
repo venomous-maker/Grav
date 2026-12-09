@@ -12,6 +12,29 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Editors (VS Code extension 1.19.0, the Neovim plugin and the language
+  server): go to definition resolves a name the way the compiler does, with
+  the standard library's names last; hovering `use` and `from` explains the
+  rules and the new lints. Diagnostics follow the unsaved text while you type;
+  lints with a fix are quick fixes, and any lint can be allowed on its line;
+  completion offers names not imported yet and adds the import.
+- New lints: `arena-loop` (an `arena` holding only a loop keeps every round's
+  garbage until the loop ends) and `empty-arena`. `// allow(unused-import)`
+  keeps an import quiet, and editors offer it as a quick fix.
+- `grav check --stdin-for FILE` checks standard input as FILE (its imports from
+  disk); `--json` diagnostics carry a lint's `fix`, and an unused import's fix
+  removes its line.
+- `grav fmt` breaks lines longer than 100 columns (`--width N`; 0 never): after
+  `;`, `+`, `&&`, `||`, `??` or `,`, at the outermost depth, never inside type
+  arguments, strings or comments; the rest goes one level in.
+- New lint, `explicit-imports`: a package's library code that brings another
+  package in whole (`import "grav-db"`, which is `use db.*`) is told which names
+  it uses, and `grav lint --fix` writes them (`import { Connection, Pool } from
+  "grav-db"`), so a name a dependency adds later cannot change the package's
+  meaning. Programs and tests are not affected.
+- `tests/ecosystem.sh`: every package next to the checkout (`../modules`,
+  `../frameworks/*`) tested with this compiler, its dependencies installed
+  first.
 - Fixed: a class the standard library added hid a program's or package's own
   class of the same name. 1.14.0's `std.text.Locale` and
   `std.concurrency.Pool<T>` broke code that got `Locale` or `Pool` from its own

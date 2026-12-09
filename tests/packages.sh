@@ -103,6 +103,32 @@ printf 'import "shapes"\nfn main() { print(square(4)) }\n' > src/main.grav
 mv "$T/shapes" "$T/shapes-moved"
 "$GRAV" run 2>&1 | grep -q "local package 'shapes': no directory" || fail "a missing local package is named"
 
+# explicit-imports: a package's library code that takes another package's names
+# through its import alone gets a warning, and `grav lint --fix` names them; a
+# program (no `lib`) imports packages whole without one.
+mkdir -p "$T/geo/src" "$T/frame/src" "$T/app3/src" &&
+  printf 'name = "geo"\nlib = "src/geo.grav"\n' > "$T/geo/grav.toml" &&
+  printf 'namespace geo {\n    fn area(n: int) -> int { return n * n }\n    fn perimeter(n: int) -> int { return 4 * n }\n    fn unusedHere() -> int { return 0 }\n}\n' > "$T/geo/src/geo.grav" &&
+  printf 'name = "frame"\nlib = "src/frame.grav"\n\n[dependencies]\ngeo = { path = "../geo" }\n' > "$T/frame/grav.toml" &&
+  printf 'import "geo"\nnamespace frame {\n    fn describe(n: int) -> string { return "${area(n)}/${perimeter(n)}" }\n}\n' > "$T/frame/src/frame.grav" &&
+  printf 'name = "app3"\nmain = "src/main.grav"\n\n[dependencies]\ngeo = { path = "../geo" }\n' > "$T/app3/grav.toml" &&
+  printf 'import "geo"\nfn main() { print(area(3)) }\n' > "$T/app3/src/main.grav"
+cd "$T/frame" && "$GRAV" check src/frame.grav 2>&1 | grep -q 'import { area, perimeter } from "geo".*' || fail "explicit-imports: package code importing a package whole"
+"$GRAV" lint --fix src/frame.grav >/dev/null 2>&1
+grep -q '^import { area, perimeter } from "geo"$' src/frame.grav || fail "explicit-imports: lint --fix names the imports"
+"$GRAV" check src/frame.grav 2>&1 | grep -q 'explicit-imports' && fail "explicit-imports: still reported after the fix"
+"$GRAV" check src/frame.grav >/dev/null 2>&1 || fail "explicit-imports: the fixed package compiles"
+cd "$T/app3" && [ "$("$GRAV" run 2>/dev/null)" = "9" ] || fail "explicit-imports: a program importing a package whole"
+"$GRAV" check src/main.grav 2>&1 | grep -q 'explicit-imports' && fail "explicit-imports: reported for a program (it is for packages)"
+# An unused import: `lint --fix` removes its line, unless the line allows it.
+printf 'namespace util {\n    fn one() -> int { return 1 }\n}\n' > src/util.grav
+printf 'namespace spare {\n    fn two() -> int { return 2 }\n}\n' > src/spare.grav
+printf 'import "geo"\nimport "util.grav"\nimport "spare.grav"\nfn main() { print(area(3)) }\n' > src/main.grav
+"$GRAV" lint --fix src/main.grav >/dev/null 2>&1
+[ "$(cat src/main.grav)" = "$(printf 'import "geo"\nfn main() { print(area(3)) }')" ] || fail "lint --fix removes unused imports"
+printf 'import "geo"\nimport "util.grav"  // allow(unused-import)\nfn main() { print(area(3)) }\n' > src/main.grav
+"$GRAV" check src/main.grav 2>&1 | grep -q 'unused import' && fail "allow(unused-import) keeps an import quiet"
+
 # `grav = "..."` in grav.toml: the compiler versions a project or package builds with.
 have="$("$GRAV" env | awk '/^GRAV_VERSION/ {print $2}')"
 IFS=. read -r maj min pat <<<"$have"

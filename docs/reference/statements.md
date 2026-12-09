@@ -20,6 +20,9 @@ const NAME: T = value         (a global constant)
 namespace a.b { declarations }
 import "path" | import "path" as alias | import { A, B as C } from "path"
 use ns::* | use ns.Name [as Alias] | use ns as alias
+                              (a name resolves to: the namespace's own, then one `use`d
+                              by name, then a `*` (the first; two offering it warn,
+                              ambiguous-use), the standard library's last)
 test "name" { statements }
 #define NAME text | #define F(x) text
 %{ C declarations %}

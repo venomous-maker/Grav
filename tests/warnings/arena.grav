@@ -1,0 +1,33 @@
+// [arena-loop]: an `arena` holding only a loop keeps every round's garbage until
+// the loop ends; the arena belongs inside the loop. [empty-arena]: one with
+// nothing in it. An arena around a loop and more, or inside the loop, is fine.
+import "std"
+
+fn main() {
+    arena {
+        for (i in 0..10) {
+            let xs = new Array<int>()
+            xs.push(i)
+        }
+    }
+    let n = 0
+    arena {
+        while (n < 3) { n += 1 }
+    }
+    for (i in 0..3) {
+        arena {
+            let xs = new Array<int>()
+            xs.push(i)
+        }
+    }
+    arena {
+        let total = new Array<int>()
+        for (i in 0..3) { total.push(i) }
+        println(total.size())
+    }
+    arena {  // allow(arena-loop): the rounds keep what they make
+        for (i in 0..2) { println(i) }
+    }
+    arena {
+    }
+}

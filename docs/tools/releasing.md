@@ -89,6 +89,22 @@ tools/release.sh 1.8.0 --dry-run          # check and test, change nothing
 6. asks, then pushes `main` and the tag and creates the GitHub release with
    `gh`.
 
+Before a compiler release, also run the packages built on it with the new
+compiler: a change to the language or the standard library can break them while
+the compiler's own tests pass (1.14.0's `std.text.Locale` and
+`std.concurrency.Pool` hid the packages' own `Locale` and `Pool`).
+
+```sh
+tests/ecosystem.sh                        # ../modules and ../frameworks/* next to this checkout
+tests/ecosystem.sh ~/code/grav-orbit -j 4 # given folders, 4 at a time
+tests/ecosystem.sh --filter apogee-       # packages whose name contains the text
+```
+
+It installs each package's dependencies, then runs every `tests/*.grav` with
+`build/gravc` (or `GRAVC`), and lists each file with its result. Tests that
+need a server (Redis, MySQL, PostgreSQL, S3) read its address from the
+environment named in the package's README.
+
 ## Releasing packages that depend on each other
 
 When a package changes, every package that depends on it moves to the new tag

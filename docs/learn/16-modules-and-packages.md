@@ -256,7 +256,15 @@ grav packages                                     # list dependencies and where 
 - **Importing** a package by name (`import "colors"`) loads its entry file: the
   `lib` named in its own `grav.toml`, or else `colors.grav`, `lib.grav` or
   `src/lib.grav`. The names in the package's namespaces are then usable without
-  a prefix, as with the standard library (your own declarations win a clash).
+  a prefix, as with the standard library (your own declarations win a clash,
+  and a package's names win over the standard library's).
+- **Inside a package**, name what you take from other packages:
+  `import { Connection, Pool } from "grav-db"` rather than `import "grav-db"`.
+  A whole import is `use db.*`, so a name grav-db adds in a later release could
+  change what your package means, and the programs using it cannot fix your
+  imports. `grav check` says so in the package's library code
+  ([explicit-imports](../reference/cli.md#warnings-and-lints)) and
+  `grav lint --fix` writes the lists; programs and tests import whole, as before.
 - **Local packages:** `grav add ../grav-db` uses a package straight from a folder
   on your machine, before it is published. It writes
   `grav-db = { path = "../grav-db" }` to `grav.toml`: the folder is read in
@@ -273,7 +281,8 @@ grav packages                                     # list dependencies and where 
 
 To publish a package, push a repository with a `grav.toml` (with a `lib = "..."`
 entry and a `grav = ">=1.7.0"` requirement: the compiler versions it builds
-with) and tag a version: `tools/release.sh 1.0.0 path/to/package` checks it,
+with), its imports of other packages named (`grav lint --fix` writes them),
+and tag a version: `tools/release.sh 1.0.0 path/to/package` checks it,
 tags it with its changelog entry and creates the GitHub release. See
 [Versions and releases](../tools/releasing.md).
 
@@ -305,7 +314,9 @@ Output:
 
 - `import "path"` loads another file once; `import "std"` loads the standard library.
 - `namespace` groups declarations; `use` shortens names; `import { A as B } from`
-  and `import "x" as alias` control what an import brings in.
+  and `import "x" as alias` control what an import brings in. Own names beat
+  `use`d ones, a name `use`d on purpose beats a `*`, and the standard library's
+  names come last.
 - `grav new` creates a project with a `grav.toml` that names the entry point,
   import paths and dependencies.
 - `grav add`, `install`, `update` and `remove` manage git-based packages, pinned by `grav.lock`.

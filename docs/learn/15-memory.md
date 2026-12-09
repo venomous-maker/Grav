@@ -338,7 +338,8 @@ off the end, `return`, `break`, `continue` or an exception — and arenas nest.
 
 An arena suits work whose objects mostly die together. Memory an object frees
 inside the block is reused only once the block's region is given back, so for a
-long loop, put the `arena` inside the loop (as above), not around it. Very large
+long loop, put the `arena` inside the loop (as above), not around it; `grav
+check` warns about an `arena` that holds nothing but a loop (`arena-loop`). Very large
 objects and the buffers inside collections still come from the general
 allocator. `arena` is a keyword only before `{`; elsewhere it is an ordinary
 name.

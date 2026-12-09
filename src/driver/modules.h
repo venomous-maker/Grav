@@ -104,9 +104,27 @@ public:
     // (concrete subclasses of a decorated class, e.g. ApogeeModule's): an import
     // providing one is used just by being compiled in.
     std::vector<Unused> unusedImports(const std::set<std::string> &discoverable = {}) const;
+    // In a package's library code (the files its grav.toml `lib` reaches), an
+    // import that brings another package in whole: `import "grav-db"` adds
+    // `use db.*`, so a name that package adds later can change what this code
+    // means. Each with the names the file uses from it (only names in
+    // `lookedUp`, the ones the compiler resolved) and the import to write
+    // instead, `import { A, B } from "grav-db"`, spanning [col, endCol).
+    struct WholeImport {
+        std::string file;
+        int line = 0, col = 0, endCol = 0;
+        std::string message, replacement;
+    };
+    std::vector<WholeImport> wholeImports(const std::set<std::string> &lookedUp) const;
     // Whether `p` is one of the program's own files (not the standard library's
     // or a package's): lints are reported for these only.
     bool isOwnFile(const std::filesystem::path &p) const { return !isLibrary(p) && packageRootOf(p).empty(); }
+    // `--stdin-for FILE`: read `p` as `text` (an editor's unsaved buffer)
+    // instead of from disk; everything it imports still comes from disk.
+    void overrideFile(const std::filesystem::path &p, std::string text);
+    // A file's text: the override when there is one, else what is on disk
+    // (false when it cannot be read).
+    bool readText(const std::filesystem::path &p, std::string &text) const;
 
 private:
     // Resolve an import spec written in `fromDir`; empty path when not found.
@@ -149,6 +167,7 @@ private:
                     std::string &err) const;
 
     ProjectConfig project_;
+    std::map<std::string, std::string> overrides_; // canonical path -> text (overrideFile)
     std::set<std::string> visited_;
     std::vector<std::pair<std::string, ProjectConfig>> projects_;
     std::map<std::string, ModInfo> info_;

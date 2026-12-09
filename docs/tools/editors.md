@@ -17,7 +17,9 @@ dependencies, so they offer the same features.
 - **Go to definition**, following imports into the standard library, project
   paths and the `grav.toml` dependencies of the open file's project: git packages
   from the cache at their `grav.lock` commit, local `{ path = ... }` ones in their
-  folder. On an import string, it opens the module.
+  folder. On an import string, it opens the module. A name declared in more
+  than one place goes where the compiler resolves it: the file's own and its
+  `use`d namespaces first, the standard library's last.
 - **Hover**: a declaration's signature, its doc comment (the `//` lines above it),
   and where it lives; for a keyword, type or built-in function, what it means and
   an example. On a local variable, its type, even where none is written:
@@ -64,22 +66,41 @@ dependencies, so they offer the same features.
   library and installed packages are not renamed. **Highlights** mark a name's
   uses in the file, and **Organize Imports** sorts the imports (the standard
   library, then packages, then relative paths) and removes duplicates.
-- **Diagnostics** from `grav check --json` on open and save. (A compiler older
-  than `--types` still gives diagnostics, without the compiler's types.)
-- **Formatting** with `grav fmt`.
+- **Diagnostics while you type**: the unsaved text is checked (`grav check
+  --json --stdin-for FILE`, its imports read from disk) a moment after you stop
+  typing (`grav.checkDelay`, 400 ms; off with `grav.checkWhileTyping`), and on
+  open and save. Lints are included (`ambiguous-use`, `explicit-imports`,
+  `len-zero` and the rest, with their suggestions); they show once the file has
+  no errors.
+- **Quick fixes** (the light bulb, `Ctrl+.`): a lint that has a fix applies it
+  (`xs.size() == 0` to `xs.isEmpty()`, a whole import list for
+  `explicit-imports`, removing an unused import), and every lint offers
+  "Allow it on this line" (`// allow(name)`).
+- **Auto-import**: completion offers names that are not imported yet: a
+  standard-library module's (`HttpServer` adds `import "std/net"`), a `grav.toml`
+  dependency's (`import "geo"`) and the project's own files' (`util.twice`, adding
+  `import "util.grav"`). Picking one writes the import below the others. In a
+  file with a selective import (`import { A } from "x"`), the names it does not
+  list are left out.
+  (A compiler older than `--types` still gives diagnostics, without the
+  compiler's types.)
+- **Formatting** with `grav fmt`: indentation, spacing, and lines over 100
+  columns broken (see [`grav fmt`](../reference/cli.md#fmt)).
 
 ## VS Code
 
 Install the extension from `editors/vscode/` (it is packaged as a `.vsix`):
 
 ```bash
-code --install-extension editors/vscode/grav-lang-1.13.0.vsix
+code --install-extension editors/vscode/grav-lang-1.19.0.vsix
 ```
 
 Commands (Ctrl+Shift+P, then "Grav"): Run (Ctrl+Alt+R), Build, Run Tests
 (Ctrl+Alt+T), Check, Format, Show Generated C, Run/Test Project, New Project, Add
 Package, Install Packages. Settings: `grav.compilerPath`, `grav.checkOnSave`,
-`grav.inlayHints.parameterNames`.
+`grav.checkWhileTyping`, `grav.checkDelay`, `grav.inlayHints.parameterNames`.
+Other LSP clients pass `checkWhileTyping` and `checkDelay` as initialisation
+options.
 
 ## Neovim
 

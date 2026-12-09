@@ -319,6 +319,62 @@ node -e 'const [index, dir] = process.argv.slice(1);
   fs.unlinkSync(a);
   if (def().length) bad.push("after the file is gone: " + def());
   if (bad.length) { console.log(bad.join("\n")); process.exit(1); }' "$INDEX" "$T/fresh" || fail "the index sees files change on disk"
+# A name the program gets from its own `use mine.*` and std also has: go to
+# definition picks the program's, as the compiler does (std's names come last).
+mkdir -p "$T/stdlast"
+printf 'import "std"\nnamespace mine {\n    class Locale { static fn pick() -> string { return "mine" } }\n}\nuse mine.*\nfn main() { print(Locale.pick()) }\n' > "$T/stdlast/main.grav"
+"$GRAV" check "$T/stdlast/main.grav" >/dev/null 2>&1 || fail "stdlast/main.grav should compile"
+node -e 'const [index, dir, compiler] = process.argv.slice(1);
+  const g = require(index), path = require("path");
+  const ws = new g.Workspace({ root: dir, compiler });
+  const main = path.join(dir, "main.grav");
+  const def = ws.definition(main, { line: 5, character: 21 }).map((d) => path.basename(d.file) + ":" + d.range.start.line);
+  if (def.join() !== "main.grav:2") { console.log("Locale goes to " + def.join(" ")); process.exit(1); }' "$INDEX" "$T/stdlast" "$GRAV" || fail "go to definition prefers the program's name over std's"
+# While typing: the unsaved text is checked (`--stdin-for`, its imports from
+# disk); a lint's fix and the comment that allows it are quick fixes.
+mkdir -p "$T/live"
+printf 'import "std"\nfn main() {\n    let xs = new Array<int>()\n    println(xs.size())\n}\n' > "$T/live/main.grav"
+node -e 'const [index, dir, compiler] = process.argv.slice(1);
+  const g = require(index), path = require("path");
+  const ws = new g.Workspace({ root: dir, compiler });
+  const main = path.join(dir, "main.grav");
+  // (lints run once a program has no errors: the error and the lint in two checks)
+  const broken = "import \"std\"\nfn main() {\n    println(nope)\n}\n";
+  const text = "import \"std\"\nfn main() {\n    let xs = new Array<int>()\n    if (xs.size() == 0) { println(\"x\") }\n}\n";
+  ws.check(main, (errs) => {
+  const err = errs.find((d) => /nope/.test(d.message));
+  ws.setDoc(main, text);
+  ws.check(main, (diags) => {
+    const bad = [];
+    if (!err || err.line !== 2) bad.push("the unsaved text was not checked: " + JSON.stringify(errs));
+    const lint = diags.find((d) => d.code === "len-zero");
+    if (!lint || !lint.fix || lint.fix.newText !== "xs.isEmpty()") bad.push("len-zero has no fix: " + JSON.stringify(lint));
+    const allow = lint && ws.allowEdit(main, lint.line, lint.code);
+    if (!allow || allow.newText !== "  // allow(len-zero)") bad.push("no allow edit: " + JSON.stringify(allow));
+    if (err && err.endCharacter - err.character !== 4) bad.push("the error spans " + (err.endCharacter - err.character) + " characters");
+    if (bad.length) { console.log(bad.join("\n")); process.exit(1); }
+  }, text);
+  }, broken);' "$INDEX" "$T/live" "$GRAV" || fail "checking unsaved text, with quick fixes"
+# Auto-import: a name from a package, std module or project file not imported yet
+# is offered with the import it needs.
+mkdir -p "$T/auto/geo/src" "$T/auto/app/src"
+printf 'name = "geo"\nlib = "src/geo.grav"\n' > "$T/auto/geo/grav.toml"
+printf 'namespace geo {\n    fn area(n: int) -> int { return n * n }\n}\n' > "$T/auto/geo/src/geo.grav"
+printf 'name = "app"\nmain = "src/main.grav"\n\n[dependencies]\ngeo = { path = "../geo" }\n' > "$T/auto/app/grav.toml"
+printf 'namespace util {\n    fn twice(n: int) -> int { return 2 * n }\n}\n' > "$T/auto/app/src/util.grav"
+printf '// the app\nimport "std"\n\nfn main() {\n    let x = ar\n    let y = HttpSe\n    let z = twi\n}\n' > "$T/auto/app/src/main.grav"
+node -e 'const [index, dir, compiler] = process.argv.slice(1);
+  const g = require(index), path = require("path");
+  const ws = new g.Workspace({ root: path.join(dir, "app"), compiler });
+  const main = path.join(dir, "app/src/main.grav"), bad = [];
+  for (const [line, ch, label, insert, adds] of [[4, 14, "area", "area", "import \"geo\"\n"],
+      [5, 18, "HttpServer", "HttpServer", "import \"std/net\"\n"], [6, 15, "twice", "util.twice", "import \"util.grav\"\n"]]) {
+    const it = ws.completion(main, { line, character: ch }).find((c) => c.label === label);
+    const e = it && it.additionalTextEdits && it.additionalTextEdits[0];
+    if (!e || it.insertText !== insert || e.newText !== adds || e.range.start.line !== 2)
+      bad.push(label + ": " + JSON.stringify(it && { insert: it.insertText, edits: it.additionalTextEdits }));
+  }
+  if (bad.length) { console.log(bad.join("\n")); process.exit(1); }' "$INDEX" "$T/auto" "$GRAV" || fail "auto-import completion"
 # The copies the editors ship (VS Code's index, Neovim's server) are the
 # server's current source: run editors/sync.sh after changing editors/lsp.
 tail -n +2 editors/vscode/grav-index.js | cmp -s - editors/lsp/grav-index.js || fail "editors/vscode/grav-index.js is stale (run editors/sync.sh)"

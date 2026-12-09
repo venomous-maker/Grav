@@ -63,6 +63,8 @@ function log(s) { process.stderr.write(`[grav-lsp] ${s}\n`); }
 // ---- state ----------------------------------------------------------------
 let ws = new idx.Workspace({ compiler: process.env.GRAV_COMPILER || "grav", log });
 const published = new Map(); // uri -> true (files we sent diagnostics for)
+const typing = new Map();    // uri -> the timer of its pending check while typing
+let checkDelay = 400;        // ms after the last change before checking (-1: only on open and save)
 let refreshHints = false;     // the client takes workspace/inlayHint/refresh
 let parameterHints = true;    // initializationOptions.parameterNameHints: names before literal arguments
 let nextRequest = 1;
@@ -84,6 +86,12 @@ function handle(msg) {
     case "textDocument/didChange": {
       const change = params.contentChanges[params.contentChanges.length - 1];
       if (change) ws.setDoc(uriToPath(params.textDocument.uri), change.text);
+      // while typing: a check of the unsaved text once the keys stop for a moment
+      if (checkDelay >= 0) {
+        const uri = params.textDocument.uri;
+        clearTimeout(typing.get(uri));
+        typing.set(uri, setTimeout(() => { typing.delete(uri); diagnose(uri, true); }, checkDelay));
+      }
       return;
     }
     case "textDocument/didSave": return diagnose(params.textDocument.uri);
@@ -108,6 +116,7 @@ function handle(msg) {
         label: c.label, kind: c.kind, detail: c.detail,
         documentation: c.documentation ? { kind: "markdown", value: c.documentation } : undefined,
         insertText: c.insertText, filterText: c.filterText, sortText: c.sortText,
+        ...(c.additionalTextEdits ? { additionalTextEdits: c.additionalTextEdits } : {}),
         insertTextFormat: c.snippet ? 2 : 1,   // 2: snippet syntax ($1, ${2:name})
       }));
       return reply(id, { isIncomplete: false, items });
@@ -140,10 +149,25 @@ function handle(msg) {
     }
     case "textDocument/codeAction": {
       const only = params.context && params.context.only;
-      if (only && !only.some((k) => "source.organizeImports".startsWith(k))) return reply(id, []);
-      const edit = ws.organizeImports(uriToPath(params.textDocument.uri));
-      return reply(id, edit ? [{ title: "Organize imports", kind: "source.organizeImports",
-        edit: { changes: { [params.textDocument.uri]: [{ range: edit.range, newText: edit.newText }] } } }] : []);
+      const wants = (kind) => !only || only.some((k) => kind.startsWith(k));
+      const uri = params.textDocument.uri, file = uriToPath(uri), actions = [];
+      // quick fixes: a lint's own fix, and a comment that allows it on the line
+      if (wants("quickfix")) {
+        for (const d of (params.context && params.context.diagnostics) || []) {
+          const data = d.data || {};
+          if (data.fix) actions.push({ title: "Fix: " + (data.title || d.message.split("\n")[0]), kind: "quickfix", diagnostics: [d],
+            isPreferred: true, edit: { changes: { [uri]: [data.fix] } } });
+          const allow = d.code && ws.allowEdit(file, d.range.start.line, d.code);
+          if (allow) actions.push({ title: `Allow ${d.code} on this line`, kind: "quickfix", diagnostics: [d],
+            edit: { changes: { [uri]: [allow] } } });
+        }
+      }
+      if (wants("source.organizeImports")) {
+        const edit = ws.organizeImports(file);
+        if (edit) actions.push({ title: "Organize imports", kind: "source.organizeImports",
+          edit: { changes: { [uri]: [{ range: edit.range, newText: edit.newText }] } } });
+      }
+      return reply(id, actions);
     }
     case "textDocument/inlayHint": {
       const r = params.range;
@@ -169,6 +193,9 @@ function onInitialize(id, params) {
   const opts = params.initializationOptions || {};
   const caps = params.capabilities || {};
   if (opts.parameterNameHints === false) parameterHints = false;
+  // `checkWhileTyping: false` checks on open and save only; `checkDelay` is the pause (ms)
+  if (opts.checkWhileTyping === false) checkDelay = -1;
+  else if (Number.isFinite(opts.checkDelay)) checkDelay = Math.max(0, opts.checkDelay);
   refreshHints = !!(caps.workspace && caps.workspace.inlayHint && caps.workspace.inlayHint.refreshSupport);
   ws = new idx.Workspace({ root, compiler: opts.compilerPath || process.env.GRAV_COMPILER || "grav", log });
   reply(id, {
@@ -184,7 +211,7 @@ function onInitialize(id, params) {
       signatureHelpProvider: { triggerCharacters: ["(", ","] },
       renameProvider: { prepareProvider: true },
       documentHighlightProvider: true,
-      codeActionProvider: { codeActionKinds: ["source.organizeImports"] },
+      codeActionProvider: { codeActionKinds: ["quickfix", "source.organizeImports"] },
       documentFormattingProvider: true,
       inlayHintProvider: true,
     },
@@ -212,17 +239,20 @@ function warm() {
 }
 
 // ---- diagnostics (grav check --json) ---------------------------------------
-function diagnose(uri) {
+function diagnose(uri, live) {
   const file = uriToPath(uri);
   if (!file.endsWith(".grav") || !fs.existsSync(file)) return;
+  if (!live) { clearTimeout(typing.get(uri)); typing.delete(uri); }
   ws.check(file, (diags) => {
     const byFile = new Map([[path.resolve(file), []]]);
     for (const d of diags) {
       const f = path.resolve(d.file);
       if (!byFile.has(f)) byFile.set(f, []);
       byFile.get(f).push({
-        range: { start: { line: d.line, character: d.character }, end: { line: d.line, character: d.character + 1 } },
+        range: { start: { line: d.line, character: d.character }, end: { line: d.line, character: d.endCharacter } },
         severity: d.severity === "error" ? 1 : 2, source: "grav", message: d.message,
+        ...(d.code ? { code: d.code } : {}),
+        ...(d.fix && path.resolve(d.file) === f ? { data: { fix: d.fix, title: (d.message.split("\n")[1] || "").replace(/^write /, "write ") } } : {}),
       });
     }
     // Clear files that had diagnostics from this file's last check but none now.
@@ -237,7 +267,7 @@ function diagnose(uri) {
     }
     // the check also brought the compiler's types of the file's bindings
     if (refreshHints) send({ jsonrpc: "2.0", id: "grav-" + nextRequest++, method: "workspace/inlayHint/refresh" });
-  });
+  }, live ? ws.docs.get(path.resolve(file)) : undefined);
 }
 
 log("started");

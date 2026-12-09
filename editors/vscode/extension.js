@@ -79,16 +79,21 @@ const COMMANDS = {
 };
 
 // ---- diagnostics ----------------------------------------------------------
-function checkFile(file, announce) {
+// The fix each lint's diagnostic carries, for the quick fixes (see quickFixes).
+const fixes = new WeakMap(); // vscode.Diagnostic -> { range, newText }
+const typing = new Map();    // file -> the timer of its pending check while typing
+function checkFile(file, announce, text) {
   workspace().check(file, (diags) => {
     const byFile = new Map([[path.resolve(file), []]]);
     for (const d of diags) {
       const f = path.resolve(d.file);
       if (!byFile.has(f)) byFile.set(f, []);
-      const r = new vscode.Range(d.line, d.character, d.line, d.character + 1);
+      const r = new vscode.Range(d.line, d.character, d.line, d.endCharacter);
       const item = new vscode.Diagnostic(r, d.message,
         d.severity === "error" ? vscode.DiagnosticSeverity.Error : vscode.DiagnosticSeverity.Warning);
       item.source = "grav";
+      if (d.code) item.code = d.code;
+      if (d.fix) fixes.set(item, d.fix);
       byFile.get(f).push(item);
     }
     for (const [f, list] of byFile) diagnostics.set(vscode.Uri.file(f), list);
@@ -97,7 +102,7 @@ function checkFile(file, announce) {
       const errors = diags.filter((d) => d.severity === "error").length;
       vscode.window.setStatusBarMessage(errors ? `Grav: ${errors} error(s)` : "Grav: no errors", 4000);
     }
-  });
+  }, text);
 }
 
 // ---- providers ------------------------------------------------------------
@@ -129,6 +134,33 @@ const providers = {
       return workspace().references(doc.fileName, pos(p), false)
         .filter((r) => path.resolve(r.file) === path.resolve(doc.fileName))
         .map((r) => new vscode.DocumentHighlight(toRange(r.range), vscode.DocumentHighlightKind.Text));
+    },
+  },
+  // A lint's own fix, and a comment that allows the lint on its line.
+  quickFixes: {
+    provideCodeActions(doc, range, ctx) {
+      const out = [];
+      for (const d of ctx.diagnostics) {
+        if (d.source !== "grav") continue;
+        const fix = fixes.get(d);
+        if (fix) {
+          const a = new vscode.CodeAction("Fix: " + (d.message.split("\n")[1] || d.message.split("\n")[0]), vscode.CodeActionKind.QuickFix);
+          a.edit = new vscode.WorkspaceEdit();
+          a.edit.replace(doc.uri, toRange(fix.range), fix.newText);
+          a.diagnostics = [d];
+          a.isPreferred = true;
+          out.push(a);
+        }
+        const allow = d.code && workspace().allowEdit(doc.fileName, d.range.start.line, String(d.code));
+        if (allow) {
+          const a = new vscode.CodeAction(`Allow ${d.code} on this line`, vscode.CodeActionKind.QuickFix);
+          a.edit = new vscode.WorkspaceEdit();
+          a.edit.replace(doc.uri, toRange(allow.range), allow.newText);
+          a.diagnostics = [d];
+          out.push(a);
+        }
+      }
+      return out;
     },
   },
   organizeImports: {
@@ -173,6 +205,7 @@ const providers = {
         if (c.insertText) item.insertText = c.snippet ? new vscode.SnippetString(c.insertText) : c.insertText;
         if (c.sortText) item.sortText = c.sortText;
         if (c.filterText) item.filterText = c.filterText;
+        if (c.additionalTextEdits) item.additionalTextEdits = c.additionalTextEdits.map((e) => vscode.TextEdit.replace(toRange(e.range), e.newText));
         return item;
       });
     },
@@ -230,6 +263,8 @@ function activate(context) {
     vscode.languages.registerReferenceProvider(SEL, providers.references),
     vscode.languages.registerRenameProvider(SEL, providers.rename),
     vscode.languages.registerDocumentHighlightProvider(SEL, providers.highlights),
+    vscode.languages.registerCodeActionsProvider(SEL, providers.quickFixes,
+      { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
     vscode.languages.registerCodeActionsProvider(SEL, providers.organizeImports,
       { providedCodeActionKinds: [vscode.CodeActionKind.SourceOrganizeImports] }),
     vscode.languages.registerDocumentSymbolProvider(SEL, providers.symbols),
@@ -245,7 +280,15 @@ function activate(context) {
       if (vscode.workspace.getConfiguration("grav").get("checkOnSave", true)) checkFile(d.fileName, false);
     }),
     vscode.workspace.onDidChangeTextDocument((e) => {
-      if (e.document.languageId === "grav") workspace().setDoc(e.document.fileName, e.document.getText());
+      if (e.document.languageId !== "grav") return;
+      workspace().setDoc(e.document.fileName, e.document.getText());
+      // while typing: a check of the unsaved text once the keys stop for a moment
+      const cfg = vscode.workspace.getConfiguration("grav");
+      if (!cfg.get("checkWhileTyping", true) || e.contentChanges.length === 0) return;
+      const file = e.document.fileName;
+      clearTimeout(typing.get(file));
+      typing.set(file, setTimeout(() => { typing.delete(file); checkFile(file, false, e.document.getText()); },
+        Math.max(0, cfg.get("checkDelay", 400))));
     }),
     vscode.workspace.onDidSaveTextDocument((d) => {
       if (d.languageId === "grav" && vscode.workspace.getConfiguration("grav").get("checkOnSave", true)) checkFile(d.fileName, false);

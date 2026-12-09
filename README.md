@@ -1092,8 +1092,10 @@ export class User { public name: string }
 
 Errors carry a `[line:col]` location and are grouped by stage (`lex` / `parse` /
 `sema` / `type`). Unused local variables and imports produce a `warning`, and so do
-lints: code that is probably a mistake (`a == a`, code after a `return`) or has a
-plainer form (`ok == true`, `xs.size() == 0`), each with a suggested fix (see
+lints: code that is probably a mistake (`a == a`, code after a `return`, two
+`use x.*` offering the same name) or has a plainer form (`ok == true`,
+`xs.size() == 0`), and package code that imports other packages whole
+(`explicit-imports`), each with a suggested fix (see
 [Warnings and lints](docs/reference/cli.md#warnings-and-lints)). Pass `-Werror` to
 make warnings fatal.
 
@@ -1137,6 +1139,7 @@ See [`src/codegen/README.md`](src/codegen/README.md) for the gory details.
 ├── docs/                    # the guide (learn/), reference/, std/ (one page per module), tools/
 ├── tests/run.sh             # build + run every example against tests/expected/*.out
 ├── tests/docs.sh            # compile + run every snippet in docs/ and check its output
+├── tests/ecosystem.sh       # every package's tests (../modules, ../frameworks/*) with this compiler
 ├── editors/                 # Neovim, VS Code, and JetBrains/CLion integrations
 ├── mcp_server/              # dependency-free MCP server wrapping gravc
 └── src/

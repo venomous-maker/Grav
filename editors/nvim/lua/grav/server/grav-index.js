@@ -108,9 +108,9 @@ const KEYWORD_DOCS = {
   extends: ["The base class(es) of a class.", "class Puppy extends Dog { }"],
   implements: ["The interfaces a class implements.", "class Box implements Drawable, Resizable { }"],
   uses: ["Composition: forwards the methods of a field's type to that field.", "class Car uses engine: Engine { }"],
-  use: ["Brings names from a namespace into scope (`*` for all, `as` to rename).", "use std.collections.*"],
+  use: ["Brings names from a namespace into scope (`*` for all, `as` to rename). A name the file declares beats one it `use`s, one named on purpose beats a `*`, and the standard library's come last. Two `*` with the same name: the first wins, with an ambiguous-use warning.", "use std.collections.*"],
   import: ["Loads another file or library module: \"std\", \"std/json\", a relative path, or a package.", "import \"std\""],
-  from: ["Picks names out of an import.", "import { Array, HashMap as Map } from \"std/collections\""],
+  from: ["Picks names out of an import. A package's library code imports other packages this way (the explicit-imports lint), so a name they add later cannot change its meaning.", "import { Array, HashMap as Map } from \"std/collections\""],
   export: ["Marks a declaration as part of a package's public surface.", "export fn helper() { }"],
   new: ["Creates an object by calling a constructor (type arguments may be inferred).", "let b = new Box(5)"],
   return: ["Leaves the function, giving its value.", "return a + b"],
@@ -397,9 +397,25 @@ function parseFile(text) {
   };
   const add = (sym) => { symbols.push(sym); return sym; };
 
+  let joinedUntil = -1; // lines a wrapped declaration's signature took in
   for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    const m = masked[i];
+    if (i <= joinedUntil) continue;
+    let raw = lines[i];
+    let m = masked[i];
+    // A declaration whose parameter list goes on over more lines (as `grav fmt`
+    // breaks a long one): read it as one line.
+    if (RE.fn.test(m) || RE.ext.test(m) || RE.ctor.test(m) || RE.prop.test(m)) {
+      const open = (t) => { let d = 0; for (const c of t) { if (c === "(") d++; else if (c === ")") d--; } return d; };
+      let depth = open(m), j = i;
+      while (depth > 0 && j + 1 < lines.length && j - i < 12) {
+        j++;
+        raw += " " + lines[j].trim();
+        m += " " + masked[j].trim();
+        depth += open(masked[j]);
+      }
+      if (j > i && depth <= 0) joinedUntil = j;
+      else { raw = lines[i]; m = masked[i]; }
+    }
     const ctx = ctxOf();
     const inType = ctx && [KIND.Class, KIND.Struct, KIND.Interface, KIND.Enum].includes(ctx.kind);
     const inEnum = ctx && ctx.kind === KIND.Enum;
@@ -762,6 +778,7 @@ class Workspace {
     this.compiler = opts.compiler || process.env.GRAV_COMPILER || "grav";
     this.log = opts.log || (() => {});
     this.docs = new Map();      // path -> text (open editors, possibly unsaved)
+    this.checkGen = new Map();  // path -> the newest check of it (an older one's answer is dropped)
     this.cache = new Map();     // path -> { mtime, text, info }
     this.envInfo = null;
     this.types = new Map();     // path -> Map(name + "\0" + line text -> type), from `grav check --types`
@@ -1160,7 +1177,9 @@ class Workspace {
 
   // Narrow candidate declarations the way the compiler would choose: what the
   // file imports beats the rest of the workspace; a qualifier must match the
-  // namespace; unqualified names prefer the global scope and `use`d namespaces.
+  // namespace; unqualified names prefer the global scope and `use`d namespaces,
+  // and the standard library's last (a program's own `Locale` or a package's
+  // `Pool` wins over std's), as the compiler resolves them.
   rank(file, found, qualifier) {
     if (found.length < 2) return found;
     const reach = new Set(this.reachable(file).map((f) => path.resolve(f)));
@@ -1172,8 +1191,12 @@ class Workspace {
     } else if (r.length > 1) {
       const info = this.info(file);
       const globs = new Set((info ? info.uses : []).filter((u) => u.glob).map((u) => u.target));
-      const pref = r.filter((x) => !x.sym.container && (!x.sym.namespace || globs.has(x.sym.namespace) || x.sym.namespace.startsWith("std.")));
-      if (pref.length) r = pref;
+      const isStd = (ns) => ns === "std" || ns.startsWith("std.");
+      const top = r.filter((x) => !x.sym.container);
+      const own = top.filter((x) => !x.sym.namespace || (globs.has(x.sym.namespace) && !isStd(x.sym.namespace)));
+      const std = top.filter((x) => x.sym.namespace && isStd(x.sym.namespace));
+      if (own.length) r = own;
+      else if (std.length) r = std;
     }
     return r;
   }
@@ -1675,14 +1698,27 @@ class Workspace {
     }
     // everything visible: locals, then declarations from reachable files, keywords, builtins
     for (const s of this.localsAt(file, pos)) { const t = this.localType(file, s); push(s.name, COMPLETION_KIND[s.kind] || 6, t ? `${s.name}: ${t}` : s.detail, ""); }
+    const hidden = this.selectiveOnly(file); // file -> the names its `import { ... } from` lists
     for (const f of this.reachable(file)) {
       const info = this.info(f);
       if (!info) continue;
+      const only = hidden.get(path.resolve(f));
       for (const s of info.symbols) {
         if (s.local || s.container || s.kind === KIND.Event) continue;
+        if (only && s.namespace && !only.has(s.name)) continue;   // not picked by the import
         push(s.name, COMPLETION_KIND[s.kind] || 6, s.detail, s.doc);
       }
     }
+    // names the file has not imported yet (auto-import): picking one adds the import
+    const typed = (/[A-Za-z_]\w*$/.exec(lineText) || [""])[0];
+    if (typed.length >= 2)
+      for (const c of this.importable(file, typed)) {
+        if (seen.has(c.sym.name + "|" + (COMPLETION_KIND[c.sym.kind] || 6))) continue;
+        seen.add(c.sym.name + "|" + (COMPLETION_KIND[c.sym.kind] || 6));
+        items.push({ label: c.sym.name, kind: COMPLETION_KIND[c.sym.kind] || 6, detail: `${c.sym.detail}  (auto-import from "${c.spec}")`,
+          documentation: (c.sym.doc ? c.sym.doc + "\n\n" : "") + `*Adds* \`${c.edit.newText.trim()}\``,
+          insertText: c.insert, filterText: c.sym.name, sortText: "~" + c.sym.name, additionalTextEdits: [c.edit] });
+      }
     const kwDoc = (k) => KEYWORD_DOCS[k] ? `${KEYWORD_DOCS[k][0]}\n\n\`\`\`grav\n${KEYWORD_DOCS[k][1]}\n\`\`\`` : "";
     for (const k of KEYWORDS) push(k, 14, "keyword", kwDoc(k));
     for (const t of TYPES) push(t, 25, "type", kwDoc(t));
@@ -1693,6 +1729,101 @@ class Workspace {
     for (const b of BUILTINS) push(b[0], 3, b[1], b[2]);
     if (/(^|[^\w])__\w*$/.test(lineText)) for (const b of INTERNAL_BUILTINS) push(b[0], 3, b[1], b[2]);
     return items;
+  }
+
+  // The files `file` reaches only through `import { A, B } from "..."` (none of
+  // its whole imports reaches them), each with the names listed: their other
+  // namespaced names are not visible in `file`.
+  selectiveOnly(file) {
+    const out = new Map(), info = this.info(file);
+    if (!info || !info.imports.some((imp) => imp.names.length)) return out;
+    const whole = new Set();
+    for (const imp of info.imports) {
+      if (imp.names.length) continue;
+      const r = this.resolveImport(file, imp.spec);
+      if (r) for (const f of this.reachable(r)) whole.add(path.resolve(f));
+    }
+    for (const imp of info.imports) {
+      if (!imp.names.length) continue;
+      const r = this.resolveImport(file, imp.spec);
+      if (!r) continue;
+      for (const f of this.reachable(r)) {
+        const p = path.resolve(f);
+        if (whole.has(p)) continue;
+        if (!out.has(p)) out.set(p, new Set());
+        for (const n of imp.names) out.get(p).add(n.name);
+      }
+    }
+    return out;
+  }
+
+  // Top-level names starting with `prefix` that `file` cannot see yet, from the
+  // standard library's modules, the project's packages and the project's other
+  // files, each as { sym, spec, insert, edit }: the import to add (or the name
+  // to add to an existing `import { ... } from`). A package's library code gets
+  // `import { Name } from "pkg"` (the explicit-imports lint); a project file's
+  // namespaced name is written in full (`geo.area`), since a file's import does
+  // not bring its namespace in.
+  importable(file, prefix) {
+    const out = [], low = prefix.toLowerCase();
+    const reach = new Set(this.reachable(file).map((f) => path.resolve(f)));
+    const info = this.info(file);
+    if (!info) return out;
+    const proj = this.project(path.dirname(file));
+    const inLib = !!(proj && proj.lib && path.resolve(file).startsWith(path.resolve(proj.root, path.dirname(proj.lib)) + path.sep));
+    const lines = splitLines(this.text(file) || "");
+    const lastImport = info.imports.reduce((m, imp) => Math.max(m, imp.line), -1);
+    let at = lastImport + 1;
+    if (lastImport < 0) { at = 0; while (at < lines.length && /^\s*\/\//.test(lines[at])) at++; }
+    const editFor = (spec, name, selective) => {
+      const sel = info.imports.find((imp) => imp.spec === spec && imp.names.length);
+      if (sel) {
+        const l = lines[sel.line], open = l.indexOf("{"), close = l.indexOf("}");
+        const names = [...sel.names.map((n) => (n.as !== n.name ? `${n.name} as ${n.as}` : n.name)), name].sort((a, b) => a.localeCompare(b));
+        return { range: { start: { line: sel.line, character: open }, end: { line: sel.line, character: close + 1 } }, newText: `{ ${names.join(", ")} }` };
+      }
+      const text = selective ? `import { ${name} } from "${spec}"` : `import "${spec}"`;
+      return { range: { start: { line: at, character: 0 }, end: { line: at, character: 0 } }, newText: text + "\n" };
+    };
+    const wanted = (s) => !s.local && !s.container && !s.isParam && !s.name.startsWith("_") && s.name.toLowerCase().startsWith(low) &&
+      [KIND.Class, KIND.Struct, KIND.Enum, KIND.Interface, KIND.Function, KIND.Constant, KIND.Variable].includes(s.kind);
+    const offer = (files, spec, how, listed) => {
+      for (const f of files) {
+        if ((!listed && reach.has(path.resolve(f))) || out.length >= 60) continue;
+        const fi = this.info(f);
+        if (!fi) continue;
+        for (const s of fi.symbols) if (wanted(s) && !(listed && listed.has(s.name))) out.push({ sym: s, spec, ...how(s) });
+      }
+    };
+    // the standard library: a category not imported yet (`import "std/net"`)
+    const std = this.env().std;
+    if (std) for (const f of this.libraryFiles(std)) {
+      const rel = path.relative(std, f).split(path.sep);
+      if (rel.length < 2 || reach.has(path.resolve(f))) continue;
+      const spec = "std/" + rel[0];
+      offer([f], spec, (s) => ({ insert: s.name, edit: editFor(spec, s.name, false) }));
+    }
+    // the project's packages (grav.toml dependencies) that this file does not import
+    // (one imported with `import { A } from` offers its other names, to add to the list)
+    if (proj) for (const dep of proj.deps) {
+      if (info.imports.some((imp) => imp.spec === dep.name && !imp.names.length)) continue;
+      const entry = this.resolveImport(file, dep.name);
+      if (!entry) continue;
+      const files = this.reachable(entry).filter((f) => !(std && path.resolve(f).startsWith(path.resolve(std) + path.sep)));
+      const sel = info.imports.find((imp) => imp.spec === dep.name && imp.names.length);
+      offer(files, dep.name, (s) => ({ insert: s.name, edit: editFor(dep.name, s.name, inLib) }),
+        sel ? new Set(sel.names.map((n) => n.name)) : null);
+    }
+    // the project's own files (not tests, not programs with a main)
+    if (proj) for (const f of this.workspaceFiles()) {
+      const r = path.resolve(f);
+      if (!r.startsWith(path.resolve(proj.root) + path.sep) || r === path.resolve(file) || /[\\/]tests?[\\/]/.test(path.relative(proj.root, r))) continue;
+      const fi = this.info(f);
+      if (!fi || fi.symbols.some((s) => s.name === "main" && s.kind === KIND.Function && !s.container)) continue;
+      let spec = path.relative(path.dirname(file), r).split(path.sep).join("/");
+      offer([f], spec, (s) => ({ insert: s.namespace ? `${s.namespace}.${s.name}` : s.name, edit: editFor(spec, s.name, false) }));
+    }
+    return out;
   }
 
   // Declarations directly inside a namespace (or alias) written as `prefix`.
@@ -1921,29 +2052,68 @@ class Workspace {
   // Diagnostics from `grav check --json` (for a file saved on disk).
   // Also keeps the types of the file's local bindings (`--types`) for hover,
   // completion and inlay hints.
-  check(file, cb) {
-    const types = !this.noTypes;
-    execFile(this.compiler, ["check", "--json", ...(types ? ["--types"] : []), file], { timeout: 20000, cwd: path.dirname(file) }, (err, stdout, stderr) => {
+  // `grav check --json` on `file`: diagnostics as { file, line, character,
+  // endCharacter, severity, message, stage, code (a lint's name), fix }, where a
+  // lint's fix is { range, newText } in the file it is about. With `text` (an
+  // open editor's unsaved buffer) the compiler reads the file from stdin
+  // (`--stdin-for`) and its imports from disk, so problems show while typing.
+  // A check that a newer one of the same file overtook reports nothing.
+  check(file, cb, text) {
+    const types = !this.noTypes, live = text !== undefined && text !== null && !this.noStdinFor;
+    const key = path.resolve(file);
+    const gen = (this.checkGen.get(key) || 0) + 1;
+    this.checkGen.set(key, gen);
+    const args = ["check", "--json", ...(types ? ["--types"] : []), ...(live ? ["--stdin-for", file] : [file])];
+    const child = execFile(this.compiler, args, { timeout: 20000, cwd: path.dirname(file), maxBuffer: 32 << 20 }, (err, stdout, stderr) => {
+      if (this.checkGen.get(key) !== gen) return;
       if (types && /unknown option '--types'/.test(stderr || "")) {   // a compiler older than --types
         this.noTypes = true;
-        return this.check(file, cb);
+        return this.check(file, cb, text);
+      }
+      if (live && /unknown option '--stdin-for'/.test(stderr || "")) { // older: checks the saved file only
+        this.noStdinFor = true;
+        return;
       }
       let diags = [], report = {};
       try { report = JSON.parse(stdout); diags = report.diagnostics || []; } catch { diags = []; }
+      const source = live ? text : (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
+      const lines = splitLines(source);
       if (Array.isArray(report.types)) {
-        const lines = splitLines(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : ""), known = new Map();
+        const known = new Map();
         for (const t of report.types) {
-          const key = t.name + "\0" + (lines[t.line - 1] || "").trim();
-          if (!known.has(key)) known.set(key, t.type);
+          const k = t.name + "\0" + (lines[t.line - 1] || "").trim();
+          if (!known.has(k)) known.set(k, t.type);
         }
-        this.types.set(path.resolve(file), known);
+        this.types.set(key, known);
       }
-      cb(diags.map((d) => ({
-        file: d.file ? path.resolve(path.dirname(file), d.file) : file,
-        line: Math.max(0, (d.line || 1) - 1), character: Math.max(0, (d.column || 1) - 1),
-        severity: d.severity, message: d.message + (d.note ? "\n" + d.note : ""), stage: d.stage,
-      })));
+      const otherLines = new Map(); // diagnostics in other files: their text, for the word under each
+      const lineOf = (f, n) => {
+        if (path.resolve(f) === key) return lines[n] || "";
+        if (!otherLines.has(f)) otherLines.set(f, splitLines(this.text(f) || ""));
+        return otherLines.get(f)[n] || "";
+      };
+      cb(diags.map((d) => {
+        const f = d.file ? path.resolve(path.dirname(file), d.file) : file;
+        const line = Math.max(0, (d.line || 1) - 1), character = Math.max(0, (d.column || 1) - 1);
+        const word = /^[A-Za-z_][A-Za-z0-9_]*|^"[^"]*"|^\S/.exec(lineOf(f, line).slice(character));
+        const code = (/ \[([a-z-]+)\]$/.exec(d.message || "") || [])[1] ||
+          (/^unused import /.test(d.message || "") ? "unused-import" : null);
+        const fix = d.fix ? { range: { start: { line: d.fix.line - 1, character: d.fix.column - 1 },
+          end: { line: d.fix.endLine - 1, character: d.fix.endColumn - 1 } }, newText: d.fix.text } : null;
+        return { file: f, line, character, endCharacter: character + (word ? word[0].length : 1),
+          severity: d.severity, message: d.message + (d.note ? "\n" + d.note : ""), stage: d.stage, code, fix };
+      }));
     });
+    if (live) child.stdin.end(text);
+  }
+  // A comment that keeps lint `code` quiet on a line: the edit that adds it
+  // (`// allow(code)` at the line's end, or into its `allow(...)` comment).
+  allowEdit(file, line, code) {
+    const text = splitLines(this.text(file) || "")[line];
+    if (text === undefined || !code) return null;
+    if (new RegExp("allow\\((lints|" + code + ")\\)").test(text)) return null;
+    return { range: { start: { line, character: text.length }, end: { line, character: text.length } },
+      newText: (text.includes("//") ? " " : "  // ") + "allow(" + code + ")" };
   }
   // `grav fmt -`: the formatted text (or null when the compiler is unavailable).
   format(text) {

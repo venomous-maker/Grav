@@ -1,0 +1,10 @@
+// lint --fix: two fixes on one line, a negated one, and a line that allows the lint.
+import "std"
+
+fn main() {
+    let xs = new Array<int>()
+    let ys = new Array<int>()
+    if (xs.isEmpty() && ys.isEmpty()) { println("both empty") }
+    if (xs.size() == 0) { println("allowed") }  // allow(len-zero)
+    if (!xs.isEmpty() || !ys.isEmpty()) { println("some") }
+}

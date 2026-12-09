@@ -1,0 +1,13 @@
+gravc: tests/warnings/arena.grav:7:5: warning: the whole loop runs in one `arena`: memory a round frees is not reused until the loop ends [arena-loop]
+        arena {
+        ^
+    help: put the `arena` inside the loop, around one round's work: `for (...) { arena { ... } }`
+gravc: tests/warnings/arena.grav:14:5: warning: the whole loop runs in one `arena`: memory a round frees is not reused until the loop ends [arena-loop]
+        arena {
+        ^
+    help: put the `arena` inside the loop, around one round's work: `for (...) { arena { ... } }`
+gravc: tests/warnings/arena.grav:31:5: warning: this `arena` block is empty [empty-arena]
+        arena {
+        ^
+    help: remove it
+gravc: ok (3 warning(s))

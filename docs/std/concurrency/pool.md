@@ -2,6 +2,10 @@
 
 `import "std/concurrency"` (included in `import "std"`) · namespace `std.concurrency`
 
+A program or package with a `Pool` of its own (such as grav-db's) keeps getting its own:
+the standard library's names come after every other `use`d namespace. This one
+is then `std.concurrency.Pool`.
+
 `Pool<T>`: a thread-safe pool of costly, reusable things such as database connections,
 sockets, parsers and large buffers. Threads check items out and give them back. The
 pool caps how many exist and makes callers wait when all are in use. It health-checks

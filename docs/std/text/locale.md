@@ -2,6 +2,10 @@
 
 `import "std/text"` (included in `import "std"`) · namespace `std.text`
 
+A program or package with a `Locale` of its own (such as apogee-lang's) keeps getting its own:
+the standard library's names come after every other `use`d namespace. This one
+is then `std.text.Locale`.
+
 Numbers, money, dates and plurals the way people in a country write them: group
 separators and decimal marks, currency amounts such as `KES 1,234.50`, month and day
 names, date patterns, and CLDR plural categories for choosing "1 file" or "3 files".

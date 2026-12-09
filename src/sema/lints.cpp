@@ -338,7 +338,7 @@ struct Linter {
         else if (auto *w = as<WhileStmt>(&s)) block(w->body);
         else if (auto *d = as<DoWhileStmt>(&s)) block(d->body);
         else if (auto *f = as<ForStmt>(&s)) block(f->body);
-        else if (auto *b = as<BlockStmt>(&s)) block(b->block);
+        else if (auto *b = as<BlockStmt>(&s)) { arenaBlock(*b); block(b->block); }
         else if (auto *d = as<DeferStmt>(&s)) block(d->body);
         else if (auto *t = as<TryStmt>(&s)) {
             block(t->tryBlock);
@@ -354,6 +354,23 @@ struct Linter {
             for (auto &c : sw->cases) block(c.body);
             if (sw->hasDefault) block(sw->defaultBody);
         }
+    }
+
+    // `arena { for (...) { ... } }`: memory freed in a round is reused only when
+    // the block ends, so the whole loop's garbage piles up in it.
+    void arenaBlock(BlockStmt &b) {
+        if (!b.arena) return;
+        auto &st = b.block.statements;
+        if (st.empty()) {
+            warn(b.line, b.col, "empty-arena", "this `arena` block is empty", "remove it");
+            return;
+        }
+        if (st.size() != 1) return;
+        Stmt *loop = st[0].get();
+        if (!as<ForInStmt>(loop) && !as<WhileStmt>(loop) && !as<ForStmt>(loop) && !as<DoWhileStmt>(loop)) return;
+        warn(b.line, b.col, "arena-loop",
+             "the whole loop runs in one `arena`: memory a round frees is not reused until the loop ends",
+             "put the `arena` inside the loop, around one round's work: `for (...) { arena { ... } }`");
     }
 
     void assign(AssignStmt &a) {

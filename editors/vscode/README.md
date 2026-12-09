@@ -53,8 +53,8 @@ Settings: `grav.compilerPath` (default `grav`), `grav.checkOnSave` (default on).
 
 ```bash
 cd editors/vscode
-npx --yes @vscode/vsce package --no-dependencies   # -> grav-lang-1.6.0.vsix
-code --install-extension grav-lang-1.6.0.vsix
+npx --yes @vscode/vsce package --no-dependencies   # -> grav-lang-<version>.vsix
+code --install-extension grav-lang-1.19.0.vsix
 # then reload VS Code  (Cmd/Ctrl+Shift+P -> "Developer: Reload Window")
 ```
 
