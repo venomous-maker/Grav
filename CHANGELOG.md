@@ -33,6 +33,10 @@ Packages state the compiler versions they need in `grav.toml`
 - Fixed a data race in reference counting (programs with threads): reading
   which thread owns an object raced with that thread giving it up. The answer
   was right either way, but the read is now atomic; `--race` reported it.
+- `Str.split` no longer slows to quadratic time in `--sanitize` and `--race`
+  builds (the sanitizers' `strstr` measures the whole rest of the text on each
+  call): splitting a 1 MB text under `--race` went from 49 s to 0.1 s.
+  Regular builds are unchanged.
 - Fixed a use-after-free: a string field passed to a method that reassigns that
   field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
   holding it, so the method could read the freed string.

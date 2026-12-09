@@ -46,12 +46,29 @@ namespace std.text {
     }
     /* Byte offsets of the next piece of s at or after *pos: kind 0 split on `delim`,
        1 whitespace words, 2 lines. Returns 0 when there is none; else sets *a, *b. */
+    #ifdef GRAV_SANITIZED
+    /* strstr as libc does it (stopping at the end of `h`), in plain code: the
+       sanitizers' own strstr first measures all of `h`, which made splitting a
+       long text quadratic in checking builds. */
+    static const char* grav_str_find(const char* h, const char* nd) {
+        if (!nd[0]) return h;
+        for (; *h; h++) {
+            if (*h != nd[0]) continue;
+            size_t k = 1;
+            while (nd[k] && h[k] == nd[k]) k++;
+            if (!nd[k]) return h;
+        }
+        return 0;
+    }
+    #else
+    #define grav_str_find(h, nd) strstr((h), (nd))
+    #endif
     static int grav_str_next_piece(const char* s, long long n, const char* delim, int kind, long long* pos, long long* a, long long* b) {
         long long i = *pos;
         if (i > n) return 0;
         if (kind == 0) {
             size_t dl = strlen(delim);
-            const char* hit = dl ? strstr(s + i, delim) : 0;
+            const char* hit = dl ? grav_str_find(s + i, delim) : 0;
             *a = i;
             if (!hit) { *b = n; *pos = n + 1; return 1; }
             *b = hit - s; *pos = *b + (long long)dl; return 1;

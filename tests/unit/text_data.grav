@@ -165,7 +165,10 @@ test "large inputs stay linear" {
     for (i in 0..text.length) { if (text[i] == '\n') { n += 1 } }
     assertEq(n, 42858)
     assertEq(Csv.parse(Str.repeat("a,\"b, c\",d\n", 30000)).size(), 30000)
-    assertEq(sw.elapsedMs() < 5000, true, "took ${sw.elapsedMs()} ms")
+    // (A checking build, --sanitize or --race, runs many times slower by design:
+    // there only the answers above are checked, not the time.)
+    let sanitized = %{ GRAV_SANITIZED_BUILD %} as int
+    assertEq(sanitized == 1 || sw.elapsedMs() < 5000, true, "took ${sw.elapsedMs()} ms")
 }
 
 test "sorting numbers and strings" {
