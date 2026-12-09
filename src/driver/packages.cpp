@@ -243,6 +243,13 @@ static bool rootDeclares(const ProjectConfig &owner, const std::string &name) {
     return false;
 }
 
+// The project a command installs for (install, update and add), and for each
+// package the newest version a dependency has pinned so far: two packages that
+// pin different versions of a third share the newest of them (what grav.lock
+// keeps, and what the whole program then uses).
+static const ProjectConfig *runRoot = nullptr;
+static std::map<std::string, std::string> newestPin;
+
 // Install one dependency (and, recursively, the dependencies of the package).
 bool installDep(const ProjectConfig &project, const Dependency &dep, bool useLock,
                 std::vector<std::pair<std::string, LockEntry>> &lock, std::set<std::string> &seen,
@@ -265,8 +272,15 @@ bool installDep(const ProjectConfig &project, const Dependency &dep, bool useLoc
                 if (!rootDeclares(sub, d.name) && !installDep(sub, d, true, lock, seen, err)) return false;
         return true;
     }
-    if (seen.count(dep.source)) return true;
-    seen.insert(dep.source);
+    if (runRoot && &project != runRoot && !dep.version.empty()) {  // a dependency's dependency: an older pin than one seen gives way
+        auto it = newestPin.find(dep.name);
+        if (it != newestPin.end()) {
+            auto have = versionParts(it->second), want = versionParts(dep.version);
+            if (!have.empty() && !want.empty() && !(want > have)) return true;
+        }
+    }
+    if (seen.count(dep.source + "@" + dep.version)) return true;
+    seen.insert(dep.source + "@" + dep.version);
     const LockEntry *l = useLock ? project.locked(dep.name) : nullptr;
     if (l && l->source != dep.source) l = nullptr;
     // grav.toml asks for another version than the lock holds (edited by hand): the
@@ -279,6 +293,7 @@ bool installDep(const ProjectConfig &project, const Dependency &dep, bool useLoc
     fs::path dir = fetch(dep.source, version, commit, resolved, err);
     if (dir.empty()) return false;
     putLock(lock, dep.name, LockEntry{dep.source, version, resolved});
+    if (!version.empty()) newestPin[dep.name] = version;
     std::cerr << "grav: " << dep.name << " " << (version.empty() ? resolved.substr(0, 12) : version)
               << " -> " << dir.string() << "\n";
     // Its own dependencies.
@@ -371,6 +386,8 @@ int runPackageCommand(const std::vector<std::string> &args) {
             dep.name = name.empty() ? abs.filename().string() : name;
             auto lock = project.lock;
             std::set<std::string> seen;
+            runRoot = &project;
+            for (const auto &[n, e] : project.lock) if (!e.version.empty()) newestPin[n] = e.version;
             if (!installDep(project, dep, false, lock, seen, err)) { std::cerr << "grav: " << err << "\n"; return 1; }
             setDependency(project.root / "grav.toml", dep.name, "{ path = \"" + dep.source + "\" }");
             writeLock(project.root, lock);
@@ -381,6 +398,8 @@ int runPackageCommand(const std::vector<std::string> &args) {
         if (dep.name.empty()) dep.name = defaultName(dep.source);
         auto lock = project.lock;
         std::set<std::string> seen;
+        runRoot = &project;                                          // (the other dependencies' pins are in the lock)
+        for (const auto &[n, e] : project.lock) if (!e.version.empty()) newestPin[n] = e.version;
         if (!installDep(project, dep, false, lock, seen, err)) { std::cerr << "grav: " << err << "\n"; return 1; }
         std::string version;
         for (const auto &[n, e] : lock) if (n == dep.name) version = e.version;
@@ -395,6 +414,7 @@ int runPackageCommand(const std::vector<std::string> &args) {
 
     if (cmd == "install" || cmd == "update") {
         installRoot = &project;
+        runRoot = &project;
         auto lock = project.lock;
         std::set<std::string> seen;
         bool any = false;

@@ -12,6 +12,18 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixes
+
+- A package that two dependencies pin at different versions is now one copy,
+  the newest of the pins, everywhere. Before, `grav install` and `grav add`
+  kept whichever pin they met first or last, and the compiler loaded the
+  version of whichever dependent it read first: an app on apogee-framework
+  0.4.4 (apogee-routing 0.3.2) and apogee-modules 0.2.3 (apogee-routing 0.3.1)
+  got the older `Router`, without `mount`, while its grav.lock said 0.3.2.
+  The compiler now uses the version the program's grav.lock holds for a
+  package the program reaches only through others; the editors' go to
+  definition does the same.
+
 ## 1.15.2 (2026-12-09)
 
 ### Fixes

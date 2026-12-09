@@ -165,4 +165,28 @@ printf 'import "future"\nfn main() { print(soon()) }\n' > src/main.grav
 "$GRAV" run 2>&1 | grep -q "future needs grav ^99" || fail "building with a package this grav cannot build is an error"
 sed -i "s/\\^99/>=$have/" "$T/future/grav.toml"
 [ "$("$GRAV" run 2>/dev/null)" = "soon" ] || fail "a package whose requirement is met builds"
+# Two dependencies pinning different versions of a third: grav.lock keeps the
+# newest of the pins, and the whole program uses it (not whichever dependent
+# the loader happens to read first).
+mkdir "$T/base" && cd "$T/base" && git init -q &&
+  printf 'fn baseVersion() -> string { return "one" }\n' > lib.grav && git add -A && git commit -qm one && git tag v1.0.0 &&
+  sed -i 's/one/two/' lib.grav && git commit -qam two && git tag v2.0.0
+for pin in "top v2.0.0" "mid v1.0.0"; do
+  set -- $pin
+  mkdir "$T/$1" && cd "$T/$1" && git init -q &&
+    printf 'name = "%s"\nlib = "lib.grav"\n\n[dependencies]\nbase = "%s/base@%s"\n' "$1" "$T" "$2" > grav.toml &&
+    printf 'import "base"\nfn %sSays() -> string { return baseVersion() }\n' "$1" > lib.grav && git add -A && git commit -qm c && git tag v1.0.0
+done
+cd "$T" && "$GRAV" new pins >/dev/null 2>&1 && cd pins || fail "grav new (pins)"
+"$GRAV" add "$T/top@v1.0.0" >/dev/null 2>&1 && "$GRAV" add "$T/mid@v1.0.0" >/dev/null 2>&1 || fail "grav add (pins)"
+grep -q 'base = .*version = "v2.0.0"' grav.lock || fail "adding a package keeps the newest pin of a shared dependency"
+printf 'import "top"\nimport "mid"\nfn main() { print(topSays() + " " + midSays()) }\n' > src/main.grav
+[ "$("$GRAV" run 2>/dev/null)" = "two two" ] || fail "a shared dependency is the version the program's grav.lock holds"
+# From nothing, with the older pin declared first: still the newest.
+awk '/^top = /{t=$0; next} {print} /^mid = /{print t}' grav.toml > grav.toml.new && mv grav.toml.new grav.toml
+rm -rf grav.lock "$GRAV_PACKAGES"
+"$GRAV" install >/dev/null 2>&1 || fail "grav install (pins)"
+grep -q 'base = .*version = "v2.0.0"' grav.lock || fail "install keeps the newest pin of a shared dependency"
+[ "$("$GRAV" run 2>/dev/null)" = "two two" ] || fail "a shared dependency is the newest pin, whatever the order"
+
 echo "packages: ok"

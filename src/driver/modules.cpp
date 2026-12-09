@@ -294,11 +294,14 @@ const ProjectConfig &ModuleLoader::projectOf(const fs::path &dir) {
 }
 
 // Walks the dependency graph from the program's project once: for each
-// package name, the copy the whole program uses.
+// package name, the copy the whole program uses. A package the program reaches
+// only through others is the version the program's grav.lock holds (the one
+// `grav install` chose), not whichever dependent's own pin the walk meets first.
 const std::map<std::string, fs::path> &ModuleLoader::chosenPackages() {
     if (chosenReady_) return chosen_;
     chosenReady_ = true;
-    std::map<std::string, int> rank;                        // 0 the program's own, 1 local, 2 remote
+    // 0 the program's own, 1 local, 2 in the program's grav.lock, 3 another remote
+    std::map<std::string, int> rank;
     std::set<std::string> walked;
     std::vector<std::pair<ProjectConfig, int>> todo{{project_, 0}};
     std::error_code ec;
@@ -306,10 +309,16 @@ const std::map<std::string, fs::path> &ModuleLoader::chosenPackages() {
         auto [proj, depth] = todo.back();
         todo.pop_back();
         for (const auto &dep : proj.deps) {
-            fs::path dir = installedPackage(proj, dep);
+            fs::path dir;
+            int r = depth == 0 ? 0 : (dep.local ? 1 : 3);
+            if (depth > 0 && !dep.local)
+                if (const LockEntry *l = project_.locked(dep.name); l && l->source == dep.source) {
+                    fs::path p = packagePath(dep.source, l->version.empty() ? l->commit.substr(0, 12) : l->version);
+                    if (fs::is_directory(p, ec)) { dir = p; r = 2; }
+                }
+            if (dir.empty()) dir = installedPackage(proj, dep);
             if (dir.empty()) continue;
             dir = fs::weakly_canonical(dir, ec);
-            int r = depth == 0 ? 0 : (dep.local ? 1 : 2);
             auto it = rank.find(dep.name);
             if (it == rank.end() || r < it->second) { rank[dep.name] = r; chosen_[dep.name] = dir; }
             if (walked.insert(dir.string()).second) {

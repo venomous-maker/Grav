@@ -959,7 +959,8 @@ class Workspace {
   // Resolve an import spec written in `fromFile`, like the compiler's loader.
   // For each package name, the directory the whole program uses: the
   // workspace's own declaration, else a local path anywhere in the graph, else
-  // the first one found (the compiler's chosenPackages()).
+  // the version the workspace's grav.lock holds, else the first one found (the
+  // compiler's chosenPackages()).
   chosenPackages() {
     if (this.snap && this.snap.chosen) return this.snap.chosen;
     const chosen = new Map(), rank = new Map(), walked = new Set();
@@ -968,9 +969,14 @@ class Workspace {
     while (todo.length) {
       const [proj, depth] = todo.pop();
       for (const dep of proj.deps) {
-        const dir = this.packageDir(proj, dep);
+        let dir = null, r = depth === 0 ? 0 : dep.local ? 1 : 3;
+        if (depth > 0 && !dep.local && top && top.lock[dep.name]) {       // the version `grav install` chose for the program
+          const viaTop = this.packageDir(top, dep);
+          const l = top.lock[dep.name];
+          if (viaTop && (!l.source || l.source === dep.source)) { dir = viaTop; r = 2; }
+        }
+        if (!dir) dir = this.packageDir(proj, dep);
         if (!dir) continue;
-        const r = depth === 0 ? 0 : dep.local ? 1 : 2;
         if (!rank.has(dep.name) || r < rank.get(dep.name)) { rank.set(dep.name, r); chosen.set(dep.name, dir); }
         if (!walked.has(dir) && this.isFile(path.join(dir, "grav.toml"))) { walked.add(dir); todo.push([this.readProject(dir), depth + 1]); }
       }

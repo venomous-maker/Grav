@@ -251,6 +251,11 @@ grav packages                                     # list dependencies and where 
 - **`grav.lock`** records the exact commit of every dependency, including the
   dependencies of dependencies. Commit it to version control: `grav install`
   then gives everyone the same code.
+- **One copy of each package** is in a program. When two packages pin
+  different versions of a third (`top` wants `base@v2.0.0`, `mid` wants
+  `base@v1.0.0`), the newest of the pins is the one `grav.lock` keeps and the
+  whole program uses, whatever order the dependencies are declared in. A
+  version your own `grav.toml` names wins over any package's pin.
 - **The cache** keeps one copy of each version in `~/.local/grav/packages`
   (set `GRAV_PACKAGES` to move it), shared by all your projects.
 - **Importing** a package by name (`import "colors"`) loads its entry file: the
