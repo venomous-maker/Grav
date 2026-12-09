@@ -928,7 +928,9 @@ int main(int argc, char **argv) {
         if (native) flags += " -march=native";
         // Checking builds: instrument the binary (keep frames for readable reports).
         if (race) flags += " -fsanitize=thread -g -fno-omit-frame-pointer";
-        if (sanitize) flags += " -fsanitize=address,undefined -g -fno-omit-frame-pointer";
+        // (A null reference is defined in Grav: the program panics, so UBSan's null check would only
+        // report what the runtime handles. ASan still reports every other bad access.)
+        if (sanitize) flags += " -fsanitize=address,undefined -fno-sanitize=null -g -fno-omit-frame-pointer";
         if (race && sanitize) {
             std::cerr << "gravc: --race and --sanitize cannot be combined\n";
             return 1;

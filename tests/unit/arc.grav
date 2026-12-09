@@ -334,7 +334,10 @@ test "threads that end give their unwind registry back" {
     let before = residentKb()
     churn(2000)                                            // each thread registered locals
     let grew = residentKb() - before
-    assert(grew < 2048)                                    // was 4 KiB per thread
+    // (ASan and TSan keep freed memory back to catch use-after-free and races:
+    // there the resident size grows by design, so only other builds measure it.)
+    let sanitized = %{ GRAV_SANITIZED_BUILD %} as int
+    assert(sanitized == 1 || grew < 2048)                  // was 4 KiB per thread
 }
 
 // Early exits give back what the statements they leave put on the release list.

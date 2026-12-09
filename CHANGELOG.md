@@ -19,6 +19,10 @@ Packages state the compiler versions they need in `grav.toml`
   the block keeps its memory until it dies, and the block is closed on every way
   out, exceptions included. Programs without an arena compile exactly as before.
   See [Memory](docs/learn/15-memory.md#arenas).
+- `--sanitize` and `--race` builds now keep the language's null-reference
+  rule: using a null reference panics (and `Panic.recover`, tests and `try`
+  regions recover from it) instead of the sanitizer aborting the program. Every
+  other bad access is still handed to the sanitizer for its full report.
 - Fixed a use-after-free: a string field passed to a method that reassigns that
   field (`s.rename(s.name)`, where `rename` sets `self.name`) was passed without
   holding it, so the method could read the freed string.
@@ -33,7 +37,6 @@ Packages state the compiler versions they need in `grav.toml`
   with gcc).
 - `grav --help` now lists `bench`, `--version` and the package commands' options,
   and `grav bench` with no file explains what is missing.
-
 - More temporaries live on the stack: the escape analysis no longer treats a field
   read such as `self.x` inside a `new T(...)` constructor argument or a `T { ... }`
   struct literal as letting the reference escape (it passes a value, not the

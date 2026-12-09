@@ -48,11 +48,32 @@ void CodeGen::emitPrelude() {
 /* Grav has no garbage collector, so objects alive at exit are expected: keep
    AddressSanitizer (`--sanitize`) focused on real memory errors. */
 #if defined(__SANITIZE_ADDRESS__)
-const char* __asan_default_options(void) { return "detect_leaks=0"; }
+#define GRAV_ASAN 1
 #elif defined(__has_feature)
 #if __has_feature(address_sanitizer)
-const char* __asan_default_options(void) { return "detect_leaks=0"; }
+#define GRAV_ASAN 1
 #endif
+#endif
+/* The runtime's own fault handler turns a null reference into a panic (a
+   language rule), and hands every other fault back to ASan for its report. */
+#ifdef GRAV_ASAN
+const char* __asan_default_options(void) { return "detect_leaks=0:allow_user_segv_handler=1"; }
+#endif
+#if defined(__SANITIZE_THREAD__)
+#define GRAV_TSAN 1
+#elif defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+#define GRAV_TSAN 1
+#endif
+#endif
+#ifdef GRAV_TSAN
+const char* __tsan_default_options(void) { return "allow_user_segv_handler=1"; }
+#endif
+#if defined(GRAV_ASAN) || defined(GRAV_TSAN)
+#define GRAV_SANITIZED 1
+#define GRAV_SANITIZED_BUILD 1
+#else
+#define GRAV_SANITIZED_BUILD 0
 #endif
 
 /* Unwinding: an owned reference local registers its address and a release

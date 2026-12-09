@@ -210,10 +210,16 @@ void CodeGen::emitFaultRaisers() {
 /* A bad memory access (a null reference, or a stack overflow) stops the program
    with a panic and the Grav call stack. The handler runs on its own stack, so a
    stack overflow can still be reported; inside a recovery region (Panic.recover,
-   HTTP handlers, threads) the panic unwinds to it like any other. Sanitizer
-   builds keep their own, more detailed reports. */
+   HTTP handlers, threads) the panic unwinds to it like any other. Under a
+   sanitizer (`--sanitize`, `--race`) only a null reference or a stack overflow
+   is handled here: every other fault goes on to the sanitizer's handler, for
+   its more detailed report. */
 static char* grav_stack_top = 0;
 static size_t grav_stack_size = 0;
+#ifdef GRAV_SANITIZED
+static struct sigaction grav_prev_fault[3];   /* SIGSEGV, SIGBUS, SIGFPE */
+static int grav_fault_slot(int sig) { return sig == SIGSEGV ? 0 : sig == SIGBUS ? 1 : 2; }
+#endif
 static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     (void)ctx;
     char* addr = (char*)si->si_addr;
@@ -223,11 +229,28 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     else if (grav_stack_top && addr < grav_stack_top && addr + grav_stack_size + (1 << 20) > grav_stack_top)
         what = "stack overflow (is a recursion missing its base case?)";
     else what = "invalid memory access";
+#ifdef GRAV_SANITIZED
+    if (sig != SIGSEGV || what[0] == 'i') {
+        struct sigaction* prev = &grav_prev_fault[grav_fault_slot(sig)];
+        if ((prev->sa_flags & SA_SIGINFO) && prev->sa_sigaction) { prev->sa_sigaction(sig, si, ctx); return; }
+        if (prev->sa_handler != SIG_DFL && prev->sa_handler != SIG_IGN) { prev->sa_handler(sig); return; }
+        signal(sig, SIG_DFL);                  /* the fault happens again, unhandled */
+        return;
+    }
+#endif
     /* A null reference or a stack overflow unwinds like a panic. Any other bad
        access means memory is already damaged (the fault may even be inside
        malloc, holding its lock): unwinding would free memory and could hang, so
        it is reported and the program ends here, tests and recovery regions too. */
-    if ((grav_recovery_active() || grav_testing) && sig != SIGBUS && what[0] != 'i') grav_panic(what);
+    if ((grav_recovery_active() || grav_testing) && sig != SIGBUS && what[0] != 'i') {
+        /* The panic jumps out of the handler, and the signal must not stay blocked
+           (a sanitizer's wrapper handler may not have been installed SA_NODEFER). */
+        sigset_t grav_set;
+        sigemptyset(&grav_set);
+        sigaddset(&grav_set, sig);
+        pthread_sigmask(SIG_UNBLOCK, &grav_set, 0);
+        grav_panic(what);
+    }
     fflush(stdout);
     fprintf(stderr, "panic: %s\n", what);
 #ifndef GRAV_NO_TRACE
@@ -238,11 +261,13 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     _exit(1);
 }
 static void grav_install_faults(void) {
-#if !defined(__SANITIZE_ADDRESS__) && !defined(__SANITIZE_THREAD__)
+    /* (A sanitizer may already run its handlers on a stack of its own: keep it.) */
     static char altstack[1 << 16];
-    stack_t ss;
-    ss.ss_sp = altstack; ss.ss_size = sizeof altstack; ss.ss_flags = 0;
-    sigaltstack(&ss, 0);
+    stack_t ss, cur;
+    if (sigaltstack(0, &cur) != 0 || (cur.ss_flags & SS_DISABLE)) {
+        ss.ss_sp = altstack; ss.ss_size = sizeof altstack; ss.ss_flags = 0;
+        sigaltstack(&ss, 0);
+    }
     char here;
     grav_stack_top = &here;
     struct rlimit rl;
@@ -252,6 +277,11 @@ static void grav_install_faults(void) {
     sa.sa_sigaction = grav_on_fault;
     sa.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_NODEFER;
     sigemptyset(&sa.sa_mask);
+#ifdef GRAV_SANITIZED
+    sigaction(SIGSEGV, &sa, &grav_prev_fault[0]);
+    sigaction(SIGBUS, &sa, &grav_prev_fault[1]);
+    sigaction(SIGFPE, &sa, &grav_prev_fault[2]);
+#else
     sigaction(SIGSEGV, &sa, 0);
     sigaction(SIGBUS, &sa, 0);
     sigaction(SIGFPE, &sa, 0);

@@ -1,7 +1,7 @@
-gravc: tests/unit/arc.grav:404:5: warning: unused variable 'other'
+gravc: tests/unit/arc.grav:407:5: warning: unused variable 'other'
         let other = b.me()                                      // dispatches to the override
         ^
-gravc: tests/unit/arc.grav:408:5: warning: unused variable 'g'
+gravc: tests/unit/arc.grav:411:5: warning: unused variable 'g'
         let g = f.step().step()
         ^
 running 23 tests
