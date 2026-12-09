@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.15.0 (2026-12-09)
+
 - Editors (VS Code extension 1.19.0, the Neovim plugin and the language
   server): go to definition resolves a name the way the compiler does, with
   the standard library's names last; hovering `use` and `from` explains the
