@@ -691,7 +691,23 @@ int main(int argc, char **argv) {
                 for (int i = 0; i < loc.line && std::getline(f, ln); ++i) {}
                 return lines.emplace(key, ln).first->second;
             };
-            for (auto &w : grav::lintProgram(program)) {
+            std::vector<grav::GravError> lintWarnings = grav::lintProgram(program);
+            // Two `use x.*` that both offer a name the code uses: the first one's wins.
+            auto declared = [&](const std::string &fq) {
+                return registry.declares(fq) || program.generics.ctors.count(fq) || program.generics.functions.count(fq);
+            };
+            for (const auto &c : grav::globClashes(program.uses, registry.uses(), declared)) {
+                if (c.line < 1 || c.line > (int)srcMap.size()) continue;
+                const std::string &text = sourceLine(srcMap[c.line - 1]);
+                int col = static_cast<int>(text.find_first_not_of(" \t")) + 1;
+                auto nsOf = [](const std::string &fq) { return fq.substr(0, fq.rfind('.')); };
+                lintWarnings.emplace_back("warning", c.line, col < 1 ? 1 : col,
+                    "'" + c.name + "' is in both " + nsOf(c.chosen) + " and " + nsOf(c.other) +
+                    ", which are brought in whole; it means " + c.chosen + " [ambiguous-use]" +
+                    std::string(1, grav::kLintHelp) + "help: write `use " + c.chosen + "` (or `use " + c.other +
+                    "`) to choose, or call it by its full name");
+            }
+            for (auto &w : lintWarnings) {
                 if (w.line() < 1 || w.line() > (int)srcMap.size()) continue;
                 const SrcLoc &loc = srcMap[w.line() - 1];
                 auto it = own.find(loc.file);

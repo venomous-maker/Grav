@@ -209,6 +209,13 @@ public:
     // Namespace prefix (FQ minus final segment); "" when top-level.
     static std::string namespaceOf(const std::string &fqName);
 
+    // The `use` table the resolve*() calls consult (and the names they looked up).
+    const UseTable &uses() const { return uses_; }
+    // Is `fq` a declared type, alias, function or global?
+    bool declares(const std::string &fq) const {
+        return isType(fq) || isAlias(fq) || functions_.count(fq) || globals_.count(fq);
+    }
+
 private:
     UseTable uses_; // `use` declarations, consulted by every resolve*()
     void registerDecls(Program &program);

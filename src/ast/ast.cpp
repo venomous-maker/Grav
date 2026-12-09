@@ -87,6 +87,10 @@ const char *accessName(Access a) {
 }
 
 namespace {
+bool isStdNamespace(const std::string &t) { return t == "std" || t.compare(0, 4, "std.") == 0; }
+} // namespace
+
+namespace {
 struct Visitor {
     const std::function<void(Expr &)> &f;
     const std::function<void(Stmt &)> *onStmt = nullptr;
@@ -235,12 +239,64 @@ const std::vector<std::string> &nameCandidates(const std::string &name, const st
                          name[u.alias.size()] == '.')
                     out.push_back(u.target + name.substr(u.alias.size())); // namespace alias: col.X
             }
+            // Then whole namespaces: the program's and packages' first, the
+            // standard library's last. A name std adds later must not hide one
+            // a program already gets from its own `use x.*`.
             for (const auto &u : it->second)
-                if (u.glob) out.push_back(u.target + "." + name);
+                if (u.glob && !isStdNamespace(u.target)) out.push_back(u.target + "." + name);
+            for (const auto &u : it->second)
+                if (u.glob && isStdNamespace(u.target)) out.push_back(u.target + "." + name);
         }
         if (level.empty()) break;
         auto dot = level.rfind('.');
         level = dot == std::string::npos ? "" : level.substr(0, dot);
+    }
+    return out;
+}
+
+namespace {
+
+// Where `name` (written in `ns`) is found, as nameCandidates orders it: a clash
+// only when the first level that has it gets it from two whole-namespace uses.
+bool globClash(const std::string &name, const std::string &ns, const UseTable &uses,
+               const std::function<bool(const std::string &)> &declared, GlobClash &out) {
+    if (name.find('.') != std::string::npos) return false;
+    std::string level = ns;
+    for (;;) {
+        if (declared(level.empty() ? name : level + "." + name)) return false; // its own
+        auto it = uses.byNamespace.find(level);
+        if (it != uses.byNamespace.end()) {
+            for (const auto &u : it->second)
+                if (!u.glob && u.alias == name && declared(u.target)) return false; // named on purpose
+            std::string first;
+            for (const auto &u : it->second) {
+                if (!u.glob || isStdNamespace(u.target)) continue;
+                std::string fq = u.target + "." + name;
+                if (!declared(fq) || fq == first) continue;
+                if (first.empty()) { first = fq; continue; }
+                out = {name, first, fq, u.line};
+                return true;
+            }
+            if (!first.empty()) return false;
+            for (const auto &u : it->second)
+                if (u.glob && declared(u.target + "." + name)) return false;
+        }
+        if (level.empty()) return false;
+        auto dot = level.rfind('.');
+        level = dot == std::string::npos ? "" : level.substr(0, dot);
+    }
+}
+} // namespace
+
+std::vector<GlobClash> globClashes(const UseTable &uses, const UseTable &lookedUp,
+                                   const std::function<bool(const std::string &)> &declared) {
+    std::vector<GlobClash> out;
+    std::set<std::pair<std::string, int>> seen;
+    for (const auto &[key, cands] : lookedUp.candidates) {
+        auto z = key.find('\0');
+        GlobClash c;
+        if (z == std::string::npos || !globClash(key.substr(0, z), key.substr(z + 1), uses, declared, c)) continue;
+        if (seen.insert({c.chosen + " " + c.other, c.line}).second) out.push_back(std::move(c));
     }
     return out;
 }

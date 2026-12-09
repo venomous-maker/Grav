@@ -278,6 +278,7 @@ void Parser::parseUse(Program &program) {
     }
     UseEntry u;
     u.target = path;
+    u.line = kw.line;
     u.glob = glob;
     if (!glob) {
         u.alias = path.substr(path.rfind('.') == std::string::npos ? 0 : path.rfind('.') + 1);

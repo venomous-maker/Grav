@@ -1,0 +1,9 @@
+gravc: tests/warnings/ambiguous_use.grav:32:1: warning: 'helper' is in both a and b, which are brought in whole; it means a.helper [ambiguous-use]
+    use b.*
+    ^
+    help: write `use a.helper` (or `use b.helper`) to choose, or call it by its full name
+gravc: tests/warnings/ambiguous_use.grav:32:1: warning: 'Widget' is in both a and b, which are brought in whole; it means a.Widget [ambiguous-use]
+    use b.*
+    ^
+    help: write `use a.Widget` (or `use b.Widget`) to choose, or call it by its full name
+gravc: ok (2 warning(s))

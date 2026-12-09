@@ -119,7 +119,16 @@ Output:
 `::` and `.` mean the same in `use`. A `use` applies inside the namespace it is
 written in (at the top of a file, to the whole file). When a name could mean two
 things, the closer declaration wins: a namespace's own names beat names brought
-in with `use`.
+in with `use`, and a name given on purpose (`use legacy.Circle`) beats a whole
+namespace (`use shapes::*`).
+
+The standard library's names come last. A program that brings in its own
+`Locale` (with `use mine.*`, or by importing a package that declares one) keeps
+getting it after std adds a `Locale` of its own; std's is still there by its
+full name, `std.text.Locale`. When two other namespaces brought in whole both
+have a name the code uses, the first `use` wins and `grav check` warns at the
+second ([ambiguous-use](../reference/cli.md#warnings-and-lints)); say which one
+you mean with `use a.Name`, or write it in full.
 
 ## The standard library
 

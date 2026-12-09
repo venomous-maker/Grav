@@ -1,0 +1,4 @@
+running 2 tests
+  ok    a use glob beats the standard library's name
+  ok    std's class is still there by its full name
+result: 2 passed, 0 failed

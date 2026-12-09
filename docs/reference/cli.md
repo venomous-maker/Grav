@@ -109,7 +109,10 @@ gravc: app.grav:12:5: warning: this `if` returns its own condition [needless-boo
   imports re-exports and is left alone; `import "std"` always is).
 - **Probable mistakes**: `identical-operands` (`a == a`, `x - x` on integers),
   `self-assignment` (`x = x`), `unreachable-code` (after a `return`, `throw`,
-  `break` or `continue`), `empty-if`, `identical-branches` (`c ? v : v`).
+  `break` or `continue`), `empty-if`, `identical-branches` (`c ? v : v`),
+  `ambiguous-use` (two `use x.*`, or packages' namespaces, both have a name the
+  code uses: the first one's is taken; `use x.Name` says which. The standard
+  library's names never count: a program's own always win over them).
 - **Plainer ways to say it**: `bool-comparison` (`ok == true` is `ok`),
   `needless-bool` (`c ? true : false`, an `if` returning `true` or `false`),
   `negated-comparison` (`!(a == b)` is `a != b`), `double-negation`,

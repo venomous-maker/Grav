@@ -762,6 +762,7 @@ struct UseEntry {
     std::string target; // fully qualified name or namespace
     std::string alias;  // the name it is visible as ("" for a glob)
     bool glob = false;
+    int line = 0;       // where it is written (an import's line, for the ones an import adds)
 };
 struct UseTable {
     std::map<std::string, std::vector<UseEntry>> byNamespace;
@@ -778,6 +779,19 @@ struct UseTable {
 // globally, and a program's own global names win over imported ones.
 const std::vector<std::string> &nameCandidates(const std::string &name, const std::string &ns,
                                                const UseTable &uses);
+
+// A name two whole-namespace `use`s offer (`use a.*` and `use b.*`, neither of
+// them the standard library's) at the level where the name is found: it means
+// `chosen`, the first one's, and the second `use` (at `line`) brings `other`.
+struct GlobClash {
+    std::string name, chosen, other;
+    int line = 0;
+};
+// The clashes among the names looked up so far (the keys of `lookedUp`'s
+// nameCandidates cache: the names the program's code actually uses).
+// `declared` says whether a fully qualified name is declared.
+std::vector<GlobClash> globClashes(const UseTable &uses, const UseTable &lookedUp,
+                                   const std::function<bool(const std::string &)> &declared);
 
 struct Program {
     std::vector<DeclPtr> decls;

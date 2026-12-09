@@ -1,0 +1,20 @@
+// A name the standard library also has. The program's own `use x.*` wins over
+// std's, so a class std adds in a later release (std.text.Locale in 1.14) does
+// not hide one a program or package already uses.
+import "std"
+
+namespace mine {
+    class Locale {
+        static fn pick() -> string { return "mine" }
+    }
+}
+use mine.*
+
+test "a use glob beats the standard library's name" {
+    assertEq(Locale.pick(), "mine")
+}
+
+test "std's class is still there by its full name" {
+    assertEq(std.text.Locale.of("en-KE").language, "en")
+    assertEq(std.text.Locale.of("en-KE").region, "KE")
+}

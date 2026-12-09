@@ -1,0 +1,39 @@
+// Two `use x.*` that both offer a name the code uses: the first one's wins,
+// and the second `use` gets an [ambiguous-use] warning naming both. Not for a
+// name only one offers, one named on purpose (`use b.Gadget`), one the file
+// declares itself, the standard library's (a program's own `use` wins over
+// std's), or an allowed line.
+import "std"
+
+namespace a {
+    class Widget { static fn who() -> string { return "a" } }
+    class Gadget { static fn who() -> string { return "a" } }
+    fn helper() -> string { return "a" }
+    fn unused() -> int { return 1 }
+    class Locale { static fn who() -> string { return "a" } }
+}
+namespace b {
+    class Widget { static fn who() -> string { return "b" } }
+    class Gadget { static fn who() -> string { return "b" } }
+    fn helper() -> string { return "b" }
+    fn unused() -> int { return 2 }
+    fn onlyB() -> int { return 3 }
+}
+namespace c {
+    class Gadget { static fn who() -> string { return "c" } }
+    class Gizmo { static fn who() -> string { return "c" } }
+}
+namespace d {
+    class Gadget { static fn who() -> string { return "d" } }
+    class Gizmo { static fn who() -> string { return "d" } }
+}
+
+use a.*
+use b.*
+use b.Gadget
+use c.*
+use d.*  // allow(ambiguous-use)
+
+fn main() {
+    println(Widget.who() + helper() + Gadget.who() + Locale.who() + Gizmo.who() + str(onlyB()))
+}

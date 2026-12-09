@@ -12,6 +12,17 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Fixed: a class the standard library added hid a program's or package's own
+  class of the same name. 1.14.0's `std.text.Locale` and
+  `std.concurrency.Pool<T>` broke code that got `Locale` or `Pool` from its own
+  `use x.*` or from a package (apogee-lang's `Locale`, grav-db's `Pool`: "unknown
+  type 'Pool'" across the Apogee packages). The standard library's names now come
+  after every other namespace brought in whole, so a name std adds never hides one
+  a program already uses; std's stays reachable by its full name.
+- New warning, `ambiguous-use`: two namespaces brought in whole (`use a.*` and
+  `use b.*`, or two packages) both have a name the code uses. The first one's is
+  taken, as before; the warning, at the second `use`, says which and how to choose
+  (`use a.Name`). `// allow(ambiguous-use)` keeps it quiet.
 - `grav self-update` (and `--check`) compare the installed grav with its
   checkout, not just the checkout with the remote. A grav installed from your
   own checkout, which you have since pulled or committed in, was reported up
