@@ -83,6 +83,10 @@ Two rules matter when C code makes values for Grav:
 - **Strings** that Grav will own must be allocated with `grav_str_new(len)` (or
   `grav_str_alloc(bytes)`) so reference counting works. Strings from C libraries,
   `malloc` or static buffers are treated as permanent and never freed by Grav.
+- C code that **keeps** a Grav string after it returns must take a reference
+  (`grav_str_retain(s)`, given back with `grav_str_release(s)`) or copy it: a
+  string's memory is freed when its last counted reference goes, and `s += x`
+  writes into the string's own memory when the variable holds the only one.
 - **Objects** should be created on the Grav side with `new`, and passed to C.
 
 The standard library's sources (`lib/`) are the best examples of wrapping C

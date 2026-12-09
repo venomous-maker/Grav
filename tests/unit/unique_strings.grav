@@ -1,0 +1,226 @@
+// `s += x` writes x after s's own text, in s's block, when nothing else holds
+// that string. Each test here gives the string a second name some other way,
+// then appends through the first: the second must still read the old text.
+// (A wrong "nothing else holds it" would show up as a changed alias.)
+import "std"
+
+fn fresh() -> string { return Str.repeat("ab", 3) }        // a counted string, held once
+
+class Box { public s: string  constructor(s: string) { self.s = s } }
+class Holder { static s: string = "" }
+struct Pair { a: string  n: int }
+enum Msg { Text(string), Empty }
+interface Named { fn name() -> string }
+class Tag implements Named { public t: string  constructor(t: string) { self.t = t } fn name() -> string { return self.t } }
+class Gen<T> { public v: T  constructor(v: T) { self.v = v } }
+
+fn same(s: string) -> string { return s }
+fn appendTo(s: string) -> string { s += "!"; return s }    // a parameter the function assigns
+fn twoPieces() -> (string, string) { let s = fresh(); return (s, s) }
+
+test "the appended string itself" {
+    let s = fresh()
+    for (i in 0..100) { s += "${i % 10}" }
+    assertEq(s.length, 106)
+    assert(Str.startsWith(s, "ababab0123456789"))
+    assert(Str.endsWith(s, "0123456789"))
+    let t = ""
+    for (i in 0..5) { t += "x" + "${i}" }                  // a `+` chain, fused
+    assertEq(t, "x0x1x2x3x4")
+}
+
+test "appending a string to itself" {
+    let s = fresh()
+    s += s
+    assertEq(s, "abababababab")
+    s += s + "-" + s
+    assertEq(s, "abababababab" + "abababababab-abababababab")      // s + (s + "-" + s)
+    let u = fresh()
+    u += "${u}|${u}"
+    assertEq(u, "ababab" + "ababab|ababab")
+}
+
+test "a copy in another variable" {
+    let s = fresh()
+    let t = s
+    s += "X"
+    assertEq(t, "ababab")
+    assertEq(s, "abababX")
+}
+
+test "a parameter, a return value and an identity call" {
+    let s = fresh()
+    let r = appendTo(s)
+    assertEq(s, "ababab")
+    assertEq(r, "ababab!")
+    let t = same(s)
+    s += "Y"
+    assertEq(t, "ababab")
+    let (p, q) = twoPieces()
+    p += "Z"
+    assertEq(q, "ababab")
+}
+
+test "fields, statics and objects" {
+    let s = fresh()
+    let b = new Box(s)
+    s += "1"
+    assertEq(b.s, "ababab")
+    b.s += "2"
+    assertEq(b.s, "ababab2")
+    assertEq(s, "ababab1")
+    Holder.s = fresh()
+    let kept = Holder.s
+    Holder.s += "3"
+    assertEq(kept, "ababab")
+    assertEq(Holder.s, "ababab3")
+    let c = new Box(fresh())
+    for (i in 0..3) { c.s += "!" }
+    assertEq(c.s, "ababab!!!")
+}
+
+test "collections" {
+    let s = fresh()
+    let xs = new Array<string>()
+    xs.push(s)
+    let m = new HashMap<string, string>()
+    m.put(s, s)
+    let set = new HashSet<string>()
+    set.add(s)
+    s += "4"
+    assertEq(xs[0], "ababab")
+    assertEq(m.get("ababab"), "ababab")
+    assert(set.contains("ababab") && !set.contains("abababab4"))
+    for (x in xs) { x += "?"; assertEq(x, "ababab?") }    // the loop variable, assigned
+    assertEq(xs[0], "ababab")
+    let fixed: string[2] = [s, s]
+    s += "5"
+    assertEq(fixed[1], "ababab4")
+}
+
+test "a cached hash and length follow the new text" {
+    let s = fresh()
+    let m = new HashMap<string, int>()
+    m.put("abababX", 1)
+    assert(!m.containsKey(s))                              // hashes s (cached in its header)
+    assertEq(s.length, 6)                                  // caches its length
+    s += "X"
+    assert(m.containsKey(s))
+    assertEq(m.get(s), 1)
+    assertEq(s.length, 7)
+}
+
+test "tuples, structs, enums, optionals, any and interfaces" {
+    let s = fresh()
+    let tup = (s, 1)
+    let p = Pair { a: s, n: 2 }
+    let e = Msg.Text(s)
+    let o: string? = s
+    let a = s as any
+    let n: Named = new Tag(s)
+    let g = new Gen<string>(s)
+    s += "6"
+    let (t0, t1) = tup
+    assertEq(t0, "ababab")
+    assertEq(t1, 1)
+    assertEq(p.a, "ababab")
+    let got = match (e) { case Text(t): t  case Empty: "" }
+    assertEq(got, "ababab")
+    assertEq(o!, "ababab")
+    assertEq(a as string, "ababab")
+    assertEq(n.name(), "ababab")
+    assertEq(g.v, "ababab")
+    let q = p
+    let pa = q.a
+    q.a += "7"
+    assertEq(p.a, "ababab")
+    assertEq(pa, "ababab")
+}
+
+test "closures: a copy captured, and a variable shared" {
+    let s = fresh()
+    let read = fn() -> string { return s }                 // a copy, taken now
+    s += "8"
+    assertEq(read(), "ababab")
+    assertEq(s, "ababab8")
+    let t = fresh()
+    let snap = t
+    let f = fn() { t += "9" }
+    f()
+    f()
+    assertEq(t, "ababab99")
+    assertEq(snap, "ababab")
+}
+
+test "matching, ternaries and string functions" {
+    let s = fresh()
+    let picked = s.length > 3 ? s : "short"
+    let trimmed = Str.trim(s)
+    let up = Str.upper(s)
+    let same2 = Str.substring(s, 0, s.length)
+    let m = match (s) { case "ababab": s  default: "" }
+    s += "Q"
+    assertEq(picked, "ababab")
+    assertEq(trimmed, "ababab")
+    assertEq(up, "ABABAB")
+    assertEq(same2, "ababab")
+    assertEq(m, "ababab")
+    let b = s as binary
+    s += "R"
+    assertEq(b.length, 7)
+}
+
+test "threads and tasks get their own reference" {
+    let s = fresh()
+    let seen = new AtomicLong(0)
+    let gate = new CountDownLatch(1)
+    let t = Thread.spawn(fn() {
+        gate.wait()
+        if (s == "ababab") { seen.increment() }            // the captured copy
+    })
+    let mine = s
+    mine += "S"
+    gate.countDown()
+    t.join()
+    assertEq(seen.get(), 1 as long)
+    let shared = fresh()
+    let ws = new Array<Thread>()
+    for (k in 0..4) {
+        ws.push(Thread.spawn(fn() {
+            let local = shared
+            for (i in 0..200) { local += "x" }
+            assertEq(local.length, 206)
+        }))
+    }
+    for (w in ws) { w.join() }
+    assertEq(shared, "ababab")
+}
+
+test "exceptions keep their message" {
+    let s = fresh()
+    let e = new ValueError(s)
+    s += "T"
+    assertEq(e.message(), "ababab")
+    let msg = ""
+    let t = fresh()
+    try { throw new ValueError(t) } catch (x: ValueError) { t += "U"; msg = x.message() }
+    assertEq(msg, "ababab")
+}
+
+fn addressOf(s: string) -> long { return %{ (long long)(uintptr_t)s %} as long }
+
+test "held once, the string grows in its own block" {
+    let s = fresh()
+    let at = addressOf(s)
+    s += "V"                                               // 7 bytes: room in its 32-byte block
+    let inPlace = %{ GRAV_STR_INPLACE %} as int
+    assertEq(addressOf(s) == at, inPlace == 1)
+    let before = addressOf(s)
+    let t = s
+    s += "W"                                               // t holds it too: a new string
+    assert(addressOf(s) != before)
+    assertEq(t, "abababV")
+    let big = ""
+    for (i in 0..10000) { big += "0123456789" }
+    assertEq(big.length, 100000)
+}

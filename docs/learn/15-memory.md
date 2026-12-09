@@ -375,8 +375,11 @@ report: item 0; item 250; item 500; item 750;
 kept 4 lines
 ```
 
-Building a big string with `+=` in a loop copies it every time. For large text,
-use a `StringBuilder` ([chapter 3](03-strings-and-text.md#building-long-strings)).
+`s += x` adds to the string in its own memory while `s` is the string's only
+holder (the reference count says so), so building a long string with `+=` in a
+loop does not copy it each time. A string that something else also holds is
+never changed: `+=` then makes a new one
+([chapter 3](03-strings-and-text.md#building-long-strings)).
 
 ## Closures and structs
 

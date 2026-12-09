@@ -192,7 +192,9 @@ file and line numbers. A directive names the file only when it changes
   lives on the stack with no allocation and no reference counting (see *Stack
   allocation* above).
 - String building with `+` chains and interpolation allocates once per
-  expression. For text built in a loop, use `StringBuilder`.
+  expression. `s += ...` appends in place when `s` holds the only reference to
+  its string (checked at run time from the count), so text built in a loop with
+  `+=` stays linear; otherwise it makes a new string.
 - `HashMap` lookups are O(1) on average. `Map` is a plain list, meant for small maps.
 - Bounds checks are one predictable branch each.
 

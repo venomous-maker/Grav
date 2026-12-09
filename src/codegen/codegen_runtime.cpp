@@ -37,12 +37,14 @@ void CodeGen::emitPrelude() {
 #define GRAV_NORETURN __attribute__((noreturn))
 #define GRAV_COLD __attribute__((cold, noinline))
 #define GRAV_UNUSED __attribute__((unused))
+#define GRAV_INLINE inline __attribute__((always_inline))
 #else
 #define GRAV_UNUSED
 #define GRAV_LIKELY(x) (x)
 #define GRAV_UNLIKELY(x) (x)
 #define GRAV_NORETURN
 #define GRAV_COLD
+#define GRAV_INLINE inline
 #endif
 
 /* Grav has no garbage collector, so objects alive at exit are expected: keep
@@ -1381,12 +1383,13 @@ static inline char* grav_udigits(unsigned long long v, char* end) {
 /* Interpolation: a format of literal text with %s, %lld and %llu (and %% for a
    percent sign), which is all the compiler emits. Built directly, without the
    printf machinery; anything else falls back to vsnprintf. */
-static const char* grav_fmt(const char* fmt, ...) {
-    char stack[512];
+/* The text of an interpolation format (see grav_fmt) into `stack`, or a malloc'd
+   buffer when it outgrows it: 1 with *pbuf and *plen set, or 0 for a format only
+   printf handles (nothing left allocated). */
+static GRAV_INLINE int grav_fmt_collect(char* stack, size_t cap, char** pbuf, size_t* plen,
+                                       const char* fmt, va_list ap) {
     char* buf = stack;
-    size_t len = 0, cap = sizeof stack;
-    va_list ap;
-    va_start(ap, fmt);
+    size_t len = 0;
     for (const char* f = fmt; *f;) {
         const char* piece;
         size_t n;
@@ -1408,17 +1411,9 @@ static const char* grav_fmt(const char* fmt, ...) {
         } else if (f[1] == 'l' && f[2] == 'l' && f[3] == 'u') {
             char* d = grav_udigits(va_arg(ap, unsigned long long), num + sizeof num);
             piece = d; n = (size_t)(num + sizeof num - d); f += 4;
-        } else {                                       /* not one of ours: let printf do all of it */
-            va_end(ap);
+        } else {                                       /* not one of ours: the caller lets printf do it */
             if (buf != stack) free(buf);
-            va_start(ap, fmt);
-            va_list ap2; va_copy(ap2, ap);
-            int m = vsnprintf(0, 0, fmt, ap);
-            va_end(ap);
-            char* r = grav_str_new((size_t)(m < 0 ? 0 : m));
-            if (m > 0) vsnprintf(r, (size_t)m + 1, fmt, ap2);
-            va_end(ap2);
-            return r;
+            return 0;
         }
         if (len + n + 1 > cap) {
             size_t nc = cap * 2;
@@ -1433,7 +1428,32 @@ static const char* grav_fmt(const char* fmt, ...) {
         else memcpy(buf + len, piece, n);
         len += n;
     }
+    *pbuf = buf; *plen = len;
+    return 1;
+}
+/* A format grav_fmt_collect left to printf, as a new counted string. */
+static GRAV_COLD const char* grav_vfmt_printf(const char* fmt, va_list ap) {
+    va_list ap2; va_copy(ap2, ap);
+    int m = vsnprintf(0, 0, fmt, ap);
+    char* r = grav_str_new((size_t)(m < 0 ? 0 : m));
+    if (m > 0) vsnprintf(r, (size_t)m + 1, fmt, ap2);
+    va_end(ap2);
+    return r;
+}
+static const char* grav_fmt(const char* fmt, ...) {
+    char stack[512];
+    char* buf;
+    size_t len;
+    va_list ap;
+    va_start(ap, fmt);
+    int ok = grav_fmt_collect(stack, sizeof stack, &buf, &len, fmt, ap);
     va_end(ap);
+    if (GRAV_UNLIKELY(!ok)) {
+        va_start(ap, fmt);
+        const char* r = grav_vfmt_printf(fmt, ap);
+        va_end(ap);
+        return r;
+    }
     char* r = grav_str_new(len);
     if (len <= 32) { for (size_t k = 0; k < len; k++) r[k] = buf[k]; }
     else memcpy(r, buf, len);
@@ -1441,6 +1461,121 @@ static const char* grav_fmt(const char* fmt, ...) {
     if (buf != stack) free(buf);
     grav_str_set_len(r, len);
     return r;
+}
+/* ---- Appending to a string in place ------------------------------------------
+   `s += x` builds a new string from the old one and x, and releases the old one.
+   When the old string is a counted one whose count is 1, the variable or field
+   being assigned holds the only reference to it anywhere: nothing else can see
+   the old text, so writing x after it in its own block (when it fits) changes
+   nothing the program can observe, and a loop of `+=` no longer copies the whole
+   string on every round. (Every holder of a string is counted: locals, fields,
+   parameters a function assigns, captures, collections, the release list. A
+   pointer into the middle of a string is never handed out as a string, and C
+   code that keeps a Grav string must retain or copy it.) Otherwise the new
+   string goes in a fresh block of the size class for its length, as before;
+   since classes grow geometrically, a string built this way is copied only when
+   it outgrows its class. GRAV_STR_INPLACE=0 turns the in-place path off (for
+   comparing outputs). */
+#ifndef GRAV_STR_INPLACE
+#define GRAV_STR_INPLACE 1
+#endif
+/* The block of a counted string that only its slot holds, with room for `more`
+   bytes after its `len` (0 otherwise). */
+static inline GravStrHdr* grav_str_unique_room(const char* s, size_t len, size_t more) {
+#if GRAV_STR_INPLACE
+    GravStrHdr* h = grav_shdr(s);
+    if (!h) return 0;
+    /* (acquire: another thread's reads of the text happen before its release) */
+    int rc = GRAV_LIKELY(!grav_mt) ? h->rc : __atomic_load_n(&h->rc, __ATOMIC_ACQUIRE);
+    if (rc != 1) return 0;
+    if (len + more + 1 + sizeof(GravStrHdr) > grav_ssize[h->meta & 0xff]) return 0;
+    return h;
+#else
+    (void)s; (void)len; (void)more;
+    return 0;
+#endif
+}
+/* After the text of a string grew in place to `n` bytes: its cached length and hash. */
+static inline void grav_str_grew(GravStrHdr* h, size_t n) {
+    h->len = n < 0x7fffffff ? (int)n : -1;
+    h->hash = 0;
+}
+/* *slot = *slot + the n bytes at b (b may be *slot itself, or lie inside it). */
+static void grav_str_append_n(const char** slot, const char* b, size_t n) {
+    const char* a = *slot;
+    size_t la = (size_t)grav_str_len(a);
+    GravStrHdr* h = grav_str_unique_room(a, la, n);
+    if (h) {
+        char* w = (char*)a;
+        memmove(w + la, b, n);
+        w[la + n] = 0;
+        grav_str_grew(h, la + n);
+        return;
+    }
+    char* r = grav_str_new(la + n);
+    memcpy(r, a, la);
+    memcpy(r + la, b, n);
+    r[la + n] = 0;
+    grav_str_set_len(r, la + n);
+    *slot = r;
+    grav_str_release(a);
+}
+/* `s += x` for a string x. */
+static void grav_str_append(const char** slot, const char* b) {
+    grav_str_append_n(slot, b, (size_t)grav_str_len(b));
+}
+/* `s += "...${v}..."`: the interpolation's text, appended without building it as
+   a string of its own first. */
+static void grav_str_appendf(const char** slot, const char* fmt, ...) {
+    char stack[512];
+    char* buf;
+    size_t len;
+    va_list ap;
+    va_start(ap, fmt);
+    int ok = grav_fmt_collect(stack, sizeof stack, &buf, &len, fmt, ap);
+    va_end(ap);
+    if (GRAV_UNLIKELY(!ok)) {
+        va_start(ap, fmt);
+        const char* t = grav_vfmt_printf(fmt, ap);
+        va_end(ap);
+        grav_str_append(slot, t);
+        grav_str_release(t);
+        return;
+    }
+    grav_str_append_n(slot, buf, len);
+    if (buf != stack) free(buf);
+}
+/* `s += a + b + ...`: the n strings appended in order, in one step. */
+static void grav_str_appendn(const char** slot, int n, ...) {
+    size_t lens[16], total = 0;
+    va_list ap;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) {
+        size_t l = (size_t)grav_str_len(va_arg(ap, const char*));
+        if (i < 16) lens[i] = l;
+        total += l;
+    }
+    va_end(ap);
+    const char* a = *slot;
+    size_t la = (size_t)grav_str_len(a);
+    GravStrHdr* h = grav_str_unique_room(a, la, total);
+    char* r = h ? (char*)a : grav_str_new(la + total);
+    if (!h) memcpy(r, a, la);
+    /* (in place, the old text [0, la) is never written, so a piece that is the old
+       string itself, or lies inside it, is still whole when it is copied) */
+    char* w = r + la;
+    va_start(ap, n);
+    for (int i = 0; i < n; i++) {
+        const char* p = va_arg(ap, const char*);
+        size_t l = i < 16 ? lens[i] : (size_t)grav_str_len(p);
+        memmove(w, p, l); w += l;
+    }
+    va_end(ap);
+    *w = 0;
+    if (h) { grav_str_grew(h, la + total); return; }
+    grav_str_set_len(r, la + total);
+    *slot = r;
+    grav_str_release(a);
 }
 /* Integer power by squaring (`a ** b` on ints; negative exponents yield 0). */
 static inline long long grav_ipow(long long b, long long e) {

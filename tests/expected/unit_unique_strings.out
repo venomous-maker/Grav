@@ -1,0 +1,15 @@
+running 13 tests
+  ok    the appended string itself
+  ok    appending a string to itself
+  ok    a copy in another variable
+  ok    a parameter, a return value and an identity call
+  ok    fields, statics and objects
+  ok    collections
+  ok    a cached hash and length follow the new text
+  ok    tuples, structs, enums, optionals, any and interfaces
+  ok    closures: a copy captured, and a variable shared
+  ok    matching, ternaries and string functions
+  ok    threads and tasks get their own reference
+  ok    exceptions keep their message
+  ok    held once, the string grows in its own block
+result: 13 passed, 0 failed

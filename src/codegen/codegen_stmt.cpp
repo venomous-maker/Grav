@@ -2,6 +2,8 @@
 
 #include "codegen/mangle.h"
 
+#include <optional>
+
 namespace grav {
 
 // The value a `return` hands back: +1 for the caller, except the receiver of a
@@ -494,9 +496,33 @@ std::string CodeGen::emitAssign(const AssignStmt &s) const {
         return target + " = " + emitAs(*s.value, s.target->type);
     if (s.compoundOp == BinaryOp::Add &&
         s.target->type.kind == TypeRef::Kind::String) {
-        // `s += x`: the new string replaces the old one, which is released.
-        return "{ const char** __slot = &(" + target + "); const char* __new = grav_str_concat(*__slot, " +
-               emitToString(*s.value) + "); const char* __old = *__slot; *__slot = __new; grav_str_release(__old); }";
+        // `s += x`: x is appended to the string, in its own block when the slot
+        // holds the only reference to it (see grav_str_append_n), else into a new
+        // string that replaces the old one. An interpolation or a `+` chain is
+        // appended piece by piece, without becoming a string of its own first.
+        // (The slot is read after x is evaluated, as before.)
+        std::string slot = "{ const char** __slot = &(" + target + "); ";
+        if (s.value->type.kind == TypeRef::Kind::String && isRefProducer(*s.value)) {
+            std::string raw = emitStringExpr(*s.value);
+            // The arguments of `raw` when it is exactly one call to `fn`.
+            auto argsOf = [&](const std::string &fn) -> std::optional<std::string> {
+                if (raw.rfind(fn + "(", 0) != 0 || raw.back() != ')') return std::nullopt;
+                int depth = 0;
+                bool str = false;
+                for (size_t i = fn.size(); i < raw.size(); ++i) {
+                    char c = raw[i];
+                    if (str) { if (c == '\\') ++i; else if (c == '"') str = false; continue; }
+                    if (c == '"') str = true;
+                    else if (c == '(') ++depth;
+                    else if (c == ')' && --depth == 0 && i + 1 != raw.size()) return std::nullopt;
+                }
+                return raw.substr(fn.size() + 1, raw.size() - fn.size() - 2);
+            };
+            if (auto a = argsOf("grav_fmt")) return slot + "grav_str_appendf(__slot, " + *a + "); }";
+            if (auto a = argsOf("grav_concatn")) return slot + "grav_str_appendn(__slot, " + *a + "); }";
+            if (auto a = argsOf("grav_str_concat")) return slot + "grav_str_appendn(__slot, 2, " + *a + "); }";
+        }
+        return slot + "grav_str_append(__slot, " + emitToString(*s.value) + "); }";
     }
     if (s.compoundOp == BinaryOp::Mod && s.target->type.kind == TypeRef::Kind::Float) {
         std::string ty = cTy(s.target->type);

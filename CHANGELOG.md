@@ -18,6 +18,13 @@ Packages state the compiler versions they need in `grav.toml`
   caller's strings and objects, which the caller then read. Such a parameter now
   takes references of its own first, as an assigned string parameter does; the
   caller's value is never changed.
+- `s += x` on a string no longer copies the whole string each time. While the
+  variable (or field) holds the only reference to its string, `x` is written
+  after the old text in the string's own memory; once anything else holds the
+  string too, `+=` makes a new one as before, so no other holder ever sees a
+  change. An interpolation or `+` chain on the right is appended piece by piece
+  without becoming a string first. 160,000 appends: 22 s of CPU before, 0.04 s
+  now, with the same peak memory.
 - New `arena { ... }` block (`arena` is a keyword only before `{`, so existing
   names are unaffected): objects `new` creates on the thread while it runs come
   from a scoped region that is given back together. Behaviour is unchanged —

@@ -400,9 +400,31 @@ See [`Regex`](../std/text/regex.md) for the pattern syntax.
 
 ## Building long strings
 
-Each `+` creates a new string. When you build text in a loop, a
-`StringBuilder` is faster: it grows one buffer and turns it into a string once at
-the end.
+Each `+` creates a new string. `s += x` is different: while `s` is the only
+holder of its string, `x` is added to that string's own memory, so building text
+in a loop with `+=` takes time in proportion to its length. Once the string is
+also held elsewhere (another variable, a field, a collection), the next `+=`
+makes a new string, and the other holder keeps the text it had.
+
+```grav
+fn main() {
+    let line = ""
+    for (i in 1..=5) {
+        if (i > 1) { line += ", " }
+        line += "${i * i}"
+    }
+    print(line)
+}
+```
+
+Output:
+
+```text
+1, 4, 9, 16, 25
+```
+
+A `StringBuilder` grows one buffer too, with methods for numbers, lines and
+more, and turns it into a string at the end:
 
 ```grav
 import "std"
