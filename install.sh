@@ -372,15 +372,47 @@ if [ "$UPDATE" = 1 ] && [ "$REBUILD" = 0 ]; then
     [ -d "$SRC/.git" ] || die "$SRC is not a git checkout; cannot update it"
     resolve_target
     old="$(git -C "$SRC" rev-parse HEAD)"
-    if [ "$old" = "$new" ] && [ "$FORCE" = 0 ]; then
+    # A branch checkout with commits the remote does not have yet (not
+    # pushed) is ahead, not behind: there is nothing to pull.
+    ahead=0
+    if [ "$old" != "$new" ] && [ "$TARGET_IS_TAG" = 0 ] && git -C "$SRC" merge-base --is-ancestor "$new" "$old"; then
+        ok "the checkout is ahead of origin/$TARGET_NAME ($(git -C "$SRC" rev-list --count "$new..$old") commits not pushed)"
+        new="$old" ahead=1
+    fi
+    # The grav that is installed can be older than its checkout: a pull or a
+    # commit there since the last install. Then the checkout being current
+    # does not make grav current.
+    inst="${GRAV_COMMIT:-}"
+    stale=0
+    if [ -n "$inst" ] && [ "$inst" != "$old" ]; then stale=1; fi
+    installed_behind() {
+        if [ "$inst" != unknown ] && git -C "$SRC" cat-file -e "$inst^{commit}" 2>/dev/null \
+            && git -C "$SRC" merge-base --is-ancestor "$inst" "$old"; then
+            echo "  the installed grav (${inst:0:7}) is older than its checkout (${old:0:7}, $(git -C "$SRC" rev-list --count "$inst..$old") commits)"
+            git -C "$SRC" log --oneline "$inst..$old" | head -15 | sed 's/^/    /'
+        else
+            echo "  the installed grav (${inst:0:7}) was not built from the checkout's commit (${old:0:7})"
+        fi
+    }
+    if [ "$old" = "$new" ] && [ "$stale" = 0 ] && [ "$FORCE" = 0 ]; then
         ok "grav is up to date ($TARGET_NAME, ${old:0:7})"
         exit 0
     fi
     if [ "$CHECK_ONLY" = 1 ]; then
-        echo "  an update is available: $TARGET_NAME (${old:0:7} -> ${new:0:7}, $(git -C "$SRC" rev-list --count "$old..$new") commits)"
-        git -C "$SRC" log --oneline "$old..$new" | head -15 | sed 's/^/    /'
-        echo "  run: grav self-update"
+        if [ "$old" != "$new" ]; then
+            echo "  an update is available: $TARGET_NAME (${old:0:7} -> ${new:0:7}, $(git -C "$SRC" rev-list --count "$old..$new") commits)"
+            git -C "$SRC" log --oneline "$old..$new" | head -15 | sed 's/^/    /'
+        elif [ "$ahead" = 0 ]; then
+            ok "the checkout is up to date ($TARGET_NAME, ${old:0:7})"
+        fi
+        [ "$stale" = 0 ] || installed_behind
+        if [ "$old" = "$new" ] && [ "$stale" = 0 ]; then echo "  nothing to update (--force would rebuild anyway)"
+        else echo "  run: grav self-update"; fi
         exit 0
+    fi
+    if [ "$old" = "$new" ] && [ "$stale" = 1 ]; then
+        installed_behind
+        echo "  rebuilding it from the checkout"
     fi
     if [ "$old" != "$new" ]; then
         if [ -n "$(git -C "$SRC" status --porcelain --untracked-files=no)" ]; then

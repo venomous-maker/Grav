@@ -12,6 +12,13 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- `grav self-update` (and `--check`) compare the installed grav with its
+  checkout, not just the checkout with the remote. A grav installed from your
+  own checkout, which you have since pulled or committed in, was reported up
+  to date while it was older; now `--check` lists the commits it is missing
+  and `grav self-update` rebuilds it.
+  A checkout with commits not pushed yet is reported as ahead of its remote
+  instead of "an update is available … 0 commits".
 - Fixed a use-after-free with struct and fixed-array parameters: a function
   that changed something inside one (`p.name = ...`, `xs[0] += ...`, a struct
   method that assigns `self`'s fields, or the same in a lambda) released the

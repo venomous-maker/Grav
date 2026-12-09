@@ -89,6 +89,11 @@ An install `install.sh` cloned follows **releases** (`latest`: the newest
 fast-forward only: a checkout with uncommitted changes or commits of its own
 is left alone and reported. Either way it runs the new `install.sh` and lists
 the commits it brought in, with the old and new versions.
+
+Up to date means the **installed** grav, not just its source: if the checkout
+has moved on since the last install (you pulled or committed there), the
+installed grav is older than it. `--check` then lists the commits it is
+missing, and `grav self-update` rebuilds it from the checkout.
 [Versions and releases](releasing.md) explains how releases are made. The new binary is
 moved into place by renaming, so a grav that is running meanwhile keeps
 working.
