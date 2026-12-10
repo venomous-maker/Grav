@@ -378,7 +378,7 @@ releases_url() {   # (GRAV_RELEASES_URL: a mirror of the releases, same layout)
     echo "https://github.com/$r/releases"
 }
 latest_tag() {   # the newest release's tag ("" when there is none)
-    curl -fsSLI -o /dev/null -w '%{url_effective}' "$(releases_url)/latest" 2>/dev/null | sed -n 's#.*/releases/tag/##p'
+    { curl -fsSLI -o /dev/null -w '%{url_effective}' "$(releases_url)/latest" 2>/dev/null || true; } | sed -n 's#.*/releases/tag/##p'
 }
 BIN_TAG=""
 fetch_binary() {   # fetch_binary TAG: unpacks it into $tmp/stage, or returns 1
