@@ -34,7 +34,7 @@ namespace std.sys {
         // Nanoseconds on a clock that never goes back.
         static fn monotonicNs() -> long { return %{ grav_clock_ns(1) %} as long; }
         // Pauses the calling thread for `ms` milliseconds.
-        static fn sleepMs(ms: long) { %{ grav_sleep_ms(ms); %}; }
+        static fn sleepMs(ms: long) { %{ grav_safepoint(); grav_sleep_ms(ms); %}; }   // (a safe point: see Thread.safePoint)
     }
 
     class Stopwatch {

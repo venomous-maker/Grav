@@ -73,3 +73,33 @@ test "threads that are never joined give their memory back" {
     while (virtualMb() - before >= 1024 && waited < 5000) { Thread.sleepMs(50); waited += 50 }
     assert(virtualMb() - before < 1024)
 }
+
+// An object one thread made, kept in something shared and let go by another thread
+// (a field another thread replaced), is freed at its owner's next safe point:
+// not only when that thread ends, which an event loop or a worker never does.
+class Tracked {
+    static freed: AtomicInt = new AtomicInt(0)
+    public n: int = 0
+    destructor() { Tracked.freed.increment() }
+}
+class Holder {
+    public item: Tracked = null
+}
+test "what other threads let go of is freed at the owner's next safe point" {
+    let holder = new Holder()
+    let made = new CountDownLatch(1)
+    let replaced = new CountDownLatch(1)
+    let seen = new AtomicInt(-1)
+    let owner = Thread.spawn("owner", fn() {
+        holder.item = new Tracked()                 // made here: this thread owns it
+        made.countDown()
+        replaced.wait()
+        Thread.safePoint()
+        seen.set(Tracked.freed.get())               // (read before this thread ends)
+    })
+    made.wait()
+    holder.item = new Tracked()                     // let go of here
+    replaced.countDown()
+    owner.join()
+    assertEq(seen.get(), 1)
+}

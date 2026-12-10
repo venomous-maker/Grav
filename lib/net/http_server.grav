@@ -838,6 +838,7 @@ namespace std.net {
             let lastSweep = Time.monotonicMs();
             while (self.running.get() == 1) {
                 let got = %{ grav_http_poll_wait(ep, ready, 256, 250) %} as int;
+                Thread.safePoint();                               // (what other threads released of this loop's objects)
                 for (k in 0..got) {
                     let fd = ready[k];
                     if (fd == wfd) { self.takeBack(l); continue; }

@@ -648,6 +648,15 @@ static inline void grav_maybe_candidate(struct GravObject* g, void* o) {
         grav_gc_candidate(o);
 }
 #endif /* GRAV_BIASED */
+/* A safe point for a long-running thread (an event loop, a worker between jobs,
+   a sleep): merges the objects other threads released and queued for this one to
+   own (biased RC). Without one, a thread that never ends, runs a task or awaits
+   keeps every such object, however many requests release them. */
+static GRAV_UNUSED void grav_safepoint(void) {
+#if GRAV_BIASED
+    grav_brc_drain();
+#endif
+}
 static inline void grav_release(void* o) {
     if (!o) return;
     struct GravObject* g = (struct GravObject*)o;

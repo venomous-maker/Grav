@@ -84,7 +84,8 @@ caught and kept: join() reports it.
 - `static fn spawn(name: string, body: fn()) -> Thread` — Creates a thread named `name` running `body` and starts it.
 - `static fn sleepMs(ms: int)` — Pauses the calling thread for `ms` milliseconds.
 - `static fn yieldNow()` — Give other threads a chance to run.
-- `static fn currentId() -> long` — An id for the calling thread.
+- `static fn safePoint()` — An id for the calling thread. A safe point: frees what other threads released of this thread's objects. Threads that never end and never await (an event loop, a worker that sleeps between jobs) should pass one now and then; sleepMs is one.
+- `static fn currentId() -> long`
 - `static fn cpuCount() -> int` — The number of CPU cores online.
 
 **Methods**
