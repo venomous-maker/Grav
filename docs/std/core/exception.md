@@ -78,6 +78,7 @@ See [Errors and exceptions](../../learn/14-errors.md) for `throw`, `try`,
 **Methods**
 
 - `fn message() -> string` — The message the exception was created with.
+- `fn thrownAt() -> string` — Where it was first thrown ("src/app.grav:42"), in release builds too; "" when it was never thrown. A rethrow keeps the first place.
 - `fn kind() -> string` — The exception's kind ("ValueError", ...): its class name for the standard ones.
 - `fn describe() -> string` — "Kind: message" — what an uncaught exception prints.
 - `fn toString() -> string` — The same as describe().

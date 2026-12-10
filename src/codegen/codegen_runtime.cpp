@@ -2075,6 +2075,11 @@ static _Thread_local jmp_buf grav_jmp_stack[GRAV_MAXTRY];
 static _Thread_local int grav_jmp_top = 0;
 static _Thread_local int grav_jmp_uw[GRAV_MAXTRY]; /* unwind height when each handler was set */
 static _Thread_local GravExc grav_current_exc;
+/* Where the `throw` being run is (file:line), set just before grav_throw by the code
+   for a `throw`; 0 for one the runtime raises. Kept in release builds, where it is
+   what an uncaught exception reports in place of a stack trace. */
+static _Thread_local const char* grav_throw_site = 0;
+static _Thread_local const char* grav_exc_site = 0;
 /* Panic recovery points (Panic.recover, servers, threads): each remembers the try
    depth and call depth where it was set. An exception that would leave the region
    stops there, and so does a panic while recovery is enabled for this thread. */
@@ -2141,6 +2146,7 @@ static GRAV_NORETURN void grav_throw(void* v, const GravTypeInfo* t, const char*
     if (grav_current_exc.value != v) grav_exc_clear();
     else grav_str_release(grav_current_exc.message);
     grav_current_exc.value = v; grav_current_exc.type = t; grav_current_exc.message = msg;
+    grav_exc_site = grav_throw_site; grav_throw_site = 0;
 #ifndef GRAV_NO_TRACE
     /* Snapshot the live call stack at the throw site (before any unwinding). */
     {
@@ -2162,6 +2168,9 @@ static GRAV_NORETURN void grav_throw(void* v, const GravTypeInfo* t, const char*
     fflush(stdout);
     fprintf(stderr, "grav: uncaught exception: %s\n",
             (msg && msg[0]) ? msg : (t ? t->name : "?"));
+#ifdef GRAV_NO_TRACE
+    if (grav_exc_site) fprintf(stderr, "  thrown at %s\n", grav_exc_site);
+#endif
     grav_print_trace(grav_current_exc.trace, grav_current_exc.ntrace);
     exit(1);
 }
@@ -2185,6 +2194,9 @@ static GRAV_NORETURN void grav_rethrow(void) {
             (grav_current_exc.message && grav_current_exc.message[0])
                 ? grav_current_exc.message
                 : (grav_current_exc.type ? grav_current_exc.type->name : "?"));
+#ifdef GRAV_NO_TRACE
+    if (grav_exc_site) fprintf(stderr, "  thrown at %s\n", grav_exc_site);
+#endif
     grav_print_trace(grav_current_exc.trace, grav_current_exc.ntrace);
     exit(1);
 }

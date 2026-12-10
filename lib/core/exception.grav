@@ -9,9 +9,15 @@ namespace std.core {
 
     class Exception {
         protected msg: string
+        private at: string = ""
         constructor(m: string) { self.msg = m; }
         // The message the exception was created with.
         public fn message() -> string { return self.msg; }
+        // Where it was first thrown ("src/app.grav:42"), in release builds too; "" when it
+        // was never thrown. A rethrow keeps the first place.
+        public fn thrownAt() -> string { return self.at; }
+        // (Called by `throw`.)
+        public fn __markThrown(where: string) { if (self.at == "") { self.at = where; } }
         // The exception's kind ("ValueError", ...): its class name for the standard ones.
         public fn kind() -> string { return "Exception"; }
         // "Kind: message" — what an uncaught exception prints.

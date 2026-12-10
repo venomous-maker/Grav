@@ -12,6 +12,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- An uncaught exception in a release build (no stack trace) says where it was
+  thrown: `thrown at src/app.grav:42` after the message.
+- `Exception.thrownAt()`: where it was first thrown ("file:line"), in release
+  builds too, so a handler can log it. A rethrow keeps the first place; an
+  exception never thrown gives "".
+
 ## 1.15.3 (2026-12-09)
 
 ### Fixes

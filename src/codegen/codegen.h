@@ -47,6 +47,8 @@ public:
     // The C expression that formats a thrown value (its describe()/message), or
     // "" if the value's type has no such method.
     std::string emitDescribe(const std::string &objExpr, const TypeRef &type) const;
+    // `obj.__markThrown(site)` (no `;`) for a thrown Exception, or "".
+    std::string emitThrownAt(const std::string &objExpr, const TypeRef &type, const std::string &site) const;
 
 private:
     // codegen_runtime.cpp

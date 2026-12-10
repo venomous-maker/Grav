@@ -135,6 +135,26 @@ std::string CodeGen::emitDescribe(const std::string &objExpr, const TypeRef &typ
     return disp + "((" + structName(slotOwner) + "*)(" + objExpr + "))";
 }
 
+// `obj.__markThrown(site)` for a thrown Exception (a call, without its `;`), or "" when
+// the thrown type has no such method (a class outside the Exception family).
+std::string CodeGen::emitThrownAt(const std::string &objExpr, const TypeRef &type,
+                                  const std::string &site) const {
+    if (!type.isNamed()) return "";
+    const MethodInfo *mi = reg_->findMethod(type.name, "__markThrown");
+    if (!mi || mi->isStatic || mi->paramTypes.size() != 1 ||
+        mi->paramTypes[0].kind != TypeRef::Kind::String)
+        return "";
+    std::string slotOwner = type.name;
+    if (const ClassInfo *ci = reg_->cls(type.name))
+        for (const auto &s : ci->slots)
+            if (s.name == mi->name) { slotOwner = s.slotOwner; break; }
+    std::string disp = "((" + vtableType(slotOwner) + "*)((" + structName(slotOwner) + "*)(" + objExpr +
+                       "))->__vt)->" + memberCName(mi->name);
+    if (!reg_->isOverridden(slotOwner, mi->name))
+        disp = methodCName(reg_->findMethodImpl(slotOwner, mi->name), mi->name);
+    return disp + "((" + structName(slotOwner) + "*)(" + objExpr + "), " + site + ")";
+}
+
 void CodeGen::emitStmt(const Stmt &stmt) {
     // Record the current source line in the active frame for stack traces (only
     // where the statement can call out; pure computation never shows in a trace).
@@ -404,6 +424,15 @@ void CodeGen::emitStmt(const Stmt &stmt) {
         auto temps = hoistTemps(s->value.get());
         line(cTy(vt) + " " + tmp + " = " + emitOwned(*s->value, vt) + ";");
         endTemps(temps);
+        // Where it is thrown: kept on an Exception (thrownAt()) and, for an uncaught one in
+        // a release build (no stack trace), printed by the runtime. A store, not per call.
+        {
+            SourceMapEntry at = origin(stmt.line);
+            std::string site = "\"" + escapeC(at.file + ":" + std::to_string(at.line)) + "\"";
+            std::string mark = emitThrownAt(tmp, vt, site);
+            if (!mark.empty()) line(mark + ";");
+            line("grav_throw_site = " + site + ";");
+        }
         std::string msg = emitDescribe(tmp, vt);
         std::string mt = "__excm" + std::to_string(throwCounter_++);
         line("const char* " + mt + " = " + (msg.empty() ? "0" : msg) + ";");
