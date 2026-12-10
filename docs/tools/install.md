@@ -90,9 +90,9 @@ Options:
 ### In GitHub Actions: setup-grav
 
 ```yaml
-- uses: venomous-maker/Grav/tools/setup-grav@v1.15.4
+- uses: venomous-maker/Grav/tools/setup-grav@v1.16.0
   with:
-    version: v1.15.4              # or latest; or version-file: Dockerfile (GRAV_REF=…) or grav.toml
+    version: v1.16.0              # or latest; or version-file: Dockerfile (GRAV_REF=…) or grav.toml
 ```
 
 It puts the prebuilt grav on `PATH` (built from source and cached when a

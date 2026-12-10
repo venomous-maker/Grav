@@ -1,9 +1,9 @@
 # Puts grav on PATH in a GitHub Actions job: the release's prebuilt grav when it
 # has one (seconds), else built from source by install.sh (minutes, then cached).
 #
-#   - uses: venomous-maker/Grav/tools/setup-grav@v1.15.4
+#   - uses: venomous-maker/Grav/tools/setup-grav@v1.16.0
 #     with:
-#       version: v1.15.4          # or "latest", or read from a file: see version-file
+#       version: v1.16.0          # or "latest", or read from a file: see version-file
 #
 # Linux runners (x86_64 and arm64). GRAV_PACKAGES is set, and with
 # cache-packages the package cache is kept between runs, keyed on grav.lock.
