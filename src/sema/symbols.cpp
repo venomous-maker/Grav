@@ -215,14 +215,32 @@ bool Registry::isOverridden(const std::string &classFq, const std::string &name)
     if (!over) {
         const MethodInfo *mi = findMethod(classFq, name);
         if (!(mi && mi->isFinal)) {
-            for (const auto &[fq, ci] : classes_) {
-                if (fq == classFq || !isSubclass(fq, classFq)) continue;
+            // Every class below this one (depth first), not every class in the program.
+            std::vector<const std::string *> todo;
+            for (const auto &c : directSubclasses(classFq)) todo.push_back(&c);
+            size_t seen = 0;
+            while (!todo.empty() && seen++ < classes_.size()) {
+                const std::string &fq = *todo.back();
+                todo.pop_back();
                 if (findMethodImpl(fq, name) != mine) { over = true; break; }
+                for (const auto &c : directSubclasses(fq)) todo.push_back(&c);
             }
         }
     }
     overrideCache_[key] = over;
     return over;
+}
+
+const std::vector<std::string> &Registry::directSubclasses(const std::string &fq) const {
+    if (childrenOf_ != classes_.size()) {
+        children_.clear();
+        for (const auto &[name, ci] : classes_)
+            if (!ci.baseClass.empty() && ci.baseClass != name) children_[ci.baseClass].push_back(name);
+        childrenOf_ = classes_.size();
+    }
+    static const std::vector<std::string> none;
+    auto it = children_.find(fq);
+    return it == children_.end() ? none : it->second;
 }
 
 std::string Registry::findDestructor(const std::string &classFq) const {

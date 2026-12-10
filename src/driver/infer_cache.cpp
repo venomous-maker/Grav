@@ -83,6 +83,30 @@ bool splitKey(const std::string &key, std::string &scope, int &line, int &col, s
     return true;
 }
 
+// The scope whose text an inference at `line` in `scope` depends on: the class
+// member spanning that line, else the scope itself. In a generic instance
+// ("Box$int", "app.Resource.page$app_User") that is its template's: the
+// instance's body is the template's, at the template's lines, and its type
+// arguments are part of `scope`, which the key keeps. "" when there is none.
+std::string checkedScope(const Program &program, const std::string &scope, int line) {
+    std::vector<std::string> candidates{scope};
+    size_t dollar = scope.find('$');
+    if (dollar != std::string::npos) {
+        std::string base = scope.substr(0, dollar);
+        candidates.push_back(base);                              // a generic class or function
+        size_t dot = base.rfind('.');
+        if (dot != std::string::npos) candidates.push_back(base.substr(0, dot));   // a generic method's class
+    }
+    for (const auto &c : candidates) {
+        auto ms = program.members.find(c);
+        if (ms != program.members.end())
+            for (const auto &m : ms->second)
+                if (line >= m.firstLine && line <= m.lastLine) return m.key;
+        if (program.scopes.count(c)) return c;
+    }
+    return "";
+}
+
 } // namespace
 
 std::string pathFor(const std::string &inputPath, bool testMode) {
@@ -143,13 +167,9 @@ void save(const std::string &path, const Program &program, const InferenceTable 
         std::string scope, name;
         int line = 0, col = 0;
         if (!splitKey(key, scope, line, col, name)) continue;
-        std::string checked = scope;
-        auto ms = program.members.find(scope);
-        if (ms != program.members.end())
-            for (const auto &m : ms->second)
-                if (line >= m.firstLine && line <= m.lastLine) { checked = m.key; break; }
+        std::string checked = checkedScope(program, scope, line);
         auto it = program.scopes.find(checked);
-        if (it == program.scopes.end()) continue; // (inside a generic instance: not kept)
+        if (it == program.scopes.end()) continue;
         o << "e ";
         putName(o, scope);
         o << ' ';

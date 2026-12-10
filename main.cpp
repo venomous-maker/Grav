@@ -535,6 +535,7 @@ int main(int argc, char **argv) {
     progress.stage("reading " + (useStdin ? std::string("the program") : inputPath) + " and its imports");
 
     // ---- load source (with imports) ----
+    auto loadStart = std::chrono::steady_clock::now();
     std::string source;
     std::vector<SrcLoc> srcMap; // combined line -> original file:line
     if (useStdin) {
@@ -608,6 +609,10 @@ int main(int argc, char **argv) {
         }
     }
 
+    if (std::getenv("GRAV_TIMES"))
+        std::cerr << "gravc: reading the program and its imports "
+                  << std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - loadStart).count()
+                  << " ms (" << source.size() / 1024 << " KB)\n";
     progress.stage("turning " + (useStdin ? std::string("the program") : inputPath) + " into C");
     try {
         // The front end may run more than once: when the checker infers omitted
@@ -624,7 +629,7 @@ int main(int argc, char **argv) {
         auto lap = [&](const char *what, int pass) {
             if (!timesOn) return;
             auto now = std::chrono::steady_clock::now();
-            std::cerr << "gravc: pass " << pass << " " << what << " "
+            std::cerr << "gravc: " << (pass >= 0 ? "pass " + std::to_string(pass) + " " : std::string()) << what << " "
                       << std::chrono::duration_cast<std::chrono::milliseconds>(now - clock0).count() << " ms\n";
             clock0 = now;
         };
@@ -896,7 +901,9 @@ int main(int argc, char **argv) {
         std::vector<grav::SourceMapEntry> cgMap;
         cgMap.reserve(srcMap.size());
         for (const auto &s : srcMap) cgMap.push_back({s.file, s.line});
+        lap("warnings and lints", -1);
         std::string c = codegen.generate(program, registry, cgMap);
+        lap("C generation", -1);
         // Most methods of generic instances are never called: leave them out of the C
         // (GRAV_PRUNE=0 keeps everything).
         if (const char *pr = std::getenv("GRAV_PRUNE"); !pr || std::string(pr) != "0") c = grav::pruneUnreachable(c);
@@ -967,10 +974,12 @@ int main(int argc, char **argv) {
         // match it.
         std::string lineName = tempC ? "grav-generated.c" : cPath;
         c = grav::compactLineDirectives(resolveLineResets(c, lineName));
+        lap("line directives", -1);
         std::ofstream out(cPath);
         if (!out) { std::cerr << "gravc: cannot write '" << cPath << "'\n"; return 1; }
         out << c;
         out.close();
+        lap("writing the C", -1);
 
         if (emit == EmitMode::C) {
             progress.stop();

@@ -242,6 +242,12 @@ private:
     std::unordered_map<std::string, GlobalInfo> globals_; // by FQ name
     std::vector<std::string> namespaces_; // known namespace prefixes
     mutable std::unordered_map<std::string, bool> overrideCache_; // keyed "Class:method"
+    // Each class's direct subclasses (by baseClass), made on first use and again
+    // when classes were added since: isOverridden walks a class's descendants
+    // instead of testing every class in the program.
+    mutable std::unordered_map<std::string, std::vector<std::string>> children_;
+    mutable size_t childrenOf_ = static_cast<size_t>(-1); // classes_.size() when children_ was made
+    const std::vector<std::string> &directSubclasses(const std::string &fq) const;
     std::vector<GravError> errors_;
 };
 
