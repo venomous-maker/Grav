@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.16.0 (2026-12-10)
+
 - A server's memory no longer grows with every request. An object one thread
   made and another let go of (a field another thread replaced, say) waits for
   its owner to free it at a safe point, and an HTTP event loop never reached
