@@ -12,6 +12,29 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- A server's memory no longer grows with every request. An object one thread
+  made and another let go of (a field another thread replaced, say) waits for
+  its owner to free it at a safe point, and an HTTP event loop never reached
+  one: an Apogee app kept about 80 bytes a request (180 MB after 2 million).
+  The loop now passes a safe point on every turn, and so does every sleep.
+  `Thread.safePoint()` gives one to other threads that never end or await.
+- Faster builds of large programs. The CRM backend (56 MB of C) took 45 s from
+  Grav to C on every build, 14 s now (22 s the first time):
+  - C generation checked every class against every other to find overridden
+    methods: 27 s, 2.7 s now (the same C).
+  - Inferences made inside generic instances are kept between builds, so an
+    edit needs one checking pass, not two.
+  - `GRAV_TIMES=1` also times reading the imports, the lints, C generation
+    and writing the C.
+- `install.sh` installs a release's **prebuilt grav** (Linux x86_64 and arm64,
+  checked against its SHA-256) in seconds, instead of building it, when run
+  outside a checkout; `--from-source` builds anyway, `--binary` insists, and
+  `GRAV_RELEASES_URL` names a mirror. `grav self-update` updates a prebuilt
+  install by downloading the next release. Releases carry the binaries from
+  now on (the `binaries` workflow).
+- `tools/setup-grav`: a GitHub Actions step that installs grav (prebuilt, else
+  built and cached), its optional libraries, and caches the packages.
+
 - An uncaught exception in a release build (no stack trace) says where it was
   thrown: `thrown at src/app.grav:42` after the message.
 - `Exception.thrownAt()`: where it was first thrown ("file:line"), in release

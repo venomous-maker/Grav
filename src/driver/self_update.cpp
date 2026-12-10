@@ -67,8 +67,15 @@ int runSelfUpdate(const std::vector<std::string> &args) {
         return 1;
     }
     auto rec = readRecord(record);
-    fs::path script = fs::path(rec["GRAV_SRC"]) / "install.sh";
-    if (rec["GRAV_SRC"].empty() || !fs::exists(script)) {
+    // A prebuilt grav has no checkout: install.sh kept a copy of itself beside the library.
+    bool prebuilt = rec["GRAV_KIND"] == "binary";
+    fs::path script = prebuilt ? prefix / "share" / "grav" / "install.sh" : fs::path(rec["GRAV_SRC"]) / "install.sh";
+    if (prebuilt && !fs::exists(script)) {
+        std::cerr << "grav self-update: the install script is missing (" << script.string() << ").\n"
+                  << "Run install.sh again to reinstall.\n";
+        return 1;
+    }
+    if (!prebuilt && (rec["GRAV_SRC"].empty() || !fs::exists(script))) {
         std::cerr << "grav self-update: the source checkout grav was built from is gone ("
                   << (rec["GRAV_SRC"].empty() ? "not recorded" : rec["GRAV_SRC"]) << ").\n"
                   << "Run install.sh again to reinstall.\n";

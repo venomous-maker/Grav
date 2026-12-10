@@ -20,11 +20,19 @@ From a checkout:
 ./install.sh
 ```
 
-Or without one (it clones the source first):
+Or without one:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/venomous-maker/Grav/main/install.sh | bash
 ```
+
+Without a checkout it installs the release's **prebuilt grav** when there is
+one (Linux on x86_64 or arm64; a download of a few MB, checked against the
+release's SHA-256, in seconds). Otherwise, for a branch, or with
+`--from-source`, it clones the source and builds it, which takes a few minutes.
+A prebuilt grav still needs a C compiler to finish programs, so step 2 below
+checks for one either way; the tools for building the compiler are only needed
+for a build.
 
 The script:
 
@@ -67,12 +75,31 @@ Options:
 | `--repo URL` | clones from another repository |
 | `--packages DIR` | sets the package cache |
 | `--jobs N` | parallel build jobs (default: CPU cores) |
+| `--binary` | installs the release's prebuilt grav, and fails if there is none |
+| `--from-source` | clones and builds it even when a prebuilt one exists |
 | `--optional` / `--no-optional` | installs the optional libraries / does not ask |
 | `--no-path` | leaves your shell startup files alone |
 | `--check` | only checks the system and lists what is missing |
 | `--deps-only` | only installs what using grav needs (used by the Docker image) |
 
 `./install.sh --check` is a quick way to see whether a machine is ready.
+
+`GRAV_RELEASES_URL` points the download at a mirror of the releases (the same
+`download/<tag>/grav-linux-<arch>.tar.gz` layout).
+
+### In GitHub Actions: setup-grav
+
+```yaml
+- uses: venomous-maker/Grav/tools/setup-grav@v1.15.4
+  with:
+    version: v1.15.4              # or latest; or version-file: Dockerfile (GRAV_REF=…) or grav.toml
+```
+
+It puts the prebuilt grav on `PATH` (built from source and cached when a
+release has none), sets `GRAV_PACKAGES`, installs the optional libraries
+(`optional-libraries: false` skips them) and caches the packages on
+`grav.lock` (`cache-packages`, `lock-file`). Its outputs are `version` and
+`prebuilt`.
 
 ## Updating: grav self-update
 

@@ -1,0 +1,66 @@
+# Builds grav for Linux (x86_64 and arm64) when a release is published, and
+# attaches grav-linux-<arch>.tar.gz and its .sha256 to it. install.sh downloads
+# these instead of compiling grav, and setup-grav (tools/setup-grav) does in CI.
+#
+# Each tarball holds bin/grav, share/grav/lib (the standard library) and
+# share/grav/install.sh (kept for `grav self-update`). It is built on the oldest
+# supported Ubuntu, so it runs on that glibc and newer, with libstdc++ linked in.
+# Run it by hand (Actions → binaries → Run workflow) to add them to an older release.
+name: binaries
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The release tag to build and attach to (vX.Y.Z)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: arm64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+      ASSET: grav-linux-${{ matrix.arch }}.tar.gz
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXE_LINKER_FLAGS="-static-libstdc++ -static-libgcc"
+          cmake --build build -j "$(nproc)"
+          cmake --install build --prefix stage
+          cp install.sh stage/share/grav/install.sh
+
+      - name: Try it
+        run: |
+          [ "$(stage/bin/grav --version | grep -o '[0-9][0-9.]*' | head -1)" = "${TAG#v}" ] \
+            || { echo "the binary's version is not $TAG"; stage/bin/grav --version; exit 1; }
+          printf 'import "std"\nfn main() {\n    let m = new HashMap<string, int>()\n    m.put("grav", 1)\n    for ((k, v) in m) { println("${k} ${v} works") }\n}\n' > /tmp/hello.grav
+          [ "$(cd /tmp && "$GITHUB_WORKSPACE/stage/bin/grav" run hello.grav)" = "grav 1 works" ]
+
+      - name: Package
+        run: |
+          tar -C stage -czf "$ASSET" bin share
+          sha256sum "$ASSET" > "$ASSET.sha256"
+          cat "$ASSET.sha256"
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "$ASSET" "$ASSET.sha256" --clobber

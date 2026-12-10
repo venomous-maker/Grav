@@ -3,7 +3,9 @@
 #
 #   ./install.sh                 from a checkout: builds that checkout
 #   curl -fsSL https://raw.githubusercontent.com/venomous-maker/Grav/main/install.sh | bash
-#                                anywhere else: clones the source first
+#                                anywhere else: downloads the release's prebuilt
+#                                grav (Linux x86_64 and arm64), or clones the
+#                                source and builds it when there is none
 #
 # It checks the system, offers to install what is missing (apt), asks where to
 # put things (or takes the defaults with --yes), builds, installs, tries a
@@ -16,7 +18,7 @@ MIN_CMAKE="3.20"
 
 # ── options ────────────────────────────────────────────────────────────────────
 PREFIX="" SRC="" REPO="" REF="" PACKAGES="" JOBS="" OPTIONAL="" EDIT_PATH=""
-YES=0 CHECK_ONLY=0 DEPS_ONLY=0 UPDATE=0 REBUILD=0 FORCE=0
+YES=0 CHECK_ONLY=0 DEPS_ONLY=0 UPDATE=0 REBUILD=0 FORCE=0 BINARY=""
 
 usage() {
     cat <<'EOF'
@@ -32,6 +34,9 @@ usage: install.sh [options]
                     cloning; the checked-out branch for your own checkout)
   --packages DIR    the package cache, GRAV_PACKAGES (default: ~/.local/grav/packages)
   --jobs N          parallel build jobs (default: CPU cores)
+  --binary          install the release's prebuilt grav (the default outside a
+                    checkout, for a release tag); fail if there is none
+  --from-source     clone and build it, even when a prebuilt one exists
   --optional        also install the optional libraries (TLS, zlib, SQLite,
                     PostgreSQL, MySQL/MariaDB clients)
   --no-optional     do not ask about the optional libraries
@@ -54,6 +59,8 @@ while [ $# -gt 0 ]; do
         --ref) REF="$2"; shift ;;
         --packages) PACKAGES="$2"; shift ;;
         --jobs) JOBS="$2"; shift ;;
+        --binary) BINARY=1 ;;
+        --from-source) BINARY=0 ;;
         --optional) OPTIONAL=1 ;;
         --no-optional) OPTIONAL=0 ;;
         --no-path) EDIT_PATH=0 ;;
@@ -125,6 +132,11 @@ if [ "$UPDATE" = 1 ]; then
     load_record "$PREFIX" || die "no install record at $PREFIX/share/grav/install.env: this grav was not installed by install.sh"
     SRC="${SRC:-$GRAV_SRC}" REPO="${REPO:-$GRAV_REPO}" REF="${REF:-$GRAV_REF}"
     PACKAGES="${PACKAGES:-$GRAV_PACKAGES}" EDIT_PATH=0 OPTIONAL=0 YES=1 TTY=""
+    # A prebuilt install updates by downloading the next release.
+    if [ "${GRAV_KIND:-source}" = binary ]; then
+        [ "$BINARY" != 0 ] || die "this grav was installed prebuilt: run install.sh --from-source to build one instead"
+        BINARY=1
+    fi
 fi
 
 # ── the system ─────────────────────────────────────────────────────────────────
@@ -253,7 +265,19 @@ check_optional() {
     done
 }
 
-[ "$DEPS_ONLY" = 1 ] || check_build_tools
+# A prebuilt grav: for Linux on x86_64 or arm64, a release tag, and not your own
+# checkout (that you build). --binary insists, --from-source declines.
+ASSET_ARCH=""
+case "$ARCH" in x86_64|amd64) ASSET_ARCH=x86_64 ;; aarch64|arm64) ASSET_ARCH=arm64 ;; esac
+WANT_BINARY=0
+if [ "$BINARY" = 1 ]; then
+    [ -n "$ASSET_ARCH" ] || die "there is no prebuilt grav for $ARCH: run without --binary to build it"
+    WANT_BINARY=1
+elif [ -z "$BINARY" ] && [ "$UPDATE" = 0 ] && [ "$in_checkout" = 0 ] && [ -z "$SRC" ] && [ -n "$ASSET_ARCH" ]; then
+    case "${REF:-latest}" in latest|v*) WANT_BINARY=1 ;; esac
+fi
+
+[ "$DEPS_ONLY" = 1 ] || [ "$WANT_BINARY" = 1 ] || check_build_tools
 check_use_tools
 check_optional
 
@@ -309,7 +333,7 @@ if [ "$UPDATE" = 0 ]; then
         ask "Install prefix (grav goes in PREFIX/bin)" "$PREFIX"; PREFIX="$REPLY"
     fi
     PREFIX="${PREFIX/#\~/$HOME}"
-    if [ -z "$SRC" ]; then
+    if [ -z "$SRC" ] && [ "$WANT_BINARY" = 0 ]; then
         if [ "$in_checkout" = 1 ]; then SRC="$here"
         elif mkdir -p "$PREFIX" 2>/dev/null && [ -w "$PREFIX" ]; then SRC="$PREFIX/share/grav/src"
         else SRC="$HOME/.local/share/grav/src"; fi
@@ -337,12 +361,80 @@ if [ "$UPDATE" = 0 ]; then
 fi
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 2)}"
 ok "prefix   $PREFIX"
-ok "source   $SRC"
+if [ "$WANT_BINARY" = 1 ]; then ok "grav     prebuilt, if the release has one"; else ok "source   $SRC"; fi
 ok "packages $PACKAGES"
 
 # Root is needed to write the prefix only when it is not ours.
 mkdir -p "$PREFIX" 2>/dev/null || true
 if [ -w "$PREFIX" ]; then SUDO=""; else SUDO=as_root; fi
+
+# ── prebuilt ───────────────────────────────────────────────────────────────────
+# A release carries grav-linux-<arch>.tar.gz (bin/grav, share/grav/lib, and this
+# script) and its .sha256. The download is checked against it before use.
+releases_url() {   # (GRAV_RELEASES_URL: a mirror of the releases, same layout)
+    if [ -n "${GRAV_RELEASES_URL:-}" ]; then echo "${GRAV_RELEASES_URL%/}"; return; fi
+    local r="${REPO%.git}"
+    r="${r#https://github.com/}"; r="${r#git@github.com:}"
+    echo "https://github.com/$r/releases"
+}
+latest_tag() {   # the newest release's tag ("" when there is none)
+    curl -fsSLI -o /dev/null -w '%{url_effective}' "$(releases_url)/latest" 2>/dev/null | sed -n 's#.*/releases/tag/##p'
+}
+BIN_TAG=""
+fetch_binary() {   # fetch_binary TAG: unpacks it into $tmp/stage, or returns 1
+    local tag="$1" name="grav-linux-$ASSET_ARCH.tar.gz" url
+    command -v curl >/dev/null 2>&1 || { warn "curl is missing: cannot download a prebuilt grav"; return 1; }
+    url="$(releases_url)/download/$tag/$name"
+    step "Downloading grav $tag (linux-$ASSET_ARCH)"
+    curl -fsSL "$url" -o "$tmp/$name" 2>/dev/null || { warn "release $tag has no $name"; return 1; }
+    curl -fsSL "$url.sha256" -o "$tmp/$name.sha256" 2>/dev/null || { warn "release $tag has no checksum for $name"; return 1; }
+    (cd "$tmp" && sha256sum -c "$name.sha256" >/dev/null 2>&1) || die "$name does not match its checksum: not installing it ($url)"
+    rm -rf "${tmp:?}/stage"; mkdir -p "$tmp/stage"
+    tar -xzf "$tmp/$name" -C "$tmp/stage" || die "cannot unpack $name"
+    [ -x "$tmp/stage/bin/grav" ] && [ -d "$tmp/stage/share/grav/lib" ] || die "$name does not hold a grav"
+    if ! "$tmp/stage/bin/grav" --version >/dev/null 2>&1; then
+        warn "the prebuilt grav does not run on this system (its C library may be older)"
+        return 1
+    fi
+    BIN_TAG="$tag"
+    ok "$name ($(du -h "$tmp/$name" | cut -f1)), checksum matches"
+}
+FROM_BINARY=0
+if [ "$WANT_BINARY" = 1 ]; then
+    tag="$REF"
+    [ "$tag" != latest ] || tag="$(latest_tag)"
+    if [ "$UPDATE" = 1 ]; then
+        step "Checking for updates"
+        [ -n "$tag" ] || die "no release found at $(releases_url)"
+        if [ "$tag" = "${GRAV_TAG:-}" ] && [ "$FORCE" = 0 ]; then ok "grav is up to date ($tag)"; exit 0; fi
+        if [ "$CHECK_ONLY" = 1 ]; then
+            if [ "$tag" = "${GRAV_TAG:-}" ]; then echo "  nothing to update (--force would reinstall anyway)"
+            else echo "  an update is available: ${GRAV_TAG:-?} -> $tag"; echo "  run: grav self-update"; fi
+            exit 0
+        fi
+        echo "  ${GRAV_TAG:-?} -> $tag"
+    fi
+    case "$tag" in
+        v*) fetch_binary "$tag" && FROM_BINARY=1 ;;
+        "") warn "no release found at $(releases_url)" ;;
+        *) warn "$tag is a branch: there is no prebuilt grav for it" ;;
+    esac
+    if [ "$FROM_BINARY" = 0 ]; then
+        [ "$BINARY" != 1 ] || die "no prebuilt grav to install (run without --binary to build it from source)"
+        step "Building it from source instead"
+        MISSING=()
+        check_build_tools
+        if [ ${#MISSING[@]} -gt 0 ]; then
+            [ "$FAMILY" = debian ] || die "install these with your package manager, then run this again: ${MISSING[*]}"
+            confirm "Install ${MISSING[*]} with apt?" y || die "required packages are missing: ${MISSING[*]}"
+            apt_update
+            as_root env DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends "${MISSING[@]}"
+        fi
+        if [ -d "$PREFIX/share/grav" ] && [ -w "$PREFIX/share/grav" ] || [ -w "$PREFIX" ]; then SRC="$PREFIX/share/grav/src"
+        else SRC="$HOME/.local/share/grav/src"; fi
+        ok "source   $SRC"
+    fi
+fi
 
 # ── source ─────────────────────────────────────────────────────────────────────
 # What an update moves to: sets new (a commit), TARGET_NAME and TARGET_IS_TAG.
@@ -367,7 +459,9 @@ resolve_target() {
     TARGET_NAME="$REF_BRANCH"
 }
 CLONED="${GRAV_CLONED:-0}"
-if [ "$UPDATE" = 1 ] && [ "$REBUILD" = 0 ]; then
+if [ "$FROM_BINARY" = 1 ]; then
+    :
+elif [ "$UPDATE" = 1 ] && [ "$REBUILD" = 0 ]; then
     step "Checking for updates"
     [ -d "$SRC/.git" ] || die "$SRC is not a git checkout; cannot update it"
     resolve_target
@@ -451,19 +545,23 @@ elif [ "$UPDATE" = 0 ]; then
 fi
 
 # ── build and install ──────────────────────────────────────────────────────────
-step "Building grav ($JOBS jobs)"
-BUILD="$SRC/build-install"
-cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release >"$tmp/cmake.log" 2>&1 || { cat "$tmp/cmake.log"; die "cmake configure failed"; }
-cmake --build "$BUILD" -j "$JOBS" >"$tmp/build.log" 2>&1 || { tail -40 "$tmp/build.log"; die "the build failed (full log above)"; }
-ok "built"
+stage="$tmp/stage"
+if [ "$FROM_BINARY" = 0 ]; then
+    step "Building grav ($JOBS jobs)"
+    BUILD="$SRC/build-install"
+    cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release >"$tmp/cmake.log" 2>&1 || { cat "$tmp/cmake.log"; die "cmake configure failed"; }
+    cmake --build "$BUILD" -j "$JOBS" >"$tmp/build.log" 2>&1 || { tail -40 "$tmp/build.log"; die "the build failed (full log above)"; }
+    ok "built"
+fi
 
 OLD_VERSION="$("$PREFIX/bin/grav" env 2>/dev/null | awk '/^GRAV_VERSION/ {print $2}' || true)"
 step "Installing into $PREFIX"
 # Install into a staging folder, then rename each piece into place: a grav
 # that is running meanwhile keeps its old file, and std files that were
 # deleted upstream do not linger.
-stage="$tmp/stage"
-cmake --install "$BUILD" --prefix "$stage" >"$tmp/install.log" 2>&1 || { cat "$tmp/install.log"; die "install failed"; }
+if [ "$FROM_BINARY" = 0 ]; then
+    cmake --install "$BUILD" --prefix "$stage" >"$tmp/install.log" 2>&1 || { cat "$tmp/install.log"; die "install failed"; }
+fi
 $SUDO mkdir -p "$PREFIX/bin" "$PREFIX/share/grav"
 $SUDO cp "$stage/bin/grav" "$PREFIX/bin/.grav.new"
 $SUDO mv -f "$PREFIX/bin/.grav.new" "$PREFIX/bin/grav"
@@ -474,8 +572,13 @@ if [ -d "$PREFIX/share/grav/lib" ]; then $SUDO mv "$PREFIX/share/grav/lib" "$PRE
 $SUDO mv "$PREFIX/share/grav/lib.new" "$PREFIX/share/grav/lib"
 $SUDO rm -rf "$PREFIX/share/grav/lib.old"
 ok "$PREFIX/share/grav/lib"
+# (kept for `grav self-update` of a prebuilt grav, which has no checkout to run it from)
+if [ "$FROM_BINARY" = 1 ] && [ -f "$stage/share/grav/install.sh" ]; then
+    $SUDO cp "$stage/share/grav/install.sh" "$PREFIX/share/grav/install.sh"
+fi
 
-COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [ "$FROM_BINARY" = 1 ]; then KIND=binary COMMIT="$BIN_TAG" SRC="" CLONED=0
+else KIND=source COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)"; fi
 
 # Environment: one file the shell startup sources.
 ENV_FILE="$PREFIX/share/grav/env.sh"
@@ -503,6 +606,8 @@ fi
 $SUDO tee "$PREFIX/share/grav/install.env" >/dev/null <<EOF
 # Written by Grav's install.sh: read by grav self-update and uninstall.sh.
 GRAV_PREFIX='$PREFIX'
+GRAV_KIND='$KIND'
+GRAV_TAG='$BIN_TAG'
 GRAV_SRC='$SRC'
 GRAV_CLONED='$CLONED'
 GRAV_REPO='$REPO'
