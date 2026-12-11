@@ -28,6 +28,7 @@ import "../concurrency/context.grav"
 import "../text/strbuf.grav"
 import "../text/string.grav"
 import "../text/convert.grav"
+import "../io/io.grav"
 import "time.grav"
 
 namespace std.sys {

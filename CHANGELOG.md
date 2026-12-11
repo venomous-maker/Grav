@@ -12,6 +12,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixes
+
+- `std/sys/trace` and `std/net/grpc` import what they use, so each checks on its
+  own, as an editor checks a library file: they had leaned on an import of all
+  of `std` that is gone.
+
 ### Performance
 
 - Dates no longer serialize threads on the C library's time-zone lock.

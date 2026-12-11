@@ -404,7 +404,7 @@ namespace std.net {
             for (i in 0..b.size()) {
                 let c = b.get(i);
                 if (c >= 32 && c <= 126 && c != 37) { out.appendByte(c); }
-                else { out.appendByte(37); out.appendByte(hex.charAt(c >> 4)); out.appendByte(hex.charAt(c & 15)); }
+                else { out.appendByte(37); out.appendByte(hex[c >> 4]); out.appendByte(hex[c & 15]); }
             }
             return out.toString();
         }

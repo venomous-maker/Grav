@@ -1,3 +1,5 @@
-running 1 test
+running 3 tests
   ok    UTC and HTTP dates
-result: 1 passed, 0 failed
+  ok    UTC without the C library's time-zone lock: far dates, leap days, offsets
+  ok    local dates: fields round trip through of() and parse() all year (any zone)
+result: 3 passed, 0 failed
