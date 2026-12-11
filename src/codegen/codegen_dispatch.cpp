@@ -178,7 +178,14 @@ std::string CodeGen::concatParts(const std::vector<FmtPart> &parts) const {
         auto arg = [&](const FmtPart &p) {
             return p.literal ? "\"" + escapeC(p.text) + "\"" : p.text;
         };
-        if (parts.size() == 1) return arg(parts[0]);
+        if (parts.size() == 1) {
+            // A float formatted into a stack buffer must not outlive the
+            // expression ("${x}" returned from a function): give it a heap copy.
+            const std::string &t = parts[0].text;
+            if (!parts[0].literal && (t.rfind("grav_dtoa(", 0) == 0 || t.rfind("grav_ftoa(", 0) == 0))
+                return "grav_str_autorelease(grav_strdup(" + t + "))";
+            return arg(parts[0]);
+        }
         if (parts.size() == 2)
             return "grav_str_concat(" + arg(parts[0]) + ", " + arg(parts[1]) + ")";
         std::string out = "grav_concatn(" + std::to_string(parts.size());

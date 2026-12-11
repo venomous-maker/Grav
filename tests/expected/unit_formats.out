@@ -1,4 +1,4 @@
-running 5 tests
+running 6 tests
 title = "T"
 
 [db]
@@ -44,4 +44,5 @@ XML line 1: <a> is never closed
   ok    XML
   ok    MIME types
   ok    semantic versions
-result: 5 passed, 0 failed
+  ok    a lone interpolated float outlives its expression
+result: 6 passed, 0 failed

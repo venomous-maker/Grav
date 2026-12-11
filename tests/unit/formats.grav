@@ -100,3 +100,15 @@ test "semantic versions" {
     assertEq(Semver.maxSatisfying(["1.2.0", "1.9.9", "2.1.0"], "~1.9"), "1.9.9")
     for (bad in ["1.2", "01.2.3", "1.2.3-", "1.2.3-01", "a.b.c"]) { assert(Semver.tryParse(bad) == null) }
 }
+
+fn floatText(v: double) -> string { return "${v}" }
+fn float32Text(v: float) -> string { return "${v}" }
+
+test "a lone interpolated float outlives its expression" {
+    let a = floatText(0.5)
+    let b = floatText(1250.25)
+    let c = float32Text(0.25 as float)
+    assertEq(a, "0.5")
+    assertEq(b, "1250.25")
+    assertEq(c, "0.25")
+}

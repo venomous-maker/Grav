@@ -19,9 +19,18 @@ Packages state the compiler versions they need in `grav.toml`
   (`awaitWithin`), sockets (`TcpStream.connect(host, port, ctx)`,
   `setContext`) and `HttpClient` (`get(url, ctx)`, `request(..., ctx)`,
   `send(..., ctx)`) take one and end with `CancelledError` or `TimeoutError`;
-  other work calls `check()`. A context is about 150 bytes; a wait that does
+  other work calls `check()`. `Pool.acquire(ctx)`, `Retry.callWithin` /
+  `runWithin`, and HTTP servers: `req.context()` (made only when a handler
+  asks) ends at `server.requestTimeoutMs`, or when `stopAndWait` cancels the
+  requests still running after its grace period. A context is about 150 bytes; a wait that does
   not block costs nothing more with one, and plain reads and writes are as fast
   as before.
+- **Editors: files in a Grav checkout use the checkout's library.** Its tests
+  and examples were checked against the installed library, so anything the
+  checkout added (such as `Context`) showed as unknown in VS Code, Neovim and
+  JetBrains. The compiler now does the same.
+- **Fix: `"${x}"` on its own, for a float `x`, returned freed memory** when a
+  function returned it, so the caller saw another value.
 
 ## 1.16.2 (2026-12-11)
 
