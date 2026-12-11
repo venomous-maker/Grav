@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.17.1 (2026-12-11)
+
 ### Fixes
 
 - `std/sys/trace` and `std/net/grpc` import what they use, so each checks on its
