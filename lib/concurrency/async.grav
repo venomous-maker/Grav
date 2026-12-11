@@ -191,8 +191,9 @@ namespace std.concurrency {
         }
 
         // Takes the next value; StateError once the channel is closed and empty.
+        // (A safe point, as Thread.safePoint: a worker taking jobs frees what others let go of.)
         public fn receive() -> T {
-            %{ GravSync* s = (GravSync*)self->h; pthread_mutex_lock(&s->mu);
+            %{ grav_safepoint(); GravSync* s = (GravSync*)self->h; pthread_mutex_lock(&s->mu);
                while (self->count == 0 && !self->closed) pthread_cond_wait(&s->notEmpty, &s->mu); %};
             if (self.count == 0) {
                 %{ pthread_mutex_unlock(&((GravSync*)self->h)->mu); %};

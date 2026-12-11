@@ -247,7 +247,8 @@ namespace std.concurrency {
         // An id for the calling thread.
         // A safe point: frees what other threads released of this thread's objects.
         // Threads that never end and never await (an event loop, a worker that
-        // sleeps between jobs) should pass one now and then; sleepMs is one.
+        // sleeps between jobs) should pass one now and then. Sleeping, accepting a
+        // connection and receiving from a Channel are safe points already.
         static fn safePoint() { %{ grav_safepoint(); %}; }
         static fn currentId() -> long { return %{ (long long)(uintptr_t)pthread_self() %} as long; }
         // The number of CPU cores online.

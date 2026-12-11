@@ -618,7 +618,9 @@ namespace std.net {
         public fn address() -> string { return self.host + ":" + "${self.port()}"; }
 
         // Wait for the next connection. Throws NetError once the listener is closed.
+        // (A safe point: what other threads let go of this thread's objects is freed.)
         public fn accept() -> TcpStream {
+            %{ grav_safepoint(); %};
             if (self.isClosed()) { throw new NetError("accept on a closed listener"); }
             let peer = "";
             let c = %{ grav_tcp_accept(self->fd, &peer) %} as int;

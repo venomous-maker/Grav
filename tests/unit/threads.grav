@@ -1,5 +1,6 @@
 // Thread: joining, failures, detaching, and threads that are never joined.
 import "std"
+import "std/net"
 
 fn virtualMb() -> long {
     return %{ ({ long grav_p = 0, grav_r = 0; FILE* grav_f = fopen("/proc/self/statm", "r");
@@ -101,5 +102,53 @@ test "what other threads let go of is freed at the owner's next safe point" {
     holder.item = new Tracked()                     // let go of here
     replaced.countDown()
     owner.join()
+    assertEq(seen.get(), 1)
+}
+
+// A thread that waits for work (accepting connections, taking from a channel)
+// passes a safe point each time: what others let go of its objects is freed then,
+// not when it ends. (An HTTP server's acceptor kept 5 KB of every closed connection.)
+test "accepting a connection is a safe point" {
+    let holder = new Holder()
+    let before = Tracked.freed.get()
+    let listener = TcpListener.bind("127.0.0.1", 0)
+    let port = listener.port()
+    let made = new CountDownLatch(1)
+    let seen = new AtomicInt(-1)
+    let acceptor = Thread.spawn("acceptor", fn() {
+        holder.item = new Tracked()
+        made.countDown()
+        let a = listener.accept()                   // (began before the item was let go of)
+        a.close()
+        let b = listener.accept()
+        seen.set(Tracked.freed.get() - before)
+        b.close()
+    })
+    made.wait()
+    holder.item = new Tracked()
+    let c1 = TcpStream.connect("127.0.0.1", port)
+    let c2 = TcpStream.connect("127.0.0.1", port)
+    acceptor.join()
+    c1.close(); c2.close(); listener.close()
+    assertEq(seen.get(), 1)
+}
+test "receiving from a channel is a safe point" {
+    let holder = new Holder()
+    let before = Tracked.freed.get()
+    let jobs = new Channel<int>(1)
+    let made = new CountDownLatch(1)
+    let seen = new AtomicInt(-1)
+    let worker = Thread.spawn("worker", fn() {
+        holder.item = new Tracked()
+        made.countDown()
+        jobs.receive()
+        jobs.receive()                              // (the first job's receive came after the release)
+        seen.set(Tracked.freed.get() - before)
+    })
+    made.wait()
+    holder.item = new Tracked()
+    jobs.send(1)
+    jobs.send(2)
+    worker.join()
     assertEq(seen.get(), 1)
 }

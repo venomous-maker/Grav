@@ -136,7 +136,7 @@ A listening socket that accepts TCP connections.
 - `fn fileno() -> int` — The listening socket's file descriptor (for polling it).
 - `fn port() -> int` — The port actually listened on (useful after binding port 0).
 - `fn address() -> string` — "host:port" this listener is bound to.
-- `fn accept() -> TcpStream` — Wait for the next connection. Throws NetError once the listener is closed.
+- `fn accept() -> TcpStream` — Wait for the next connection. Throws NetError once the listener is closed. (A safe point: what other threads let go of this thread's objects is freed.)
 - `fn close()` — Stop listening; a thread blocked in accept() gets a NetError.
 - `fn isClosed() -> bool` — Whether the listener was closed.
 

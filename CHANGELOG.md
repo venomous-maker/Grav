@@ -12,6 +12,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- An HTTP server no longer keeps about 5 KB of every connection it closed (an
+  Apogee app behind a proxy that opens one per request: 450 MB per 90,000).
+  The thread accepting connections owns them, and it waits in `accept()`,
+  where nothing it owned and others let go of was freed. Accepting a
+  connection and receiving from a `Channel` are now safe points, as sleeping is.
+
 ## 1.16.0 (2026-12-10)
 
 - A server's memory no longer grows with every request. An object one thread
