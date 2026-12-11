@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.17.0 (2026-12-11)
+
 - **`Context`: cancellation and deadlines that end waits** (`std/concurrency`).
   `Context.withTimeout(ms)`, `withDeadline(atMs)`, `withCancel()` and
   `background()`, with children that end with their parent. Channel `receive`
