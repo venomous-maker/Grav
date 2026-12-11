@@ -117,8 +117,14 @@ bool BuildCache::restore(const std::string &exePath) const {
     if (entry_.empty()) return false;
     std::error_code ec;
     if (!fs::is_regular_file(entry_, ec)) return false;
-    fs::copy_file(entry_, exePath, fs::copy_options::overwrite_existing, ec);
-    if (ec) return false;
+    // Beside it, then renamed over it: a running program keeps its old file (Linux
+    // will not write over a running executable, and the build would start over),
+    // and an interrupted copy never leaves half a program.
+    fs::path exe(exePath);
+    fs::path tmp = exe.parent_path() / ("." + exe.filename().string() + ".grav" + std::to_string(::getpid()));
+    fs::copy_file(entry_, tmp, fs::copy_options::overwrite_existing, ec);
+    if (!ec) fs::rename(tmp, exe, ec);
+    if (ec) { fs::remove(tmp, ec); return false; }
     fs::last_write_time(entry_, fs::file_time_type::clock::now(), ec); // (recently used)
     return true;
 }

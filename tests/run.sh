@@ -227,6 +227,12 @@ if [ $UPDATE = 0 ] && [ -x tests/infer_cache.sh ]; then
   else cat "$TMP/infer.out"; fail=$((fail+1)); fi
 fi
 
+# The whole-build cache: its key, and replacing a running binary.
+if [ $UPDATE = 0 ] && [ -x tests/build_cache.sh ]; then
+  if bash tests/build_cache.sh >"$TMP/bcache.out" 2>&1; then tail -1 "$TMP/bcache.out"
+  else cat "$TMP/bcache.out"; fail=$((fail+1)); fi
+fi
+
 # What editors are told about types (grav check --types, inlay hints).
 if [ $UPDATE = 0 ] && [ -x tests/editors.sh ]; then
   if bash tests/editors.sh >"$TMP/editors.out" 2>&1; then tail -1 "$TMP/editors.out"

@@ -584,8 +584,15 @@ int main(int argc, char **argv) {
             parts.push_back(self.string() + " " + std::to_string(fs::file_size(self, sec)) + " " +
                             std::to_string(fs::last_write_time(self, sec).time_since_epoch().count()));
         }
-        for (int i = 1; i < argc; ++i) parts.push_back(argv[i]);
-        for (const char *v : {"CC", "GRAV_LTO", "GRAV_STD"}) parts.push_back(std::getenv(v) ? std::getenv(v) : "");
+        // (Where the binary goes is no part of what it is: `-o`'s value is left out.)
+        for (int i = 1; i < argc; ++i) {
+            std::string a = argv[i];
+            if ((a == "-o" || a == "--output") && i + 1 < argc) { parts.push_back(a); ++i; continue; }
+            parts.push_back(a);
+        }
+        // Every setting that changes the C, or how it is compiled.
+        for (const char *v : {"CC", "GRAV_LTO", "GRAV_STD", "GRAV_BIASED", "GRAV_PRUNE", "GRAV_FOLD"})
+            parts.push_back(std::getenv(v) ? std::getenv(v) : "");
         parts.push_back(source);
         std::string files;
         const std::string *last = nullptr; // (the map has a run of lines per file)

@@ -12,6 +12,16 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- **Rebuilding a program that is running reuses the cached build.** Linux
+  will not write over a running executable, so copying the cached binary out
+  failed and the build started over with a full C compile (20 s for a small
+  server, minutes for a large one, every time the server was left running). The
+  copy is now renamed into place; the running program keeps its old file.
+- The whole-build cache key leaves out `-o`'s value (building the same program
+  to another path skips the front end too) and takes in `GRAV_BIASED`,
+  `GRAV_PRUNE` and `GRAV_FOLD`, which change the C (with them, a build could be
+  handed a binary made without them).
+
 - **Cycles are collected in programs with threads.** The cycle collector ran
   only while a program had one thread, so a server kept every reference cycle a
   request left behind (two objects that refer to each other: about 750 bytes a
