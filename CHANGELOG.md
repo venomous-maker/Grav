@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.16.1 (2026-12-11)
+
 - **Rebuilding a program that is running reuses the cached build.** Linux
   will not write over a running executable, so copying the cached binary out
   failed and the build started over with a full C compile (20 s for a small
