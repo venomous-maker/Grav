@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.16.2 (2026-12-11)
+
 - **Editors no longer report "duplicate type" in the standard library's own
   files.** Opening a checkout of Grav in VS Code (with grav installed) checked
   `lib/concurrency/thread.grav` against the installed library, which declares
