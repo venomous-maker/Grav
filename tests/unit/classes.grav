@@ -126,3 +126,27 @@ test "classes, enums and structs declared inside a class" {
     let label: Tree.Node.Label = lone.label()
     assertEq(label.text + " " + Tree.Node.of(3).label().text, "n7 n3")
 }
+
+class Counted {
+    public static freed: AtomicLong = new AtomicLong(0)
+    constructor() {}
+    destructor() { Counted.freed.increment() }
+}
+async fn holdCounted(_c: Counted, f: fn() -> int) -> int { return f() }
+async fn throwWithCounted(_c: Counted) -> int { throw new ValueError("no") }
+
+test "an async call lets go of its arguments once it has run" {
+    let before = Counted.freed.get()
+    for (i in 0..50) {
+        let c = new Counted()
+        let d = new Counted()
+        assertEq(await holdCounted(c, fn() -> int { return d == null ? 0 : 1 }), 1)
+    }
+    for (i in 0..50) {
+        try { await throwWithCounted(new Counted()) } catch (e: ValueError) {  // (the argument goes even so)
+        }
+    }
+    Thread.sleepMs(20)
+    Thread.safePoint()
+    assertEq(Counted.freed.get() - before, 150 as long)
+}

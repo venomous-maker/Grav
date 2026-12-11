@@ -329,9 +329,18 @@ void CodeGen::emitAsyncSpawner(const FunctionDecl &fn) {
     asyncDecls_ += "static void " + base + "__run(GravTask* t) {\n    " + rec + "* r = (" + rec +
                    "*)t;\n    (void)r;\n    " + (isVoid ? "" : "r->result = ") + base + "(" + args +
                    ");\n}\n";
-    std::string sets;
-    // The task keeps its reference arguments alive (it may outlive the caller's).
-    for (const auto &p : fn.params) sets += " r->" + p.name + " = " + retainOf(p.type, p.name) + ";";
+    std::string sets, drops;
+    // The task keeps its reference arguments alive (it may outlive the caller's),
+    // and lets them go once the body has run (or thrown).
+    for (const auto &p : fn.params) {
+        sets += " r->" + p.name + " = " + retainOf(p.type, p.name) + ";";
+        std::string rel = releaseOf(p.type, "r->" + p.name);
+        if (!rel.empty()) drops += " " + rel;
+    }
+    if (!drops.empty()) {
+        asyncDecls_ += "static void " + base + "__drop(GravTask* t) {\n    " + rec + "* r = (" + rec + "*)t;" + drops + "\n}\n";
+        sets += " r->task.drop = " + base + "__drop;";
+    }
     asyncDecls_ += "static GravTask* " + base + "__spawn" + paramList(fn.params, "") + " {\n    " + rec +
                    "* r = (" + rec + "*)grav_zalloc(sizeof *r);" + sets + "\n    return grav_spawn(&r->task, " +
                    base + "__run, " + (isVoid ? "0" : "&r->result") + ");\n}\n";

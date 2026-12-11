@@ -1,4 +1,4 @@
-running 7 tests
+running 8 tests
   ok    a class without a constructor inherits its parent's
   ok    a constructor without super(...) runs the parent's parameterless one first
   ok    super(...) inside a branch counts as the parent call
@@ -6,4 +6,5 @@ running 7 tests
   ok    async methods run on the worker pool
   ok    a private constructor is used through the class's own methods
   ok    classes, enums and structs declared inside a class
-result: 7 passed, 0 failed
+  ok    an async call lets go of its arguments once it has run
+result: 8 passed, 0 failed

@@ -2604,6 +2604,7 @@ static const char* grav_recover_call(GravFn f) {
    escaping a task is stored and re-thrown by `await`. */
 typedef struct GravTask {
     void (*run)(struct GravTask*);   /* executes the body, storing the result */
+    void (*drop)(struct GravTask*);  /* releases the arguments it kept (0: none) */
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int state;                       /* 0 queued, 1 running, 2 done */
@@ -2664,6 +2665,7 @@ static void grav_task_exec(GravTask* t) {
         t->exc = copy;
         t->failed = 1;
     }
+    if (t->drop) { t->drop(t); t->drop = 0; }   /* the arguments, kept alive for the body */
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);
     grav_mutex_lock(&t->mu);
     t->state = 2;
