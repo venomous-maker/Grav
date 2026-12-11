@@ -829,6 +829,25 @@ class Workspace {
     this.envInfo = info;
     return info;
   }
+  // The standard library `file` is compiled with: the one it is inside (a checkout
+  // of Grav, another install), as the compiler does, else the default.
+  stdFor(file) {
+    if (file) {
+      const dir = path.dirname(path.resolve(file));
+      if (!this.stdTrees) this.stdTrees = new Map();
+      let t = this.stdTrees.get(dir);
+      if (t === undefined) {
+        t = "";
+        for (let d = dir; ; d = path.dirname(d)) {
+          if (this.isFile(path.join(d, "std.grav")) && this.isFile(path.join(d, "prelude.grav"))) { t = d; break; }
+          if (path.dirname(d) === d) break;
+        }
+        this.stdTrees.set(dir, t);
+      }
+      if (t) return t;
+    }
+    return this.env().std;
+  }
   guessStd() {
     for (const c of [path.join(__dirname, "..", "..", "lib"), path.join(os.homedir(), ".local", "share", "grav", "lib")])
       if (fs.existsSync(path.join(c, "std.grav"))) return c;
@@ -859,7 +878,7 @@ class Workspace {
     this.cache.set(p, { text, info });
     return info;
   }
-  isLibrary(file) {
+  isLibrary(file) {   // (installed, not edited here: a checkout of Grav's own lib is the user's code)
     const std = this.env().std;
     const pk = this.env().packages;
     const p = path.resolve(file);
@@ -999,7 +1018,7 @@ class Workspace {
     };
     const fromDir = path.dirname(path.resolve(fromFile));
     if (path.isAbsolute(spec)) return tryFile(spec);
-    const std = this.env().std;
+    const std = this.stdFor(fromFile);
     if (spec === "std" || spec.startsWith("std/")) return std ? tryFile(spec === "std" ? path.join(std, "std.grav") : path.join(std, spec.slice(4))) : null;
     let r = tryFile(path.join(fromDir, spec));
     if (r) return r;
@@ -1038,7 +1057,7 @@ class Workspace {
   reachableNow(file) {
     const out = [], seen = new Set();
     const stack = [path.resolve(file)];
-    const std = this.env().std;
+    const std = this.stdFor(file);
     if (std && this.isFile(path.join(std, "prelude.grav"))) stack.push(path.join(std, "prelude.grav"));
     while (stack.length && out.length < 400) {
       const f = stack.pop();
@@ -1604,7 +1623,7 @@ class Workspace {
     return out;
   }
   moduleName(file) {
-    const std = this.env().std;
+    const std = this.stdFor(file);
     if (std && path.resolve(file).startsWith(path.resolve(std))) {
       const rel = path.relative(std, file).replace(/\.grav$/, "");
       return "std/" + rel.split(path.sep).join("/");
@@ -1629,7 +1648,7 @@ class Workspace {
     if (m) {
       const typed = m[1];
       const dir = typed.includes("/") ? typed.slice(0, typed.lastIndexOf("/")) : "";
-      const std = this.env().std;
+      const std = this.stdFor(file);
       const bases = [];
       if (typed.startsWith("std")) { if (std) bases.push([path.join(std, dir.slice(3).replace(/^\//, "")), dir ? dir + "/" : "std/"]); if (!dir) push("std", 9, "the whole standard library"); }
       else {
@@ -1803,7 +1822,7 @@ class Workspace {
       }
     };
     // the standard library: a category not imported yet (`import "std/net"`)
-    const std = this.env().std;
+    const std = this.stdFor(file);
     if (std) for (const f of this.libraryFiles(std)) {
       const rel = path.relative(std, f).split(path.sep);
       if (rel.length < 2 || reach.has(path.resolve(f))) continue;

@@ -529,6 +529,17 @@ int main(int argc, char **argv) {
         return usage(argv[0]);
     }
 
+    // A file of a standard library (an editor checking one in a checkout of Grav, or
+    // in another install) is compiled with that library: with another one, each of
+    // its types would be declared twice ("duplicate type 'Thread'").
+    if (!useStdin) {
+        if (fs::path tree = grav::stdTreeOf(inputPath); !tree.empty()) {
+            std::error_code tec;
+            fs::path cur = grav::stdLibDir();
+            if (cur.empty() || !fs::equivalent(cur, tree, tec)) setenv("GRAV_STD", tree.string().c_str(), 1);
+        }
+    }
+
     // In a terminal, a long build says what it is doing (see Progress); -v prints the
     // C compiler's command instead.
     grav::Progress progress(isatty(STDERR_FILENO) && !verbose && !toStdout && !checkOnly && !gJson);

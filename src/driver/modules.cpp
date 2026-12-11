@@ -282,6 +282,17 @@ fs::path stdLibDir() {
     return {};
 }
 
+fs::path stdTreeOf(const fs::path &file) {
+    std::error_code ec;
+    fs::path p = fs::weakly_canonical(fs::absolute(file, ec), ec);
+    if (ec) return {};
+    for (fs::path d = p.parent_path(); !d.empty(); d = d.parent_path()) {
+        if (hasStd(d) && isFile(d / "prelude.grav")) return d;
+        if (d == d.parent_path()) break;
+    }
+    return {};
+}
+
 const ProjectConfig &ModuleLoader::projectOf(const fs::path &dir) {
     std::error_code ec;
     std::string key = fs::weakly_canonical(dir, ec).string();

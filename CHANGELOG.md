@@ -12,6 +12,15 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- **Editors no longer report "duplicate type" in the standard library's own
+  files.** Opening a checkout of Grav in VS Code (with grav installed) checked
+  `lib/concurrency/thread.grav` against the installed library, which declares
+  `Thread`, `Exception` and the rest again (and with its own copy changed,
+  reported names as missing). A file inside a standard library is now compiled
+  with that library, and the editor index (VS Code, and the language server
+  Neovim and JetBrains IDEs start) resolves its imports there too: go to
+  definition and hover land in the copy being edited, not the installed one.
+
 ## 1.16.1 (2026-12-11)
 
 - **Rebuilding a program that is running reuses the cached build.** Linux

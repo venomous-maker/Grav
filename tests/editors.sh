@@ -381,4 +381,23 @@ tail -n +2 editors/vscode/grav-index.js | cmp -s - editors/lsp/grav-index.js || 
 for f in server.js grav-index.js; do
   cmp -s "editors/nvim/lua/grav/server/$f" "editors/lsp/$f" || fail "editors/nvim/lua/grav/server/$f is stale (run editors/sync.sh)"
 done
+# Checking a file of one standard library while another is the default (an editor
+# open on a checkout of Grav, with grav installed): the file's own library is used,
+# or every type in it is declared twice ("duplicate type 'Thread'").
+mkdir -p "$T/other" && cp -r lib "$T/other/lib"
+for f in concurrency/thread.grav core/exception.grav; do
+  out="$(GRAV_STD="$(pwd)/lib" "$GRAV" check --json "$T/other/lib/$f" 2>&1)"
+  echo "$out" | grep -q '"errors": 0' || fail "checking another std's $f: $out"
+  out="$(GRAV_STD="$(pwd)/lib" "$GRAV" check --json --stdin-for "$T/other/lib/$f" < "$T/other/lib/$f" 2>&1)"
+  echo "$out" | grep -q '"errors": 0' || fail "checking another std's unsaved $f: $out"
+done
+# The editor index resolves such a file's imports in its own library too (go to
+# definition and hover go to the copy being edited, not the installed one).
+r="$(GRAV_STD="$(pwd)/lib" node -e '
+const { Workspace } = require(process.argv[1]);
+const f = process.argv[2] + "/lib/concurrency/thread.grav";
+const ws = new Workspace(process.argv[2], { compiler: process.argv[3] });
+console.log(ws.resolveImport(f, "std/core") + " " + ws.reachableNow(f).filter((x) => x.endsWith("prelude.grav")).join(","));
+' "$INDEX" "$T/other" "$GRAV" 2>&1)"
+[ "$r" = "$T/other/lib/core.grav $T/other/lib/prelude.grav" ] || fail "the index resolves another std's file against the default std: $r"
 echo "editors: ok"
