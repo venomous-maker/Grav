@@ -599,8 +599,8 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
                 const TypeRef &ft = call.args[0]->type;
                 if (ft.isNamed() && reg_->isClass(ft.name))
                     return "grav_free_obj((void*)(" + emitExpr(*call.args[0]) + "))";
-                if (ft.isFuture()) // waits for the task, then releases its record
-                    return "grav_task_free(" + emitExpr(*call.args[0]) + ")";
+                if (ft.isFuture()) // waits for the task (its record goes with its last future)
+                    return "grav_task_wait(" + emitExpr(*call.args[0]) + ")";
                 if (ft.isFunction() || ft.kind == TypeRef::Kind::String) // counted: released with their last reference
                     return "((void)(" + emitExpr(*call.args[0]) + "))";
                 return "free((void*)(" + emitExpr(*call.args[0]) + "))";

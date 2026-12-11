@@ -162,8 +162,11 @@ a tag and casts.
 
 **Async tasks.** An `async fn f` gets a companion function that copies the
 arguments into a task record, queues it for the worker pool and returns the task
-as the `Future`. `await` runs the task itself if no worker has started it yet,
-then waits, rethrows a stored exception, and reads the result.
+as the `Future`. `await` runs the task itself if no worker has started it yet
+(taking it off the queue), then waits, rethrows a stored exception, and reads the
+result. The record is reference-counted like an object: each `Future` holds it,
+and so does the queue until a worker takes it; the last release frees it and the
+result inside.
 
 **Exceptions.** `try` uses C's `setjmp`/`longjmp` with a stack of handlers. Local
 variables changed inside a `try` are marked `volatile` so they keep their values

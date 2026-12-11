@@ -40,6 +40,7 @@ CodeGen::RefKind CodeGen::refKind(const TypeRef &t) const {
     if (t.isNullable() && t.elem->kind == TypeRef::Kind::String) return RefKind::Str; // may be NULL
     if (t.isFunction()) return RefKind::Fn;
     if (t.isAny()) return RefKind::Any;
+    if (t.isFuture()) return RefKind::Task;   // a counted task record
     return RefKind::None;
 }
 
@@ -201,6 +202,7 @@ std::string CodeGen::retainOf(const TypeRef &t, const std::string &c) const {
         case RefKind::Fn: return "grav_fn_retain(" + c + ")";
         case RefKind::Any: return "grav_any_retain(" + c + ")";
         case RefKind::Str: return "grav_str_retain(" + c + ")";
+        case RefKind::Task: return "grav_task_retain(" + c + ")";
         case RefKind::Value: return valueTypeName(t) + "__retain(" + c + ")";
         default: return c;
     }
@@ -213,6 +215,7 @@ std::string CodeGen::releaseOf(const TypeRef &t, const std::string &c) const {
         case RefKind::Fn: return "grav_fn_release(" + c + ");";
         case RefKind::Any: return "grav_any_release(" + c + ");";
         case RefKind::Str: return "grav_str_release(" + c + ");";
+        case RefKind::Task: return "grav_task_release(" + c + ");";
         case RefKind::Value: return valueTypeName(t) + "__release(" + c + ");";
         default: return "";
     }
@@ -226,6 +229,7 @@ std::string CodeGen::unwindPush(const TypeRef &t, const std::string &var) const 
         case RefKind::Fn: rel = "grav_uw_fn"; break;
         case RefKind::Any: rel = "grav_uw_any"; break;
         case RefKind::Str: rel = "grav_uw_str"; break;
+        case RefKind::Task: rel = "grav_uw_task"; break;
         case RefKind::Value: rel = valueTypeName(t) + "__release_box"; break;
         default: return "";
     }
@@ -254,6 +258,7 @@ std::string CodeGen::autoreleaseOf(const TypeRef &t, const std::string &c) const
         case RefKind::Fn: return "grav_fn_autorelease(" + c + ")";
         case RefKind::Any: return "grav_any_autorelease(" + c + ")";
         case RefKind::Str: return "grav_str_autorelease(" + c + ")";
+        case RefKind::Task: return "grav_task_autorelease(" + c + ")";
         case RefKind::Value: return valueTypeName(t) + "__autorelease(" + c + ")";
         default: return c;
     }

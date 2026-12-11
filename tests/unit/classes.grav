@@ -150,3 +150,30 @@ test "an async call lets go of its arguments once it has run" {
     Thread.safePoint()
     assertEq(Counted.freed.get() - before, 150 as long)
 }
+
+async fn makeCounted() -> Counted { return new Counted() }
+async fn square(i: int) -> int { return i * i }
+
+test "a task and its result go with the last future" {
+    let before = Counted.freed.get()
+    for (i in 0..50) { let c = await makeCounted(); assert(c != null, "a result") }   // awaited
+    for (i in 0..50) { makeCounted() }                                                // never awaited
+    for (i in 0..50) { let f = makeCounted(); free(f) }                               // free(future) only waits
+    let kept = new Array<Future<Counted>>()
+    for (i in 0..50) { kept.push(makeCounted()) }
+    let first = kept[0]
+    for (f in kept) { await f }
+    assertEq(await first == await kept[0], true)                                       // the same result, twice
+    kept.clear()
+    Thread.sleepMs(250)                  // (an idle worker frees what it made within 100 ms)
+    Thread.safePoint()
+    assertEq(Async.pending(), 0)
+    assertEq(Counted.freed.get() - before, 199 as long)                               // (`first` still holds one)
+    let r0 = Process.memoryUsage()
+    let total = 0 as long
+    for (i in 0..300000) { total += await square(i % 1000) }
+    for (i in 0..300000) { square(i) }
+    Thread.sleepMs(20)
+    assert(Process.memoryUsage() - r0 < 16 << 20, "600,000 tasks leave no records behind")
+    assert(total > 0, "they ran")
+}

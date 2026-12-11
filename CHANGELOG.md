@@ -53,6 +53,14 @@ Packages state the compiler versions they need in `grav.toml`
   control, `stop()` cancels running calls and closes connections, and calls
   are traced when the server or client is. About 43,000 calls a second with
   eight clients, and flat memory.
+- **Fix: every `async` call leaked its task record.** A `Future` was a bare
+  pointer, so the record and its result (about 185 bytes, plus whatever the
+  result held) stayed unless the program called `free(future)`, which a call
+  whose future is dropped could never do. Records are now counted: they go with
+  the last `Future` and the pool's hold. Awaiters that run a queued task
+  themselves take it off the queue, and idle workers free results that were
+  handed back to them. 500,000 awaited calls grew memory by 1 MB, not 275 MB,
+  and ran about 20% faster. `free(future)` now only waits.
 - **Fix: an `async` call leaked its arguments.** The task kept a reference to
   each object, string or closure it was given and never let go of it, awaited
   or not. It now releases them once the body has run.

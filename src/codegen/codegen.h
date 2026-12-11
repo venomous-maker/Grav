@@ -169,7 +169,7 @@ private:
     // fields, globals, captures, returns) hold one reference each. emitExpr()
     // yields a *borrowed* value valid until the statement ends (call and `new`
     // results go on the per-thread release list); emitOwned() yields +1.
-    enum class RefKind { None, Obj, Iface, Fn, Any, Str, Value };
+    enum class RefKind { None, Obj, Iface, Fn, Any, Str, Value, Task };
     // Value structs and fixed arrays that hold references: copied by value, with
     // generated K__retain/K__release/K__autorelease for their reference members.
     bool valueHasRefs(const TypeRef &t) const;

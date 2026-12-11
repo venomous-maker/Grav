@@ -72,7 +72,7 @@ std::string CodeGen::movableReturnLocal(const Expr &value) const {
     // Interface/closure/any/value locals are C structs — `x = 0` would not even
     // compile — so they still retain on return.
     RefKind rk = refKind(value.type);
-    if (rk != RefKind::Obj && rk != RefKind::Str) return "";
+    if (rk != RefKind::Obj && rk != RefKind::Str && rk != RefKind::Task) return "";
     // Nulling the local must not be observable: no deferred/finally/try handler
     // can run on the way out and read it.
     for (const auto &c : cleanups_)

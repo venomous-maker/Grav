@@ -341,6 +341,12 @@ void CodeGen::emitAsyncSpawner(const FunctionDecl &fn) {
         asyncDecls_ += "static void " + base + "__drop(GravTask* t) {\n    " + rec + "* r = (" + rec + "*)t;" + drops + "\n}\n";
         sets += " r->task.drop = " + base + "__drop;";
     }
+    // The record owns the result (a call's result is the caller's) until it is freed.
+    std::string fin = isVoid ? "" : releaseOf(fn.returnType, "r->result");
+    if (!fin.empty()) {
+        asyncDecls_ += "static void " + base + "__fin(GravTask* t) {\n    " + rec + "* r = (" + rec + "*)t; " + fin + "\n}\n";
+        sets += " r->task.fin = " + base + "__fin;";
+    }
     asyncDecls_ += "static GravTask* " + base + "__spawn" + paramList(fn.params, "") + " {\n    " + rec +
                    "* r = (" + rec + "*)grav_zalloc(sizeof *r);" + sets + "\n    return grav_spawn(&r->task, " +
                    base + "__run, " + (isVoid ? "0" : "&r->result") + ");\n}\n";

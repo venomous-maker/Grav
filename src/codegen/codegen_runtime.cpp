@@ -1308,6 +1308,7 @@ static inline void grav_str_release_hdr(GravStrHdr* h) {
 typedef struct GravBox { void (*rel)(void*); long long data[]; } GravBox;
 static size_t grav_gc_collect(void);
 static void grav_gc_check(void);
+static void grav_task_release_p(void* t);   /* (an async task record: tag 3) */
 static void grav_pool_drain_slow(size_t mark) {
 #if GRAV_BIASED
     if (GRAV_UNLIKELY(__atomic_load_n(&grav_stw_req, __ATOMIC_RELAXED))) grav_stw_park();   /* (a safe point) */
@@ -1321,7 +1322,8 @@ static void grav_pool_drain_slow(size_t mark) {
             GravBox* b = (GravBox*)((uintptr_t)p & ~(uintptr_t)3);
             b->rel(b->data);
             free(b);
-        } else grav_release(p);
+        } else if (tag == 3) grav_task_release_p((void*)((uintptr_t)p & ~(uintptr_t)3));
+        else grav_release(p);
     }
 }
 /* After each statement: usually there is nothing to release. */
@@ -2605,21 +2607,30 @@ static const char* grav_recover_call(GravFn f) {
 typedef struct GravTask {
     void (*run)(struct GravTask*);   /* executes the body, storing the result */
     void (*drop)(struct GravTask*);  /* releases the arguments it kept (0: none) */
+    void (*fin)(struct GravTask*);   /* releases the result it holds (0: none) */
     pthread_mutex_t mu;
     pthread_cond_t cv;
     int state;                       /* 0 queued, 1 running, 2 done */
     int failed, awaited;
     GravExc* exc;                    /* heap copy of the escaped exception */
     void* result;                    /* the result slot inside the task record */
-    int refs;                        /* workers holding it (guarded by grav_pool_mu) */
-    struct GravTask* next;           /* run-queue link */
-    struct GravTask* allNext;        /* every task, for the join at exit */
+    long long rc;                    /* its futures, plus the pool's until a worker is done with it */
+    struct GravTask *next, *prev;    /* run-queue links (guarded by grav_pool_mu) */
+    int queued;                      /* in the run queue, which holds the pool's reference */
+    struct GravTask *failNext, *failPrev; /* failed tasks, for the report at exit */
 } GravTask;
 
 static pthread_mutex_t grav_pool_mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t grav_pool_cv = PTHREAD_COND_INITIALIZER;
-static pthread_cond_t grav_refs_cv = PTHREAD_COND_INITIALIZER;  /* a worker released a task */
-static GravTask *grav_q_head = 0, *grav_q_tail = 0, *grav_all_tasks = 0;
+static GravTask *grav_q_head = 0, *grav_q_tail = 0;
+/* Tasks not finished yet (the join at exit waits for none), and the failed
+   tasks (reported at exit when nobody awaited them). A task that succeeds
+   touches neither lock. */
+static long long grav_tasks_open = 0;
+static pthread_mutex_t grav_tasks_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t grav_tasks_cv = PTHREAD_COND_INITIALIZER;
+static int grav_tasks_joining = 0;
+static GravTask* grav_failed_tasks = 0;
 static int grav_workers = 0, grav_maxprocs = 0;
 
 /* Worker count: GRAV_MAXPROCS from the environment, else the CPU count. */
@@ -2645,7 +2656,7 @@ static void grav_set_max_procs(int n) {
 static void grav_task_exec(GravTask* t) {
     grav_mutex_lock(&t->mu);
     if (t->state != 0) { pthread_mutex_unlock(&t->mu); return; }   /* someone else has it */
-    t->state = 1;
+    __atomic_store_n(&t->state, 1, __ATOMIC_RELEASE);
     pthread_mutex_unlock(&t->mu);
 #if GRAV_BIASED
     grav_safepoint();   /* merge anything queued for this thread; stop for a collector */
@@ -2664,13 +2675,77 @@ static void grav_task_exec(GravTask* t) {
         grav_exc_save(copy);              /* the task record now owns the exception */
         t->exc = copy;
         t->failed = 1;
+        grav_mutex_lock(&grav_tasks_mu);
+        t->failPrev = 0;
+        t->failNext = grav_failed_tasks;
+        if (grav_failed_tasks) grav_failed_tasks->failPrev = t;
+        grav_failed_tasks = t;
+        pthread_mutex_unlock(&grav_tasks_mu);
     }
     if (t->drop) { t->drop(t); t->drop = 0; }   /* the arguments, kept alive for the body */
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);
     grav_mutex_lock(&t->mu);
-    t->state = 2;
+    __atomic_store_n(&t->state, 2, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&t->cv);
     pthread_mutex_unlock(&t->mu);
+    /* (seq_cst on both sides: the joiner sets the flag, then reads the count) */
+    if (__atomic_sub_fetch(&grav_tasks_open, 1, __ATOMIC_SEQ_CST) == 0 &&
+        __atomic_load_n(&grav_tasks_joining, __ATOMIC_SEQ_CST)) {
+        grav_mutex_lock(&grav_tasks_mu);
+        pthread_cond_broadcast(&grav_tasks_cv);
+        pthread_mutex_unlock(&grav_tasks_mu);
+    }
+}
+
+/* A task record is counted: each Future value holds a reference, and the pool
+   holds one until a worker has popped it. The last release frees the record and
+   the result in it, except for a task that failed and was never awaited: it
+   stays listed, to be reported at exit like an uncaught exception. */
+static void grav_task_dispose(GravTask* t) {
+    if (t->failed) {
+        grav_mutex_lock(&grav_tasks_mu);
+        if (!t->awaited) { pthread_mutex_unlock(&grav_tasks_mu); return; }
+        if (t->failPrev) t->failPrev->failNext = t->failNext; else grav_failed_tasks = t->failNext;
+        if (t->failNext) t->failNext->failPrev = t->failPrev;
+        pthread_mutex_unlock(&grav_tasks_mu);
+    }
+    pthread_mutex_destroy(&t->mu);
+    pthread_cond_destroy(&t->cv);
+    if (t->fin) t->fin(t);
+    if (t->exc) { grav_release(t->exc->value); grav_str_release(t->exc->message); free(t->exc); }
+    free(t); /* the task is the first member of its record */
+}
+static inline GravTask* grav_task_retain(GravTask* t) {
+    if (t) __atomic_add_fetch(&t->rc, 1, __ATOMIC_RELAXED);
+    return t;
+}
+static inline void grav_task_release(GravTask* t) {
+    if (t && __atomic_sub_fetch(&t->rc, 1, __ATOMIC_ACQ_REL) == 0) grav_task_dispose(t);
+}
+static void grav_task_release_p(void* t) { grav_task_release((GravTask*)t); }
+static GRAV_UNUSED void grav_uw_task(void* p) { grav_task_release(*(GravTask**)p); }
+static inline GravTask* grav_task_autorelease(GravTask* t) {
+    if (t) grav_autorelease((void*)((uintptr_t)t | 3));
+    return t;
+}
+
+/* Runs a task that is still queued on this thread (an awaiter that got there
+   before a worker): it comes off the queue, so the pool's reference goes now
+   rather than when a worker would have popped it. Taken by a worker already:
+   nothing to do here (wait for it). */
+static void grav_task_run_here(GravTask* t) {
+    if (__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) != 0) return;
+    grav_mutex_lock(&grav_pool_mu);
+    int mine = t->queued;
+    if (mine) {
+        if (t->prev) t->prev->next = t->next; else grav_q_head = t->next;
+        if (t->next) t->next->prev = t->prev; else grav_q_tail = t->prev;
+        t->queued = 0;
+    }
+    pthread_mutex_unlock(&grav_pool_mu);
+    if (!mine) return;
+    grav_task_exec(t);
+    grav_task_release(t);   /* the pool's (the caller holds a future: not the last) */
 }
 
 static void* grav_worker(void* arg) {
@@ -2678,17 +2753,32 @@ static void* grav_worker(void* arg) {
     grav_mutator_begin();   /* (tasks touch objects: a cycle collector must stop this thread too) */
     for (;;) {
         grav_mutex_lock(&grav_pool_mu);
-        while (!grav_q_head) grav_cond_wait(&grav_pool_cv, &grav_pool_mu);
+        while (!grav_q_head) {
+            /* Idle: wake now and then to free what awaiters let go of that this
+               worker made (their results), which only this thread can do. */
+            struct timespec until;
+            clock_gettime(CLOCK_REALTIME, &until);
+            until.tv_nsec += 100 * 1000000L;
+            if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+            grav_cond_timedwait(&grav_pool_cv, &grav_pool_mu, &until);
+#if GRAV_BIASED
+            if (!grav_q_head && grav_brc && __atomic_load_n(&grav_brc->needs, __ATOMIC_ACQUIRE)) {
+                pthread_mutex_unlock(&grav_pool_mu);
+                grav_safepoint();
+                grav_mutex_lock(&grav_pool_mu);
+            }
+#endif
+        }
         GravTask* t = grav_q_head;
         grav_q_head = t->next;
-        if (!grav_q_head) grav_q_tail = 0;
-        t->refs++; /* keeps free(future) from releasing it while we look at it */
+        if (grav_q_head) grav_q_head->prev = 0; else grav_q_tail = 0;
+        t->queued = 0;
         pthread_mutex_unlock(&grav_pool_mu);
-        grav_task_exec(t);
-        grav_mutex_lock(&grav_pool_mu);
-        t->refs--;
-        pthread_cond_broadcast(&grav_refs_cv);
-        pthread_mutex_unlock(&grav_pool_mu);
+        grav_task_exec(t);       /* (returns at once if its awaiter ran it) */
+        grav_task_release(t);    /* the pool's reference */
+        /* Free what other threads let go of that this worker made (results
+           the awaiters are done with): nothing else would. */
+        grav_safepoint();
     }
     return 0;
 }
@@ -2699,12 +2789,15 @@ static GravTask* grav_spawn(GravTask* t, void (*run)(GravTask*), void* result) {
     t->result = result;
     pthread_mutex_init(&t->mu, 0);
     pthread_cond_init(&t->cv, 0);
+    t->rc = 2;   /* the future returned, and the pool's */
+    __atomic_add_fetch(&grav_tasks_open, 1, __ATOMIC_ACQ_REL);
     int limit = grav_max_procs();
     grav_mutex_lock(&grav_pool_mu);
-    t->allNext = grav_all_tasks;
-    grav_all_tasks = t;
+    t->next = 0;
+    t->prev = grav_q_tail;
     if (grav_q_tail) grav_q_tail->next = t; else grav_q_head = t;
     grav_q_tail = t;
+    t->queued = 1;
     /* Start another worker while under the limit (lazily, one per spawn). */
     if (grav_workers < limit) {
         pthread_t th;
@@ -2718,7 +2811,7 @@ static GravTask* grav_spawn(GravTask* t, void (*run)(GravTask*), void* result) {
     int none = grav_workers == 0;
     pthread_cond_signal(&grav_pool_cv);
     pthread_mutex_unlock(&grav_pool_mu);
-    if (none) grav_task_exec(t); /* no thread could be started: run it here */
+    if (none) grav_task_run_here(t);   /* no thread could be started */
     return t;
 }
 
@@ -2726,7 +2819,7 @@ static GravTask* grav_spawn(GravTask* t, void (*run)(GravTask*), void* result) {
    captured exception, and return a pointer to the result slot. */
 static void* grav_await(GravTask* t) {
     if (!t) grav_panic("await on a null future");
-    grav_task_exec(t);
+    grav_task_run_here(t);
     grav_mutex_lock(&t->mu);
     while (t->state != 2) grav_cond_wait(&t->cv, &t->mu);
     t->awaited = 1;
@@ -2743,74 +2836,38 @@ static void* grav_await(GravTask* t) {
     return t->result;
 }
 
-/* `free(future)`: wait for the task, then release its record (the future must
-   not be awaited again afterwards). */
-static void grav_task_free(GravTask* t) {
+/* `free(future)`: waits for the task. (Its record is freed with its last
+   future, so there is nothing else to do; the name stays for old programs.) */
+static void grav_task_wait(GravTask* t) {
     if (!t) return;
-    grav_task_exec(t);
+    grav_task_run_here(t);
     grav_mutex_lock(&t->mu);
     while (t->state != 2) grav_cond_wait(&t->cv, &t->mu);
     pthread_mutex_unlock(&t->mu);
-    grav_mutex_lock(&grav_pool_mu);
-    for (GravTask** p = &grav_all_tasks; *p; p = &(*p)->allNext)
-        if (*p == t) { *p = t->allNext; break; }
-    /* A task run by its awaiter may still be queued: unlink it so no worker
-       ever pops the freed record. */
-    GravTask* prev = 0;
-    for (GravTask* q = grav_q_head; q; prev = q, q = q->next) {
-        if (q != t) continue;
-        if (prev) prev->next = q->next; else grav_q_head = q->next;
-        if (grav_q_tail == q) grav_q_tail = prev;
-        break;
-    }
-    while (t->refs > 0) grav_cond_wait(&grav_refs_cv, &grav_pool_mu); /* a worker still holds it */
-    pthread_mutex_unlock(&grav_pool_mu);
-    pthread_mutex_destroy(&t->mu);
-    pthread_cond_destroy(&t->cv);
-    if (t->exc) { grav_release(t->exc->value); grav_str_release(t->exc->message); }
-    free(t->exc);
-    free(t); /* the task is the first member of its record */
 }
 
 static int grav_pending_tasks(void) {
-    int n = 0;
-    grav_mutex_lock(&grav_pool_mu);
-    for (GravTask* t = grav_all_tasks; t; t = t->allNext) {
-        grav_mutex_lock(&t->mu);
-        if (t->state != 2) n++;
-        pthread_mutex_unlock(&t->mu);
-    }
-    pthread_mutex_unlock(&grav_pool_mu);
-    return n;
+    return (int)__atomic_load_n(&grav_tasks_open, __ATOMIC_ACQUIRE);
 }
 
 /* At exit: finish every task (even ones never awaited) and report failures
    nobody observed, like an uncaught exception. */
 static void grav_join_all(void) {
-    for (;;) {
-        grav_mutex_lock(&grav_pool_mu);
-        GravTask* open = 0;
-        for (GravTask* t = grav_all_tasks; t && !open; t = t->allNext) {
-            grav_mutex_lock(&t->mu);
-            if (t->state != 2) open = t;
-            pthread_mutex_unlock(&t->mu);
-        }
-        pthread_mutex_unlock(&grav_pool_mu);
-        if (!open) break;
-        grav_task_exec(open);
-        grav_mutex_lock(&open->mu);
-        while (open->state != 2) grav_cond_wait(&open->cv, &open->mu);
-        pthread_mutex_unlock(&open->mu);
-    }
-    for (GravTask* t = grav_all_tasks; t; t = t->allNext) {
-        if (t->failed && !t->awaited) {
-            fflush(stdout);
-            fprintf(stderr, "grav: uncaught exception in an async task: %s\n",
-                    (t->exc->message && t->exc->message[0]) ? t->exc->message
-                    : (t->exc->type ? t->exc->type->name : "?"));
-            grav_print_trace(t->exc->trace, t->exc->ntrace);
-            exit(1);
-        }
+    grav_mutex_lock(&grav_tasks_mu);
+    __atomic_store_n(&grav_tasks_joining, 1, __ATOMIC_SEQ_CST);
+    while (__atomic_load_n(&grav_tasks_open, __ATOMIC_SEQ_CST) > 0)
+        grav_cond_wait(&grav_tasks_cv, &grav_tasks_mu);
+    GravTask* lost = 0;
+    for (GravTask* t = grav_failed_tasks; t && !lost; t = t->failNext)
+        if (!t->awaited) lost = t;
+    pthread_mutex_unlock(&grav_tasks_mu);
+    if (lost) {
+        fflush(stdout);
+        fprintf(stderr, "grav: uncaught exception in an async task: %s\n",
+                (lost->exc->message && lost->exc->message[0]) ? lost->exc->message
+                : (lost->exc->type ? lost->exc->type->name : "?"));
+        grav_print_trace(lost->exc->trace, lost->exc->ntrace);
+        exit(1);
     }
 }
 

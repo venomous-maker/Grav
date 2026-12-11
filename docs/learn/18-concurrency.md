@@ -52,7 +52,9 @@ Each call took 100 ms, but both ran at the same time, so the total is about
 - `await` works in any function, async or not.
 - A `Future<T>` is an ordinary value: keep it in a variable, a field or a
   collection, and await it later. Awaiting it again gives the same result.
-- Arguments are copied into the task when it starts.
+- Arguments are copied into the task when it starts, and let go once it has run.
+- A task, and the result it holds, is freed with its last `Future`, whether it
+  was awaited or not. There is nothing to free by hand.
 
 To run many tasks and collect their results, keep the futures in an array:
 
