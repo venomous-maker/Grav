@@ -1,4 +1,4 @@
-running 9 tests
+running 11 tests
   ok    join waits for the body
   ok    a body that throws is reported by join
   ok    several threads can join the same thread
@@ -8,4 +8,6 @@ running 9 tests
   ok    what other threads let go of is freed at the owner's next safe point
   ok    accepting a connection is a safe point
   ok    receiving from a channel is a safe point
-result: 9 passed, 0 failed
+  ok    cycles are collected while other threads wait
+  ok    a busy thread's cycles are collected before it ends
+result: 11 passed, 0 failed

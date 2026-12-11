@@ -49,7 +49,7 @@ back-references `weak`. See [Memory](../../learn/15-memory.md#cycles).
 
 **Static members**
 
-- `static fn collect() -> int` — Collects unreachable cycles now. Returns the number of objects freed (0 while other threads or async tasks are running).
-- `static fn pending() -> int` — Objects currently recorded as possible members of a cycle.
+- `static fn collect() -> int` — Collects unreachable cycles now, every thread's. Returns the number of objects freed (0 when another thread did not stop in time, or another thread's collection was under way).
+- `static fn pending() -> int` — Objects this thread has recorded as possible members of a cycle.
 
 <!-- api:end -->

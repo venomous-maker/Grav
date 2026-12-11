@@ -348,6 +348,9 @@ static inline bool grav_iface_eq(struct GravIface a, struct GravIface b) { retur
 #define GRAV_RC_DEAD (1LL << 60)
 #define GRAV_RC_GONE (1LL << 61)
 #define GRAV_RC_BUFFERED (1LL << 58)
+/* Garbage the cycle collector found while other threads were stopped: its
+   destructors run after they resume, and a weak reference no longer revives it. */
+#define GRAV_RC_DOOMED (1LL << 62)
 #define GRAV_RC_ARENA (1LL << 59)    /* the object's memory belongs to an arena chunk */
 /* Right after a constructor's allocation: mark an object carved from an arena. */
 #if GRAV_ARENAS
@@ -393,7 +396,15 @@ typedef struct GravBrc {
     int needs;                 /* set by enqueuers; checked lock-free at safe points */
     int gone;                  /* this thread has exited: enqueuers merge directly */
     struct GravBrc* rnext;     /* registry chain */
+    /* For the cycle collector, which stops every thread but itself (see grav_stw_begin):
+       RUNNING (it may touch objects), BLOCKED (waiting in a call that touches none:
+       a lock, a condition, accept, epoll, sleep) or PARKED (stopped at a safe point). */
+    int state;
+    void*** gc_roots; size_t* gc_nroots; size_t* gc_threshold; size_t* gc_collect_at;   /* its cycle candidates */
 } GravBrc;
+static void grav_gc_bind(GravBrc* b);   /* points b at this thread's candidates */
+static void grav_stw_park(void);
+static int grav_stw_req = 0;            /* a collector wants the other threads stopped */
 static _Thread_local GravBrc* grav_brc = 0;
 static GravBrc* grav_brc_reg = 0;
 static pthread_mutex_t grav_brc_reglock = PTHREAD_MUTEX_INITIALIZER;
@@ -402,11 +413,15 @@ static void grav_brc_register(unsigned tid) {
     if (!b) abort();
     b->tid = tid;
     pthread_mutex_init(&b->mu, 0);
+    grav_gc_bind(b);
+    grav_brc = b;
     pthread_mutex_lock(&grav_brc_reglock);
     b->rnext = grav_brc_reg;
     grav_brc_reg = b;
     pthread_mutex_unlock(&grav_brc_reglock);
-    grav_brc = b;
+    /* A collector that looked at the registry before this thread joined it is
+       not waiting for it: stop here, before touching any object. */
+    if (__atomic_load_n(&grav_stw_req, __ATOMIC_SEQ_CST)) grav_stw_park();
 }
 static unsigned grav_my_tid_init(void) {              /* slow path: first call per thread */
     grav_tid_ = __atomic_add_fetch(&grav_tid_next, 1, __ATOMIC_RELAXED);
@@ -461,6 +476,7 @@ static void grav_obj_teardown(void* o) {
 /* Destruction is iterative: an object whose count reaches zero while another is
    being torn down is queued, so freeing a long chain (a million-node linked
    list) uses constant stack instead of recursing once per node. */
+static int grav_gc_unlist(void* o);   /* (below: an object dying soon after it was listed) */
 static _Thread_local void** grav_dead = 0;
 static _Thread_local size_t grav_dead_n = 0, grav_dead_cap = 0;
 static _Thread_local int grav_destroying = 0;
@@ -480,8 +496,11 @@ static void grav_obj_destroy(void* o) {
         if (!(v & GRAV_RC_DEAD)) grav_obj_teardown(o);
         /* Without weak references (none can appear now: a new one is only ever
            copied from another) and outside the collector's list, the memory goes
-           at once, with no atomic update. */
+           at once, with no atomic update. Most candidates die soon after they
+           were listed: those are taken off this thread's list again. */
         v = __atomic_load_n(&((struct GravObject*)o)->__rc, __ATOMIC_ACQUIRE);
+        if (GRAV_UNLIKELY(v & GRAV_RC_BUFFERED) && grav_gc_unlist(o))
+            v = __atomic_load_n(&((struct GravObject*)o)->__rc, __ATOMIC_ACQUIRE);
         if (GRAV_RC_WEAKS(v) == 0 && !(v & GRAV_RC_BUFFERED)) grav_obj_mem_free(o);
         else {
             /* weak references keep the memory (not the object) until they go */
@@ -518,25 +537,88 @@ static inline void* grav_retain(void* o) {
     }
     return o;
 }
-/* Cycle candidates: objects whose count dropped but not to zero. Kept only
-   while this is the sole thread touching objects (see grav_gc_collect). */
+/* Cycle candidates: objects whose count dropped but not to zero. With threads
+   possible (biased RC), each thread keeps its own list; the collector stops the
+   others and takes them all (see grav_gc_collect). Otherwise there is one list,
+   kept only while this is the sole thread touching objects. */
+#if GRAV_BIASED
+#define GRAV_GC_TLS _Thread_local
+#else
+#define GRAV_GC_TLS
+#endif
 static int grav_gc_others = 0;          /* other threads and async tasks running */
-static int grav_gc_running = 0;
-static void** grav_gc_roots = 0;
-static size_t grav_gc_nroots = 0, grav_gc_cap = 0, grav_gc_threshold = 10000;
+static GRAV_GC_TLS int grav_gc_running = 0;   /* walking the graph: list nothing, change no colors */
+static GRAV_GC_TLS int grav_gc_inside = 0;    /* in a collection (it does not start another) */
+static GRAV_GC_TLS void** grav_gc_roots = 0;
+/* grav_gc_threshold is where this thread next looks at its list (checked after
+   every statement); grav_gc_collect_at, where a collection is due. Between them,
+   the list is only compacted: candidates that died meanwhile (their memory waits
+   for the list) are dropped and freed, which needs no other thread to stop. */
+#define GRAV_GC_COMPACT_EVERY 4096
+static GRAV_GC_TLS size_t grav_gc_nroots = 0, grav_gc_cap = 0, grav_gc_threshold = GRAV_GC_COMPACT_EVERY;
+static GRAV_GC_TLS size_t grav_gc_collect_at = 10000;
+static int grav_gc_room(void) {
+    if (grav_gc_nroots < grav_gc_cap) return 1;
+    size_t cap = grav_gc_cap ? grav_gc_cap * 2 : 1024;
+    void** n = (void**)realloc(grav_gc_roots, cap * sizeof(void*));
+    if (!n) return 0;                   /* no room: just not a candidate */
+    grav_gc_roots = n; grav_gc_cap = cap;
+    return 1;
+}
 static void grav_gc_candidate(void* o) {
     long long* rc = &((struct GravObject*)o)->__rc;
-    *rc = (*rc & ~(3LL << 56)) | ((long long)GRAV_PURPLE << 56);
-    if (*rc & GRAV_RC_BUFFERED) return;
-    if (grav_gc_nroots == grav_gc_cap) {
-        size_t cap = grav_gc_cap ? grav_gc_cap * 2 : 1024;
-        void** n = (void**)realloc(grav_gc_roots, cap * sizeof(void*));
-        if (!n) return;                 /* no room: just not a candidate */
-        grav_gc_roots = n; grav_gc_cap = cap;
+    if (GRAV_LIKELY(!grav_mt)) {
+        if (*rc & (GRAV_RC_BUFFERED | GRAV_RC_DOOMED)) return;
+        *rc = (*rc & ~(3LL << 56)) | ((long long)GRAV_PURPLE << 56);
+        if (!grav_gc_room()) return;
+        *rc |= GRAV_RC_BUFFERED;
+        grav_gc_roots[grav_gc_nroots++] = o;
+        return;
     }
-    *rc |= GRAV_RC_BUFFERED;
+    /* Other threads change the weak count in the same word, and two threads may
+       offer the same object: only the one that sets BUFFERED lists it. */
+    if (__atomic_load_n(rc, __ATOMIC_RELAXED) & (GRAV_RC_BUFFERED | GRAV_RC_DOOMED)) return;   /* (doomed: garbage being disposed of) */
+    if (!grav_gc_room()) return;
+    if (__atomic_fetch_or(rc, GRAV_RC_BUFFERED, __ATOMIC_ACQ_REL) & GRAV_RC_BUFFERED) return;
     grav_gc_roots[grav_gc_nroots++] = o;
 }
+/* Takes an object off this thread's candidates when it is among the last few
+   listed (a collector is not walking them: it takes the lists first). */
+static int grav_gc_unlist(void* o) {
+    if (grav_gc_running) return 0;
+    size_t lo = grav_gc_nroots > 16 ? grav_gc_nroots - 16 : 0;
+    for (size_t i = grav_gc_nroots; i > lo; i--) {
+        if (grav_gc_roots[i - 1] != o) continue;
+        grav_gc_roots[i - 1] = grav_gc_roots[--grav_gc_nroots];
+        if (GRAV_LIKELY(!grav_mt)) ((struct GravObject*)o)->__rc &= ~GRAV_RC_BUFFERED;
+        else __atomic_fetch_and(&((struct GravObject*)o)->__rc, ~GRAV_RC_BUFFERED, __ATOMIC_ACQ_REL);
+        return 1;
+    }
+    return 0;
+}
+/* Drops this thread's candidates that died since they were listed, and frees
+   them (the list was all that kept their memory). Only this thread changes its
+   list (a collector takes it only while this thread is stopped), and a dead
+   object's flags no longer change but for its weak count. */
+static void grav_gc_compact(void) {
+    size_t k = 0;
+    for (size_t i = 0; i < grav_gc_nroots; i++) {
+        void* o = grav_gc_roots[i];
+        long long* rc = &((struct GravObject*)o)->__rc;
+        long long v = __atomic_load_n(rc, __ATOMIC_ACQUIRE);
+        if (!(v & GRAV_RC_GONE)) { grav_gc_roots[k++] = o; continue; }
+        long long old = GRAV_LIKELY(!grav_mt) ? (*rc &= ~GRAV_RC_BUFFERED, v)
+                                              : __atomic_fetch_and(rc, ~GRAV_RC_BUFFERED, __ATOMIC_ACQ_REL);
+        if (GRAV_RC_WEAKS(old) == 0) grav_obj_mem_free(o);   /* (else the last weak reference frees it) */
+    }
+    grav_gc_nroots = k;
+}
+#if GRAV_BIASED
+static void grav_gc_bind(GravBrc* b) {
+    b->gc_roots = &grav_gc_roots; b->gc_nroots = &grav_gc_nroots; b->gc_threshold = &grav_gc_threshold;
+    b->gc_collect_at = &grav_gc_collect_at;
+}
+#endif
 #if GRAV_BIASED
 /* --- Biased reference counting: merging and the owner's merge queue --- */
 static int grav_dec_shared_dead(void* o);  /* forward: used by the queue */
@@ -635,26 +717,162 @@ static void grav_brc_drain(void) {
     b->q = 0; b->qn = 0; b->qcap = 0;
     __atomic_store_n(&b->needs, 0, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&b->mu);
-    for (size_t i = 0; i < n; i++)
+    for (size_t i = 0; i < n; i++) {
+        struct GravObject* g = (struct GravObject*)q[i];
+        /* Others let go of it: it may be left in a cycle. List it while the
+           queue's reference still keeps it alive (after the merge, another
+           thread may free it). */
+        if (!grav_gc_running && g->__type && g->__type->visit) grav_gc_candidate(q[i]);
         if (grav_explicit_merge(q[i], -1) == 0) grav_obj_destroy(q[i]);
+    }
     free(q);
 }
+/* Another thread's view of the strong count: the owner may be changing __local
+   meanwhile, so only a hint (whether this is plainly the last reference). */
+static inline long long grav_strong_guess(struct GravObject* g) {
+    return (long long)__atomic_load_n(&g->__local, __ATOMIC_RELAXED) +
+           GRAV_SH_COUNT(__atomic_load_n(&g->__shared, __ATOMIC_RELAXED));
+}
 static inline void grav_maybe_candidate(struct GravObject* g, void* o) {
-    /* A surviving object that can hold references may be part of a cycle. Only
-       buffer it while this is the sole thread touching objects (the collector
-       runs then too), so the global candidate list needs no lock. */
-    if (!__atomic_load_n(&grav_gc_others, __ATOMIC_ACQUIRE) && !grav_gc_running &&
-        g->__type && g->__type->visit)
+    /* A surviving object that can hold references may be part of a cycle. Each
+       thread lists its own (only the owner calls this: its biased count keeps the
+       object alive meanwhile, so no other thread can free it under us). */
+    if (!grav_gc_running && g->__type && g->__type->visit)
         grav_gc_candidate(o);
 }
 #endif /* GRAV_BIASED */
+#if GRAV_BIASED
+/* ---- Stopping the other threads for the cycle collector ---------------------
+   Trial deletion reads and changes the counts of objects other threads own, so
+   it runs only while none of them can touch objects. A collector sets
+   grav_stw_req; each other thread either stops at its next safe point (PARKED)
+   or is waiting in a call that touches no objects (BLOCKED: it stops there if it
+   comes back before the collector is done). Threads that do neither within
+   GRAV_STW_WAIT_MS (a long computation, a database call) make the collector give
+   up and let everyone go, so it never deadlocks; it tries again later. The
+   state stores and the request flag are sequentially consistent, so a thread
+   either sees the request or is seen running (Dekker's handshake). */
+enum { GRAV_MUT_RUNNING = 0, GRAV_MUT_BLOCKED = 1, GRAV_MUT_PARKED = 2 };
+#define GRAV_STW_WAIT_MS 50
+static pthread_mutex_t grav_stw_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t grav_stw_cv = PTHREAD_COND_INITIALIZER;       /* a thread stopped */
+static pthread_cond_t grav_stw_resume = PTHREAD_COND_INITIALIZER;   /* the collector is done */
+static _Thread_local int grav_stw_mine = 0;   /* this thread stopped the others (it never stops for itself:
+                                                 walking an object's children runs safe points too) */
+static void grav_stw_park(void) {
+    GravBrc* b = grav_brc;
+    if (!b || grav_stw_mine) return;
+    pthread_mutex_lock(&grav_stw_mu);
+    if (__atomic_load_n(&grav_stw_req, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&b->state, GRAV_MUT_PARKED, __ATOMIC_SEQ_CST);
+        pthread_cond_broadcast(&grav_stw_cv);
+        while (__atomic_load_n(&grav_stw_req, __ATOMIC_SEQ_CST)) pthread_cond_wait(&grav_stw_resume, &grav_stw_mu);
+    }
+    __atomic_store_n(&b->state, GRAV_MUT_RUNNING, __ATOMIC_SEQ_CST);
+    pthread_mutex_unlock(&grav_stw_mu);
+}
+/* Around a call that waits and touches no objects. Nothing between enter and
+   leave may read or change an object, a count or a reference field. */
+static GRAV_UNUSED void grav_blocking_enter(void) {
+    GravBrc* b = grav_brc;
+    if (!b) return;
+    __atomic_store_n(&b->state, GRAV_MUT_BLOCKED, __ATOMIC_SEQ_CST);
+    if (GRAV_UNLIKELY(__atomic_load_n(&grav_stw_req, __ATOMIC_SEQ_CST))) {
+        pthread_mutex_lock(&grav_stw_mu);
+        pthread_cond_broadcast(&grav_stw_cv);
+        pthread_mutex_unlock(&grav_stw_mu);
+    }
+}
+static GRAV_UNUSED void grav_blocking_leave(void) {
+    GravBrc* b = grav_brc;
+    if (!b) return;
+    __atomic_store_n(&b->state, GRAV_MUT_RUNNING, __ATOMIC_SEQ_CST);
+    if (GRAV_UNLIKELY(__atomic_load_n(&grav_stw_req, __ATOMIC_SEQ_CST))) grav_stw_park();
+}
+/* Stops every other registered thread; 0 (and nothing stopped) when another
+   collector is at work (this thread then stops for it) or when some thread does
+   not stop in time. */
+static int grav_stw_begin(void) {
+    pthread_mutex_lock(&grav_stw_mu);
+    if (__atomic_load_n(&grav_stw_req, __ATOMIC_SEQ_CST)) {
+        pthread_mutex_unlock(&grav_stw_mu);
+        grav_stw_park();
+        return 0;
+    }
+    __atomic_store_n(&grav_stw_req, 1, __ATOMIC_SEQ_CST);
+    struct timespec until;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += GRAV_STW_WAIT_MS * 1000000L;
+    if (until.tv_nsec >= 1000000000L) { until.tv_sec++; until.tv_nsec -= 1000000000L; }
+    for (;;) {
+        int running = 0;
+        pthread_mutex_lock(&grav_brc_reglock);
+        for (GravBrc* b = grav_brc_reg; b; b = b->rnext)
+            if (b != grav_brc && __atomic_load_n(&b->state, __ATOMIC_SEQ_CST) == GRAV_MUT_RUNNING) { running = 1; break; }
+        pthread_mutex_unlock(&grav_brc_reglock);
+        if (!running) break;
+        struct timespec now, slice;
+        clock_gettime(CLOCK_REALTIME, &now);
+        if (now.tv_sec > until.tv_sec || (now.tv_sec == until.tv_sec && now.tv_nsec >= until.tv_nsec)) {
+            __atomic_store_n(&grav_stw_req, 0, __ATOMIC_SEQ_CST);      /* give up: let them go */
+            pthread_cond_broadcast(&grav_stw_resume);
+            pthread_mutex_unlock(&grav_stw_mu);
+            return 0;
+        }
+        slice = now;
+        slice.tv_nsec += 1000000L;                                     /* look again in 1 ms at most */
+        if (slice.tv_nsec >= 1000000000L) { slice.tv_sec++; slice.tv_nsec -= 1000000000L; }
+        pthread_cond_timedwait(&grav_stw_cv, &grav_stw_mu, &slice);
+    }
+    grav_stw_mine = 1;
+    pthread_mutex_unlock(&grav_stw_mu);
+    return 1;
+}
+static void grav_stw_end(void) {
+    grav_stw_mine = 0;
+    pthread_mutex_lock(&grav_stw_mu);
+    __atomic_store_n(&grav_stw_req, 0, __ATOMIC_SEQ_CST);
+    pthread_cond_broadcast(&grav_stw_resume);
+    pthread_mutex_unlock(&grav_stw_mu);
+}
+/* Candidates of threads that ended before a collector took them (under reglock). */
+static void** grav_gc_orphans = 0;
+static size_t grav_gc_norphans = 0, grav_gc_corphans = 0;
+/* A thread starting to run Grav code: registered before it touches any object,
+   so a collector stops it too. */
+static GRAV_UNUSED void grav_mutator_begin(void) { (void)grav_my_tid(); }
+#else
+static GRAV_UNUSED void grav_blocking_enter(void) {}
+static GRAV_UNUSED void grav_blocking_leave(void) {}
+static GRAV_UNUSED void grav_mutator_begin(void) {}
+#endif /* GRAV_BIASED */
+/* A contended lock or a condition wait, as a blocking region (above). */
+static GRAV_UNUSED void grav_mutex_lock(pthread_mutex_t* m) {
+    if (pthread_mutex_trylock(m) == 0) return;
+    grav_blocking_enter();
+    pthread_mutex_lock(m);
+    grav_blocking_leave();
+}
+static GRAV_UNUSED void grav_cond_wait(pthread_cond_t* c, pthread_mutex_t* m) {
+    grav_blocking_enter();
+    pthread_cond_wait(c, m);
+    grav_blocking_leave();
+}
+static GRAV_UNUSED int grav_cond_timedwait(pthread_cond_t* c, pthread_mutex_t* m, const struct timespec* t) {
+    grav_blocking_enter();
+    int r = pthread_cond_timedwait(c, m, t);
+    grav_blocking_leave();
+    return r;
+}
 /* A safe point for a long-running thread (an event loop, a worker between jobs,
    a sleep): merges the objects other threads released and queued for this one to
-   own (biased RC). Without one, a thread that never ends, runs a task or awaits
-   keeps every such object, however many requests release them. */
+   own (biased RC), and stops here if a cycle collector is waiting for it.
+   Without one, a thread that never ends, runs a task or awaits keeps every such
+   object, however many requests release them. */
 static GRAV_UNUSED void grav_safepoint(void) {
 #if GRAV_BIASED
     grav_brc_drain();
+    if (GRAV_UNLIKELY(__atomic_load_n(&grav_stw_req, __ATOMIC_RELAXED))) grav_stw_park();
 #endif
 }
 static inline void grav_release(void* o) {
@@ -668,6 +886,10 @@ static inline void grav_release(void* o) {
         return;
     }
     if (GRAV_OWNER(g) == grav_tid_) {                   /* the owner: non-atomic */
+        /* Its last reference while other threads hold some: listed before letting
+           go (after it, they may free it), as any release that leaves it alive. */
+        if (g->__local == 1 && GRAV_SH_COUNT(__atomic_load_n(&g->__shared, __ATOMIC_RELAXED)) > 0)
+            grav_maybe_candidate(g, o);
         if (--g->__local == 0) grav_merge_zero_local(o);
         else grav_maybe_candidate(g, o);
         return;
@@ -675,16 +897,20 @@ static inline void grav_release(void* o) {
     if (GRAV_OWNER(g) != 0) {                           /* non-owner of a biased object */
         /* dec_shared_dead may hand the object to the owner's merge queue and even
            free it (when the owner has exited), so `o` must not be touched again
-           here when it returns 0 -- no candidate buffering on this path. */
+           here when it returns 0: it is listed as a cycle candidate before, while
+           our reference keeps it alive, unless that is plainly the last one. */
+        if (grav_strong_guess(g) > 1) grav_maybe_candidate(g, o);
         if (grav_dec_shared_dead(o)) grav_obj_destroy(o);
         return;
     }
     /* Unbiased object (owner 0): its count lives in __shared and __local is
-       frozen, so the total decides as it did before biasing was introduced. */
+       frozen, so the total decides as it did before biasing was introduced. It is
+       listed as a candidate before the decrement, while our reference still keeps
+       it alive (after it, another thread may free it), when others hold it too. */
+    if (grav_strong_guess(g) > 1) grav_maybe_candidate(g, o);
     long long s = __atomic_sub_fetch(&g->__shared, GRAV_SH_ONE, __ATOMIC_ACQ_REL);
     long long strong = (long long)g->__local + GRAV_SH_COUNT(s);
     if (GRAV_UNLIKELY(strong == 0)) grav_obj_destroy(o);
-    else grav_maybe_candidate(g, o);
 #else
     long long v;
     if (GRAV_LIKELY(!grav_mt)) v = --g->__rc;
@@ -740,7 +966,7 @@ static void* grav_weak_load(void* o) {
 #if GRAV_BIASED
     struct GravObject* g = (struct GravObject*)o;
     if (GRAV_LIKELY(!grav_mt)) {
-        if ((g->__rc & (GRAV_RC_DEAD | GRAV_RC_GONE)) || grav_strong(o) <= 0) return 0;
+        if ((g->__rc & (GRAV_RC_DEAD | GRAV_RC_GONE | GRAV_RC_DOOMED)) || grav_strong(o) <= 0) return 0;
         g->__local++;
         return grav_autorelease(o);
     }
@@ -749,7 +975,7 @@ static void* grav_weak_load(void* o) {
     long long s = __atomic_load_n(&g->__shared, __ATOMIC_ACQUIRE);
     for (;;) {
         long long rcv = __atomic_load_n(&g->__rc, __ATOMIC_ACQUIRE);
-        if ((rcv & (GRAV_RC_DEAD | GRAV_RC_GONE)) ||
+        if ((rcv & (GRAV_RC_DEAD | GRAV_RC_GONE | GRAV_RC_DOOMED)) ||
             (long long)g->__local + GRAV_SH_COUNT(s) <= 0)
             return 0;
         if (__atomic_compare_exchange_n(&g->__shared, &s, s + GRAV_SH_ONE, 1,
@@ -1081,8 +1307,12 @@ static inline void grav_str_release_hdr(GravStrHdr* h) {
    a value struct with references (tag 2: its release function and bytes). */
 typedef struct GravBox { void (*rel)(void*); long long data[]; } GravBox;
 static size_t grav_gc_collect(void);
+static void grav_gc_check(void);
 static void grav_pool_drain_slow(size_t mark) {
-    if (GRAV_UNLIKELY(grav_gc_nroots >= grav_gc_threshold)) grav_gc_collect();
+#if GRAV_BIASED
+    if (GRAV_UNLIKELY(__atomic_load_n(&grav_stw_req, __ATOMIC_RELAXED))) grav_stw_park();   /* (a safe point) */
+#endif
+    if (GRAV_UNLIKELY(grav_gc_nroots >= grav_gc_threshold)) grav_gc_check();
     while (grav_pool_top > mark) {
         void* p = grav_pool[--grav_pool_top];
         uintptr_t tag = (uintptr_t)p & 3;
@@ -1192,8 +1422,74 @@ static void grav_gc_order(void** white, size_t nw) {
     for (size_t i = 0; i < np; i++) white[i] = post[np - 1 - i];
     free(post);
 }
+#if GRAV_BIASED
+/* With other threads stopped: their candidates (and ended threads') join ours. */
+static void grav_gc_take(void** from, size_t n) {
+    for (size_t i = 0; i < n; i++) {
+        if (!grav_gc_room()) {                          /* no room: forget it as a candidate */
+            long long* rc = &((struct GravObject*)from[i])->__rc;
+            *rc &= ~GRAV_RC_BUFFERED;
+            if ((*rc & GRAV_RC_GONE) && GRAV_RC_WEAKS(*rc) == 0) grav_obj_mem_free(from[i]);
+            continue;
+        }
+        grav_gc_roots[grav_gc_nroots++] = from[i];
+    }
+}
+static void grav_gc_gather(void) {
+    pthread_mutex_lock(&grav_brc_reglock);
+    for (GravBrc* b = grav_brc_reg; b; b = b->rnext) {
+        if (b == grav_brc || !b->gc_roots) continue;
+        grav_gc_take(*b->gc_roots, *b->gc_nroots);
+        *b->gc_nroots = 0;
+    }
+    grav_gc_take(grav_gc_orphans, grav_gc_norphans);
+    grav_gc_norphans = 0;
+    pthread_mutex_unlock(&grav_brc_reglock);
+}
+/* Every thread's next threshold: the pass's waste shared out, so that the
+   candidates of all of them together, not of each, pay for the next pass. */
+static void grav_gc_set_threshold(size_t wasted) {
+    pthread_mutex_lock(&grav_brc_reglock);
+    size_t n = 0;
+    for (GravBrc* b = grav_brc_reg; b; b = b->rnext) n++;
+    size_t t = n ? wasted * 2 / n : wasted * 2;
+    if (t < 10000) t = 10000;
+    for (GravBrc* b = grav_brc_reg; b; b = b->rnext) if (b->gc_collect_at) { *b->gc_collect_at = t; *b->gc_threshold = GRAV_GC_COMPACT_EVERY; }
+    pthread_mutex_unlock(&grav_brc_reglock);
+    grav_gc_collect_at = t; grav_gc_threshold = GRAV_GC_COMPACT_EVERY;
+}
+#endif
+/* After a statement, when this thread's list reached its threshold: compact it,
+   and collect when enough live candidates remain. */
+static void grav_gc_check(void) {
+    if (grav_gc_inside || grav_destroying) return;
+    grav_gc_compact();
+    if (grav_gc_nroots < grav_gc_collect_at) {
+        size_t next = grav_gc_nroots + GRAV_GC_COMPACT_EVERY;
+        grav_gc_threshold = grav_gc_collect_at < next ? grav_gc_collect_at : next;
+        return;
+    }
+    grav_gc_collect();
+}
 static size_t grav_gc_collect(void) {
-    if (grav_gc_running || __atomic_load_n(&grav_gc_others, __ATOMIC_ACQUIRE) || grav_destroying) return 0;
+#if GRAV_BIASED
+    if (grav_gc_inside || grav_destroying) return 0;
+    /* With other threads: stop them first (they may be at work on these objects). */
+    int world = __atomic_load_n(&grav_mt, __ATOMIC_ACQUIRE);
+    if (world) {
+        (void)grav_my_tid();                            /* (registered, so not waited for) */
+        if (!grav_stw_begin()) {
+            /* Not now: try again after as many more candidates. */
+            if (grav_gc_nroots >= grav_gc_collect_at) grav_gc_collect_at = grav_gc_nroots * 2;
+            grav_gc_threshold = grav_gc_nroots + GRAV_GC_COMPACT_EVERY;
+            return 0;
+        }
+        grav_gc_gather();
+    }
+#else
+    if (grav_gc_inside || __atomic_load_n(&grav_gc_others, __ATOMIC_ACQUIRE) || grav_destroying) return 0;
+#endif
+    grav_gc_inside = 1;
     grav_gc_running = 1;
     size_t k = 0;
     /* 1. Keep the live candidates; forget the rest (freeing the ones that died meanwhile). */
@@ -1247,6 +1543,22 @@ static size_t grav_gc_collect(void) {
        first), let go. */
     for (size_t i = 0; i < nw; i++) grav_gc_children(white[i], grav_gc_restore_child);
     for (size_t i = 0; i < nw; i++) GRAV_GC_STRONG_INC(white[i]);
+    size_t wasted = grav_gc_work > nw ? grav_gc_work - nw : 0;   /* traversed but still alive */
+    /* Nothing outside the garbage refers to it, but a weak reference could still
+       revive it once other threads run again: mark it first (disposing of it
+       does not list it as a candidate either). */
+    for (size_t i = 0; i < nw; i++) *grav_gc_rc(white[i]) |= GRAV_RC_DOOMED;
+#if GRAV_BIASED
+    if (world) {
+        /* Destructors run after the others resume (one may wait for a lock a
+           stopped thread holds). */
+        grav_gc_set_threshold(wasted);
+        grav_stw_end();
+    }
+#endif
+    /* The walk is over: what disposing of the garbage lets go of is listed again
+       (a live object it held may now be held only by another unlisted cycle). */
+    grav_gc_running = 0;
     for (size_t i = 0; i < nw; i++) grav_free_obj(white[i]);
     for (size_t i = 0; i < nw; i++) grav_release(white[i]);
     free(white);
@@ -1254,9 +1566,11 @@ static size_t grav_gc_collect(void) {
        collecting costs at most a constant per candidate (walking a long list
        that is still in use does not make every pass re-walk it). What a pass
        frees does not count against it: productive passes keep the pace. */
-    size_t wasted = grav_gc_work > nw ? grav_gc_work - nw : 0;   /* traversed but still alive */
-    grav_gc_threshold = wasted * 2 > 10000 ? wasted * 2 : 10000;
-    grav_gc_running = 0;
+#if GRAV_BIASED
+    if (!world)
+#endif
+    { grav_gc_collect_at = wasted * 2 > 10000 ? wasted * 2 : 10000; grav_gc_threshold = GRAV_GC_COMPACT_EVERY; }
+    grav_gc_inside = 0;
     return nw;
 }
 static void grav_autorelease_box(void (*rel)(void*), const void* v, size_t n) {
@@ -1273,6 +1587,9 @@ static void grav_thread_end(void) {
     /* Biased RC: merge anything other threads queued for us, then leave the
        registry so a later enqueuer merges our objects directly instead of
        looking for a thread that is gone. Loop in case more arrives mid-exit. */
+    /* What it still holds goes first, while a collector can still stop it:
+       after it leaves the registry it touches no object. */
+    grav_pool_drain(0);
     GravBrc* b = grav_brc;
     if (b) {
         for (;;) {
@@ -1284,6 +1601,26 @@ static void grav_thread_end(void) {
                 GravBrc** pp = &grav_brc_reg;
                 while (*pp && *pp != b) pp = &(*pp)->rnext;
                 if (*pp) *pp = b->rnext;
+                /* Its cycle candidates wait for the next collection. */
+                if (grav_gc_nroots) {
+                    size_t need = grav_gc_norphans + grav_gc_nroots;
+                    if (need > grav_gc_corphans) {
+                        size_t cap = grav_gc_corphans ? grav_gc_corphans : 1024;
+                        while (cap < need) cap *= 2;
+                        void** n = (void**)realloc(grav_gc_orphans, cap * sizeof(void*));
+                        if (n) { grav_gc_orphans = n; grav_gc_corphans = cap; }
+                    }
+                    if (need <= grav_gc_corphans) {
+                        memcpy(grav_gc_orphans + grav_gc_norphans, grav_gc_roots, grav_gc_nroots * sizeof(void*));
+                        grav_gc_norphans = need;
+                    } else {                            /* no room: they stop being candidates */
+                        for (size_t i = 0; i < grav_gc_nroots; i++) {
+                            long long old = __atomic_fetch_and(grav_gc_rc(grav_gc_roots[i]), ~GRAV_RC_BUFFERED, __ATOMIC_ACQ_REL);
+                            if ((old & GRAV_RC_GONE) && GRAV_RC_WEAKS(old) == 0) grav_obj_mem_free(grav_gc_roots[i]);
+                        }
+                    }
+                    grav_gc_nroots = 0;
+                }
                 pthread_mutex_unlock(&b->mu);
                 pthread_mutex_unlock(&grav_brc_reglock);
                 break;
@@ -1296,8 +1633,10 @@ static void grav_thread_end(void) {
         free(b);
         grav_brc = 0;
     }
-#endif /* GRAV_BIASED */
+    free(grav_gc_roots); grav_gc_roots = 0; grav_gc_cap = 0; grav_gc_nroots = 0;
+#else
     grav_pool_drain(0);
+#endif /* GRAV_BIASED */
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);  /* counted in Thread.start */
     free(grav_pool); grav_pool = 0; grav_pool_cap = 0;
     free(grav_dead); grav_dead = 0; grav_dead_cap = 0; grav_dead_n = 0;
@@ -2303,12 +2642,12 @@ static void grav_set_max_procs(int n) {
 }
 
 static void grav_task_exec(GravTask* t) {
-    pthread_mutex_lock(&t->mu);
+    grav_mutex_lock(&t->mu);
     if (t->state != 0) { pthread_mutex_unlock(&t->mu); return; }   /* someone else has it */
     t->state = 1;
     pthread_mutex_unlock(&t->mu);
 #if GRAV_BIASED
-    grav_brc_drain();   /* a safe point: merge anything queued for this thread */
+    grav_safepoint();   /* merge anything queued for this thread; stop for a collector */
 #endif
     /* Run under a handler of our own so an escaping exception is captured into
        the task instead of unwinding whatever this thread was doing. */
@@ -2326,7 +2665,7 @@ static void grav_task_exec(GravTask* t) {
         t->failed = 1;
     }
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);
-    pthread_mutex_lock(&t->mu);
+    grav_mutex_lock(&t->mu);
     t->state = 2;
     pthread_cond_broadcast(&t->cv);
     pthread_mutex_unlock(&t->mu);
@@ -2334,16 +2673,17 @@ static void grav_task_exec(GravTask* t) {
 
 static void* grav_worker(void* arg) {
     (void)arg;
+    grav_mutator_begin();   /* (tasks touch objects: a cycle collector must stop this thread too) */
     for (;;) {
-        pthread_mutex_lock(&grav_pool_mu);
-        while (!grav_q_head) pthread_cond_wait(&grav_pool_cv, &grav_pool_mu);
+        grav_mutex_lock(&grav_pool_mu);
+        while (!grav_q_head) grav_cond_wait(&grav_pool_cv, &grav_pool_mu);
         GravTask* t = grav_q_head;
         grav_q_head = t->next;
         if (!grav_q_head) grav_q_tail = 0;
         t->refs++; /* keeps free(future) from releasing it while we look at it */
         pthread_mutex_unlock(&grav_pool_mu);
         grav_task_exec(t);
-        pthread_mutex_lock(&grav_pool_mu);
+        grav_mutex_lock(&grav_pool_mu);
         t->refs--;
         pthread_cond_broadcast(&grav_refs_cv);
         pthread_mutex_unlock(&grav_pool_mu);
@@ -2358,7 +2698,7 @@ static GravTask* grav_spawn(GravTask* t, void (*run)(GravTask*), void* result) {
     pthread_mutex_init(&t->mu, 0);
     pthread_cond_init(&t->cv, 0);
     int limit = grav_max_procs();
-    pthread_mutex_lock(&grav_pool_mu);
+    grav_mutex_lock(&grav_pool_mu);
     t->allNext = grav_all_tasks;
     grav_all_tasks = t;
     if (grav_q_tail) grav_q_tail->next = t; else grav_q_head = t;
@@ -2385,12 +2725,12 @@ static GravTask* grav_spawn(GravTask* t, void (*run)(GravTask*), void* result) {
 static void* grav_await(GravTask* t) {
     if (!t) grav_panic("await on a null future");
     grav_task_exec(t);
-    pthread_mutex_lock(&t->mu);
-    while (t->state != 2) pthread_cond_wait(&t->cv, &t->mu);
+    grav_mutex_lock(&t->mu);
+    while (t->state != 2) grav_cond_wait(&t->cv, &t->mu);
     t->awaited = 1;
     pthread_mutex_unlock(&t->mu);
 #if GRAV_BIASED
-    grav_brc_drain();   /* a safe point: merge objects a worker queued for us */
+    grav_safepoint();   /* merge objects a worker queued for us; stop for a collector */
 #endif
     if (t->failed) {
         grav_exc_restore(t->exc);
@@ -2406,10 +2746,10 @@ static void* grav_await(GravTask* t) {
 static void grav_task_free(GravTask* t) {
     if (!t) return;
     grav_task_exec(t);
-    pthread_mutex_lock(&t->mu);
-    while (t->state != 2) pthread_cond_wait(&t->cv, &t->mu);
+    grav_mutex_lock(&t->mu);
+    while (t->state != 2) grav_cond_wait(&t->cv, &t->mu);
     pthread_mutex_unlock(&t->mu);
-    pthread_mutex_lock(&grav_pool_mu);
+    grav_mutex_lock(&grav_pool_mu);
     for (GravTask** p = &grav_all_tasks; *p; p = &(*p)->allNext)
         if (*p == t) { *p = t->allNext; break; }
     /* A task run by its awaiter may still be queued: unlink it so no worker
@@ -2421,7 +2761,7 @@ static void grav_task_free(GravTask* t) {
         if (grav_q_tail == q) grav_q_tail = prev;
         break;
     }
-    while (t->refs > 0) pthread_cond_wait(&grav_refs_cv, &grav_pool_mu); /* a worker still holds it */
+    while (t->refs > 0) grav_cond_wait(&grav_refs_cv, &grav_pool_mu); /* a worker still holds it */
     pthread_mutex_unlock(&grav_pool_mu);
     pthread_mutex_destroy(&t->mu);
     pthread_cond_destroy(&t->cv);
@@ -2432,9 +2772,9 @@ static void grav_task_free(GravTask* t) {
 
 static int grav_pending_tasks(void) {
     int n = 0;
-    pthread_mutex_lock(&grav_pool_mu);
+    grav_mutex_lock(&grav_pool_mu);
     for (GravTask* t = grav_all_tasks; t; t = t->allNext) {
-        pthread_mutex_lock(&t->mu);
+        grav_mutex_lock(&t->mu);
         if (t->state != 2) n++;
         pthread_mutex_unlock(&t->mu);
     }
@@ -2446,18 +2786,18 @@ static int grav_pending_tasks(void) {
    nobody observed, like an uncaught exception. */
 static void grav_join_all(void) {
     for (;;) {
-        pthread_mutex_lock(&grav_pool_mu);
+        grav_mutex_lock(&grav_pool_mu);
         GravTask* open = 0;
         for (GravTask* t = grav_all_tasks; t && !open; t = t->allNext) {
-            pthread_mutex_lock(&t->mu);
+            grav_mutex_lock(&t->mu);
             if (t->state != 2) open = t;
             pthread_mutex_unlock(&t->mu);
         }
         pthread_mutex_unlock(&grav_pool_mu);
         if (!open) break;
         grav_task_exec(open);
-        pthread_mutex_lock(&open->mu);
-        while (open->state != 2) pthread_cond_wait(&open->cv, &open->mu);
+        grav_mutex_lock(&open->mu);
+        while (open->state != 2) grav_cond_wait(&open->cv, &open->mu);
         pthread_mutex_unlock(&open->mu);
     }
     for (GravTask* t = grav_all_tasks; t; t = t->allNext) {

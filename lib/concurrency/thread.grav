@@ -43,21 +43,22 @@ namespace std.concurrency {
         return j;
     }
     static void grav_join_drop(GravJoin* j, int finished) {
-        pthread_mutex_lock(&j->mu);
+        grav_mutex_lock(&j->mu);
         if (finished) { j->done = 1; pthread_cond_broadcast(&j->cv); }
         int left = --j->refs;
         pthread_mutex_unlock(&j->mu);
         if (left == 0) { pthread_mutex_destroy(&j->mu); pthread_cond_destroy(&j->cv); free(j); }
     }
     static void grav_join_wait(GravJoin* j) {
-        pthread_mutex_lock(&j->mu);
-        while (!j->done) pthread_cond_wait(&j->cv, &j->mu);
+        grav_mutex_lock(&j->mu);
+        while (!j->done) grav_cond_wait(&j->cv, &j->mu);
         pthread_mutex_unlock(&j->mu);
     }
     typedef struct { void (*run)(void*); void* obj; GravJoin* j; } GravThreadStart;
     static void* grav_thread_tramp(void* p) {
         GravThreadStart s = *(GravThreadStart*)p;
         free(p);
+        grav_mutator_begin();                          /* (before touching an object: a cycle collector stops it too) */
         s.run(s.obj);
         grav_thread_end();
         grav_join_drop(s.j, 1);                        /* finished: wake join() */
@@ -88,27 +89,27 @@ namespace std.concurrency {
             dl.tv_nsec += (ms % 1000) * 1000000L;
             if (dl.tv_nsec >= 1000000000L) { dl.tv_sec++; dl.tv_nsec -= 1000000000L; }
         }
-        pthread_mutex_lock(&c->mu);
+        grav_mutex_lock(&c->mu);
         int ok = 1;
         while (c->n > 0) {
-            if (ms < 0) pthread_cond_wait(&c->cv, &c->mu);
-            else if (pthread_cond_timedwait(&c->cv, &c->mu, &dl) == ETIMEDOUT) { ok = c->n <= 0; break; }
+            if (ms < 0) grav_cond_wait(&c->cv, &c->mu);
+            else if (grav_cond_timedwait(&c->cv, &c->mu, &dl) == ETIMEDOUT) { ok = c->n <= 0; break; }
         }
         pthread_mutex_unlock(&c->mu);
         return ok;
     }
     static void grav_counter_add(GravCounter* c, long long d) {
-        pthread_mutex_lock(&c->mu);
+        grav_mutex_lock(&c->mu);
         c->n += d;
         pthread_cond_broadcast(&c->cv);
         pthread_mutex_unlock(&c->mu);
     }
     /* Semaphore: take one permit, waiting while there are none. */
     static int grav_counter_take(GravCounter* c, int block) {
-        pthread_mutex_lock(&c->mu);
+        grav_mutex_lock(&c->mu);
         while (c->n <= 0) {
             if (!block) { pthread_mutex_unlock(&c->mu); return 0; }
-            pthread_cond_wait(&c->cv, &c->mu);
+            grav_cond_wait(&c->cv, &c->mu);
         }
         c->n--;
         pthread_mutex_unlock(&c->mu);
@@ -241,7 +242,7 @@ namespace std.concurrency {
         public fn isStarted() -> bool { return self.started; }
 
         // Pauses the calling thread for `ms` milliseconds.
-        static fn sleepMs(ms: int) { %{ grav_safepoint(); if (ms > 0) { struct timespec grav_t; grav_t.tv_sec = (time_t)(ms / 1000); grav_t.tv_nsec = (long)(ms % 1000) * 1000000L; while (nanosleep(&grav_t, &grav_t) != 0) {} } %}; }
+        static fn sleepMs(ms: int) { %{ grav_safepoint(); if (ms > 0) { struct timespec grav_t; grav_t.tv_sec = (time_t)(ms / 1000); grav_t.tv_nsec = (long)(ms % 1000) * 1000000L; grav_blocking_enter(); while (nanosleep(&grav_t, &grav_t) != 0) {} grav_blocking_leave(); } %}; }
         // Give other threads a chance to run.
         static fn yieldNow() { %{ sched_yield(); %}; }
         // An id for the calling thread.
@@ -319,9 +320,9 @@ namespace std.concurrency {
         }
         destructor() { %{ pthread_rwlock_destroy((pthread_rwlock_t*)self->h); free(self->h); %}; }
         // Waits for shared (read) access.
-        public fn readLock() { %{ pthread_rwlock_rdlock((pthread_rwlock_t*)self->h); %}; }
+        public fn readLock() { %{ if (pthread_rwlock_tryrdlock((pthread_rwlock_t*)self->h) != 0) { grav_blocking_enter(); pthread_rwlock_rdlock((pthread_rwlock_t*)self->h); grav_blocking_leave(); } %}; }
         // Waits for exclusive (write) access.
-        public fn writeLock() { %{ pthread_rwlock_wrlock((pthread_rwlock_t*)self->h); %}; }
+        public fn writeLock() { %{ if (pthread_rwlock_trywrlock((pthread_rwlock_t*)self->h) != 0) { grav_blocking_enter(); pthread_rwlock_wrlock((pthread_rwlock_t*)self->h); grav_blocking_leave(); } %}; }
         // Releases the read or write access.
         public fn unlock() { %{ pthread_rwlock_unlock((pthread_rwlock_t*)self->h); %}; }
         // Runs `body` with read access (released even when body throws).

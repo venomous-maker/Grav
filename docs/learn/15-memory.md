@@ -153,9 +153,13 @@ free a
 collected 2
 ```
 
-The collector only runs while no other threads or async tasks are working with
-objects, and the destructors of a cycle run in no particular order. When you know
-which reference "points back", you can avoid the cycle altogether.
+With other threads running, the collector stops them for a moment first, each
+at its next safe point: a turn of a server's loop, a wait for a lock, a
+connection, a channel or a sleep, or the end of a statement. If one does not stop
+within 50 ms (a long call into C, a database query), it lets them all go and tries
+again later. The destructors of a cycle run in no particular order, after the
+other threads are running again. When you know which reference "points back", you
+can avoid the cycle altogether.
 
 ### Weak fields
 

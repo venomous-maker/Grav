@@ -27,13 +27,13 @@ namespace std.concurrency {
     #include <stdint.h>
     // Waits on the pool's condition for up to ms (forever when ms < 0); 0 on time-out.
     static int grav_pool_wait(GravSync* s, long long ms) {
-        if (ms < 0) { pthread_cond_wait(&s->notEmpty, &s->mu); return 1; }
+        if (ms < 0) { grav_cond_wait(&s->notEmpty, &s->mu); return 1; }
         struct timespec t;
         clock_gettime(CLOCK_REALTIME, &t);
         t.tv_sec += (time_t)(ms / 1000);
         t.tv_nsec += (long)(ms % 1000) * 1000000L;
         if (t.tv_nsec >= 1000000000L) { t.tv_sec++; t.tv_nsec -= 1000000000L; }
-        return pthread_cond_timedwait(&s->notEmpty, &s->mu, &t) != ETIMEDOUT;
+        return grav_cond_timedwait(&s->notEmpty, &s->mu, &t) != ETIMEDOUT;
     }
     %}
 
@@ -279,7 +279,7 @@ namespace std.concurrency {
         }
 
         // ── internals ────────────────────────────────────────────────────────
-        private fn lock() { %{ pthread_mutex_lock(&((GravSync*)self->h)->mu); %}; }
+        private fn lock() { %{ grav_mutex_lock(&((GravSync*)self->h)->mu); %}; }
         private fn unlock() { %{ pthread_mutex_unlock(&((GravSync*)self->h)->mu); %}; }
         private fn signalLocked() { if (self.waiters > 0) { %{ pthread_cond_signal(&((GravSync*)self->h)->notEmpty); %}; } }
         // Closes idle items past the timeout (the oldest are at the front). Called locked;

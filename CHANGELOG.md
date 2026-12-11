@@ -12,6 +12,22 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- **Cycles are collected in programs with threads.** The cycle collector ran
+  only while a program had one thread, so a server kept every reference cycle a
+  request left behind (two objects that refer to each other: about 750 bytes a
+  request in a test, 600 MB after 800,000). It now stops the other threads for
+  a moment, each at its next safe point (a turn of an HTTP loop, a wait for a
+  lock, a connection, a channel or a sleep, the end of a statement), collects,
+  and runs the garbage's destructors after they resume. A thread that does not
+  stop within 50 ms (a long call into C) makes it let them go and try later.
+  The test server stays at 61 MB; a route without cycles is as fast as before.
+- The collector also lists what freeing a cycle lets go of: a live object held
+  by that cycle and by another one was never collected afterwards.
+- Each thread compacts its list of candidates every 4,096 entries, freeing the
+  ones that died since: a collection, which stops every thread, comes only when
+  enough live candidates remain (with Apogee Telescope on, the CRM stays at
+  77 MB, where it grew past 137 MB).
+
 - An HTTP server no longer keeps about 5 KB of every connection it closed (an
   Apogee app behind a proxy that opens one per request: 450 MB per 90,000).
   The thread accepting connections owns them, and it waits in `accept()`,

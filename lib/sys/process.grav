@@ -156,7 +156,7 @@ namespace std.sys {
             return out;
         }
         // Pauses for `ms` milliseconds.
-        static fn sleepMs(ms: int) { %{ if (ms > 0) { struct timespec grav_t; grav_t.tv_sec = (time_t)(ms / 1000); grav_t.tv_nsec = (long)(ms % 1000) * 1000000L; while (nanosleep(&grav_t, &grav_t) != 0) {} } %}; }
+        static fn sleepMs(ms: int) { %{ if (ms > 0) { struct timespec grav_t; grav_t.tv_sec = (time_t)(ms / 1000); grav_t.tv_nsec = (long)(ms % 1000) * 1000000L; grav_blocking_enter(); while (nanosleep(&grav_t, &grav_t) != 0) {} grav_blocking_leave(); } %}; }
         // Ends the program with an exit status.
         static fn exit(code: int) { exit(code); }
 

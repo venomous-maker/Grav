@@ -21,7 +21,7 @@ namespace std.sys {
     static void grav_sleep_ms(long long ms) {
         if (ms <= 0) return;
         struct timespec t; t.tv_sec = (time_t)(ms / 1000); t.tv_nsec = (long)(ms % 1000) * 1000000L;
-        while (nanosleep(&t, &t) != 0) {}
+        grav_blocking_enter(); while (nanosleep(&t, &t) != 0) {} grav_blocking_leave();
     }
     %}
 

@@ -152,3 +152,47 @@ test "receiving from a channel is a safe point" {
     worker.join()
     assertEq(seen.get(), 1)
 }
+
+// Cycles made while other threads run are collected: the collector stops the
+// others at their safe points (a server's loops, a lock, a wait) for the moment
+// it needs. (It used to run only while a program had one thread, so a server
+// kept every cycle a request left behind.)
+class Ring {
+    static freed: AtomicInt = new AtomicInt(0)
+    public next: Ring = null
+    destructor() { Ring.freed.increment() }
+}
+fn makeRings(n: int) {
+    for (i in 0..n) {
+        let a = new Ring()
+        let b = new Ring()
+        a.next = b
+        b.next = a
+    }
+}
+test "cycles are collected while other threads wait" {
+    let go = new CountDownLatch(1)
+    let waiting = new Array<Thread>()
+    for (i in 0..3) { waiting.push(Thread.spawn("waiting", fn() { go.wait() })) }
+    let before = Ring.freed.get()
+    makeRings(1000)
+    GC.collect()
+    let freed = Ring.freed.get() - before
+    go.countDown()
+    for (t in waiting) { t.join() }
+    assertEq(freed, 2000)
+}
+test "a busy thread's cycles are collected before it ends" {
+    let seen = new AtomicInt(-1)
+    let other = new CountDownLatch(1)
+    let idle = Thread.spawn("idle", fn() { other.wait() })
+    let before = Ring.freed.get()
+    let busy = Thread.spawn("busy", fn() {
+        makeRings(50000)                            // far more candidates than one pass waits for
+        seen.set(Ring.freed.get() - before)
+    })
+    busy.join()
+    other.countDown()
+    idle.join()
+    assert(seen.get() >= 50000, "freed ${seen.get()} of 100000")
+}

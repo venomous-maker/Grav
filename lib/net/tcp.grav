@@ -201,9 +201,9 @@ namespace std.net {
         struct sockaddr_storage ss; socklen_t sl = sizeof ss;
         int c;
 #ifdef __linux__
-        do { c = accept4(fd, (struct sockaddr*)&ss, &sl, SOCK_CLOEXEC); } while (c < 0 && (errno == EINTR || errno == ECONNABORTED));
+        grav_blocking_enter(); do { c = accept4(fd, (struct sockaddr*)&ss, &sl, SOCK_CLOEXEC); } while (c < 0 && (errno == EINTR || errno == ECONNABORTED)); grav_blocking_leave();
 #else
-        do { c = accept(fd, (struct sockaddr*)&ss, &sl); } while (c < 0 && (errno == EINTR || errno == ECONNABORTED));
+        grav_blocking_enter(); do { c = accept(fd, (struct sockaddr*)&ss, &sl); } while (c < 0 && (errno == EINTR || errno == ECONNABORTED)); grav_blocking_leave();
         if (c >= 0) fcntl(c, F_SETFD, FD_CLOEXEC);
 #endif
         if (c >= 0) *peer = grav_addr_text((struct sockaddr*)&ss);
@@ -240,7 +240,7 @@ namespace std.net {
         grav_sock_room(s);
         ssize_t n;
         if (s->tls) n = s->tlsRead(s, s->buf + s->len, s->cap - s->len);
-        else do { n = recv(s->fd, s->buf + s->len, (size_t)(s->cap - s->len), 0); } while (n < 0 && errno == EINTR);
+        else { grav_blocking_enter(); do { n = recv(s->fd, s->buf + s->len, (size_t)(s->cap - s->len), 0); } while (n < 0 && errno == EINTR); grav_blocking_leave(); }
         if (n > 0) { s->len += (int)n; return 1; }
         if (n == 0) { s->eof = 1; return 0; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) s->timedOut = 1;

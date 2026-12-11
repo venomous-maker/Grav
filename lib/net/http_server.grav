@@ -91,7 +91,9 @@ namespace std.net {
     static int grav_http_poll_wait(int ep, int* fds, int max, int ms) {
     #ifdef GRAV_HTTP_POLL
         struct epoll_event ev[256];
+        grav_blocking_enter();                            /* (a cycle collector need not wait for this loop) */
         int n = epoll_wait(ep, ev, max < 256 ? max : 256, ms);
+        grav_blocking_leave();
         for (int i = 0; i < n; i++) fds[i] = ev[i].data.fd;
         return n < 0 ? 0 : n;
     #else
