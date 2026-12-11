@@ -351,6 +351,7 @@ namespace std.net {
                 conn = TcpStream.connect(host, port, timeoutMs);
                 conn.setTimeoutMs(timeoutMs);
             }
+            conn.setNoDelay(true);                  // (frames are small writes: Nagle would hold them for an ACK)
             let c = new Http2Client(conn, (tls && port == 443) || (!tls && port == 80) ? host : host + ":" + str(port), tls ? "https" : "http");
             c.start();
             return c;
