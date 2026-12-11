@@ -256,7 +256,8 @@ An HTTP/1.1 server with a router.
 - `headerTimeoutMs: int` — A request's line and headers (and an https connection's handshake) must arrive within this many milliseconds of their first byte; slower ones are answered 408 and closed.
 - `maxConnections: int` — At most this many connections at once; more are answered 503 and closed. 0 (the default): as many as the process may open files for, less a few for its own use; serving raises the soft limit to the hard one.
 - `maxRequestsPerConnection: int` — Requests served on one connection before it is closed (0 = no limit).
-- `compressMinBytes: int` — Responses at least this large (bytes) are gzip-compressed for clients that accept it; 0 turns compression off (see compress).
+- `compressMinBytes: int` — Responses at least this large (bytes) are compressed for clients that accept it; 0 turns compression off (see compress).
+- `encodings: Array<string>` — The codings responses are compressed with, best first: the first one the client accepts (and whose library could be loaded) is used. By default "zstd" (fastest, and small), "br" (Brotli: smallest, slower) and "gzip".
 - `recoverPanics: bool` — A panic in a handler (or middleware, or WebSocket handler) is recovered: the client gets a 500, the panic is logged, and the server keeps running. false: panics on this server's threads stop the program. Panic.setRecovery(false) turns recovery off everywhere.
 - `requestTimeoutMs: int` — A request's context (req.context()) ends this many milliseconds after the handler first asks for it; 0 (the default): no deadline of its own.
 
@@ -279,7 +280,7 @@ An HTTP/1.1 server with a router.
 - `fn onError(h: fn(HttpRequest, string) -> HttpResponse) -> HttpServer` — Builds the response when a handler throws (gets the error's description).
 - `fn cors(policy: Cors) -> HttpServer` — Applies a CORS policy to every route; returns this server.
 - `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` (with "..") get 404. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
-- `fn compress(on: bool) -> HttpServer` — gzip-compresses text, JSON and other compressible responses of 1 KiB or more for clients that send Accept-Encoding: gzip; returns this server.
+- `fn compress(on: bool) -> HttpServer` — Compresses text, JSON and other compressible responses of 1 KiB or more for clients that accept it (Accept-Encoding: zstd, br or gzip; see encodings); returns this server.
 - `fn logRequests(on: bool) -> HttpServer` — Print one line per request ("GET /path -> 200 (1.2 ms)").
 - `fn withPanicRecovery(on: bool) -> HttpServer` — Whether a panic in a handler is answered with a 500 instead of stopping the server (on by default).
 - `fn listen(host: string, port: int)` — Serve on host:port, blocking until stop().

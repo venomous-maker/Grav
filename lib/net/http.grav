@@ -22,6 +22,7 @@ import "../text/convert.grav"
 import "../text/strbuf.grav"
 import "../data/bytes.grav"
 import "../data/json.grav"
+import "../data/compress.grav"
 import "../data/encoding.grav"
 import "tcp.grav"
 import "url.grav"
@@ -1108,6 +1109,38 @@ namespace std.net {
                 if (t == coding || t == "*") { return Headers.param(part, "q") != "0" && Headers.param(part, "q") != "0.0"; }
             }
             return false;
+        }
+        // Whether this process can compress with a content coding ("zstd", "br",
+        // "gzip", "deflate": its library could be loaded).
+        static fn canEncode(coding: string) -> bool {
+            if (coding == "zstd") { return Zstd.available(); }
+            if (coding == "br") { return Brotli.available(); }
+            if (coding == "gzip" || coding == "x-gzip" || coding == "deflate") { return Compress.available(); }
+            return false;
+        }
+        // `body` compressed with a content coding (canEncode first), at the level
+        // that suits compressing on the fly: zstd 3, Brotli 4, gzip 5.
+        static fn encode(coding: string, body: Bytes) -> Bytes {
+            if (coding == "zstd") { return Zstd.compress(body, 3); }
+            if (coding == "br") { return Brotli.compress(body, 4); }
+            if (coding == "gzip" || coding == "x-gzip") { return Compress.gzip(body, 5); }
+            if (coding == "deflate") { return Compress.deflate(body, 5); }
+            throw new ValueError("unknown content coding '" + coding + "'");
+        }
+        // A body in a content coding, decoded (ValueError past `maxBytes`, or when corrupt).
+        static fn decode(coding: string, body: Bytes, maxBytes: int) -> Bytes {
+            if (coding == "zstd") { return Zstd.decompress(body, maxBytes); }
+            if (coding == "br") { return Brotli.decompress(body, maxBytes); }
+            if (coding == "gzip" || coding == "x-gzip" || coding == "deflate") { return Compress.decompress(body, maxBytes); }
+            throw new ValueError("unknown content coding '" + coding + "'");
+        }
+        // The Accept-Encoding this process can decode ("" with no library).
+        static fn decodable() -> string {
+            let out = new Array<string>();
+            if (Compress.available()) { out.push("gzip"); out.push("deflate"); }
+            if (Brotli.available()) { out.push("br"); }
+            if (Zstd.available()) { out.push("zstd"); }
+            return Str.join(out, ", ");
         }
         // Today's date in HTTP format ("Tue, 15 Nov 1994 08:12:31 GMT").
         static fn date() -> string { return %{ grav_http_date() %} as string; }

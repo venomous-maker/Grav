@@ -1,0 +1,10 @@
+running 8 tests
+  ok    both libraries load
+  ok    round trips at every level, and on data that does not compress
+  ok    bad levels are refused
+  ok    the size limit stops a decompression bomb
+  ok    corrupt and truncated input throw ValueError
+  ok    zstd frames one after another decompress as one
+  ok    the server compresses with the best coding the client accepts
+  ok    the client decodes each coding, within its limit
+result: 8 passed, 0 failed

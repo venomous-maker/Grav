@@ -443,6 +443,10 @@ Reading and writing HTTP messages on a TcpStream (shared by server and client).
 - `static fn writeMessage(conn: TcpStream, firstLine: string, headers: Headers, body: Bytes)` — Writes the head and a body in one go (one packet for small messages).
 - `static fn isCompressible(contentType: string) -> bool` — Whether a Content-Type is worth compressing (text, JSON, JavaScript, XML, SVG, WASM).
 - `static fn acceptsEncoding(acceptEncoding: string, coding: string) -> bool` — Whether an Accept-Encoding value allows `coding` ("gzip"), honouring q=0.
+- `static fn canEncode(coding: string) -> bool` — Whether this process can compress with a content coding ("zstd", "br", "gzip", "deflate": its library could be loaded).
+- `static fn encode(coding: string, body: Bytes) -> Bytes` — `body` compressed with a content coding (canEncode first), at the level that suits compressing on the fly: zstd 3, Brotli 4, gzip 5.
+- `static fn decode(coding: string, body: Bytes, maxBytes: int) -> Bytes` — A body in a content coding, decoded (ValueError past `maxBytes`, or when corrupt).
+- `static fn decodable() -> string` — The Accept-Encoding this process can decode ("" with no library).
 - `static fn date() -> string` — Today's date in HTTP format ("Tue, 15 Nov 1994 08:12:31 GMT").
 
 <!-- api:end -->

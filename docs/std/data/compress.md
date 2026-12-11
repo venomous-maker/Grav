@@ -48,7 +48,56 @@ the data decompresses to more than the limit
 - Corrupt or truncated input throws `ValueError` saying which. Without zlib,
   `Compress.available()` is false and the calls throw `StateError`.
 - [`HttpServer.compress(true)`](../net/http_server.md) and
-  [`HttpClient`](../net/http_client.md) use this for HTTP compression.
+  [`HttpClient`](../net/http_client.md) use this for HTTP compression, with
+  Brotli and zstd below.
+
+## Brotli and zstd
+
+`Brotli` and `Zstd` are separate libraries (libbrotli, libzstd), loaded the
+first time they are used; each class's `available()` says whether it could be.
+
+```grav
+import "std"
+
+fn main() {
+    let page = Bytes.fromString(Str.repeat("<li class=\"item\">an item</li>\n", 400))
+    if (Brotli.available() && Zstd.available()) {
+        let br = Brotli.compress(page)
+        let zs = Zstd.compress(page)
+        print("${page.size()} bytes: gzip ${Compress.gzip(page).size()}, br ${br.size()}, zstd ${zs.size()}")
+        print("${Brotli.decompress(br).size()} ${Zstd.decompress(zs).size()} ${Zstd.isZstd(zs)}")
+        try {
+            Zstd.decompress(zs, 1000)
+        } catch (e: ValueError) {
+            print(e.message())
+        }
+    }
+}
+```
+
+Output:
+
+```text
+12000 bytes: gzip 98, br 34, zstd 46
+12000 12000 true
+the data decompresses to more than the limit
+```
+
+- **Zstd** (`zstd`): `compress(data[, level])`, `decompress(data[, maxBytes])`.
+  Levels run from 1 (fastest) to 19 (smallest; up to 22 needs much more
+  memory), with 3 the default; negative levels are faster still. It is several
+  times faster than gzip and usually smaller. Frames written one after another
+  decompress as one.
+- **Brotli** (`br`): `compress(data[, quality])`, `decompress(data[, maxBytes])`.
+  Quality runs from 0 to 11, with 5 the default. Brotli is the smallest of the
+  three for text, but slower to compress than gzip.
+- **Limits.** `decompress` stops with `ValueError` past `maxBytes` (1 GiB by
+  default), and on corrupt or truncated input.
+- **HTTP.** A server with `compress(true)` answers with the first of
+  `server.encodings` the client accepts: `zstd` (level 3), then `br` (quality
+  4), then `gzip` (level 5). `HttpClient` asks for every coding it can decode.
+  On a 33 KB JSON response, zstd took a quarter of gzip's time for 20% fewer
+  bytes; Brotli took about twice gzip's time for 28% fewer.
 
 ## Streams
 
@@ -169,5 +218,36 @@ Members written one after another read as one stream.
 
 - `fn read(max: int = 65536) -> Bytes` — Up to `max` bytes of the original; empty at the end. ValueError on bad data.
 - `fn readAll() -> Bytes` — Everything left, at once.
+
+### class Brotli
+
+Brotli compression (RFC 7932), using the system's libbrotli: smaller than
+gzip for text, and what browsers ask for as `br`.
+
+  let packed = Brotli.compress(Bytes.fromString(page))
+  let back = Brotli.decompress(packed)
+
+**Static members**
+
+- `static fn available() -> bool` — Whether libbrotli could be loaded.
+- `static fn libraryVersion() -> string` — The library's version ("1.1.0").
+- `static fn compress(data: Bytes, quality: int = 5) -> Bytes` — Compresses at quality 0 (fastest) to 11 (smallest, and slow); 5 by default, about as fast as gzip and smaller.
+- `static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes` — Decompresses; ValueError when the data is corrupt, or would come to more than `maxBytes` (1 GiB by default).
+
+### class Zstd
+
+Zstandard compression (RFC 8878), using the system's libzstd: fast at
+every level, and smaller than gzip.
+
+  let packed = Zstd.compress(Bytes.fromString(log))
+  let back = Zstd.decompress(packed)
+
+**Static members**
+
+- `static fn available() -> bool` — Whether libzstd could be loaded.
+- `static fn libraryVersion() -> string` — The library's version ("1.5.7").
+- `static fn compress(data: Bytes, level: int = 3) -> Bytes` — Compresses at `level`: 1 (fastest) to 19 (smallest; up to 22 uses much more memory), 3 by default. Negative levels are faster still.
+- `static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes` — Decompresses (several frames one after another too); ValueError when the data is corrupt, or would come to more than `maxBytes` (1 GiB by default).
+- `static fn isZstd(data: Bytes) -> bool` — Whether the data starts like a zstd frame.
 
 <!-- api:end -->

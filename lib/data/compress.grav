@@ -1,6 +1,6 @@
 // lib/data/compress.grav — gzip, zlib and raw deflate compression (whole, or
-// streamed with GzipWriter and GzipReader), using the
-// system's zlib.
+// streamed with GzipWriter and GzipReader), using the system's zlib; Brotli and
+// Zstandard (Brotli, Zstd), using libbrotli and libzstd.
 //
 //   let packed = Compress.gzip(Bytes.fromString(Str.repeat("hello ", 1000)))
 //   print(packed.size())                          // a few dozen bytes
@@ -472,6 +472,302 @@ namespace std.data {
             let p = b.rawData();
             let n = b.size();
             %{ grav_zs_feed((GravZS*)self->zs, p, n); %};
+        }
+    }
+
+    %{
+    /* ── Brotli and zstd: loaded the first time they are used ─────────────── */
+    static struct {
+        int (*encCompress)(int, int, int, size_t, const unsigned char*, size_t*, unsigned char*);
+        size_t (*encMaxSize)(size_t);
+        unsigned int (*encVersion)(void);
+        void* (*decCreate)(void*, void*, void*);
+        int (*decStream)(void*, size_t*, const unsigned char**, size_t*, unsigned char**, size_t*);
+        void (*decDestroy)(void*);
+    } grav_br;
+    static int grav_br_ok = 0;
+    static pthread_once_t grav_br_once = PTHREAD_ONCE_INIT;
+    static void* grav_dlopen_any(const char* const* names) {
+        void* h = 0;
+        for (int i = 0; names[i] && !h; i++) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
+        return h;
+    }
+    static void grav_br_load(void) {
+        static const char* const enc[] = { "libbrotlienc.so.1", "libbrotlienc.so", "libbrotlienc.1.dylib", "libbrotlienc.dylib", 0 };
+        static const char* const dec[] = { "libbrotlidec.so.1", "libbrotlidec.so", "libbrotlidec.1.dylib", "libbrotlidec.dylib", 0 };
+        void* e = grav_dlopen_any(enc);
+        void* d = grav_dlopen_any(dec);
+        if (!e || !d) return;
+        *(void**)&grav_br.encCompress = dlsym(e, "BrotliEncoderCompress");
+        *(void**)&grav_br.encMaxSize = dlsym(e, "BrotliEncoderMaxCompressedSize");
+        *(void**)&grav_br.encVersion = dlsym(e, "BrotliEncoderVersion");
+        *(void**)&grav_br.decCreate = dlsym(d, "BrotliDecoderCreateInstance");
+        *(void**)&grav_br.decStream = dlsym(d, "BrotliDecoderDecompressStream");
+        *(void**)&grav_br.decDestroy = dlsym(d, "BrotliDecoderDestroyInstance");
+        grav_br_ok = grav_br.encCompress && grav_br.encMaxSize && grav_br.encVersion &&
+                     grav_br.decCreate && grav_br.decStream && grav_br.decDestroy;
+    }
+    static int grav_br_ready(void) { pthread_once(&grav_br_once, grav_br_load); return grav_br_ok; }
+
+    /* A buffer too big for what it holds is given back (beyond 64 KB of waste). */
+    static unsigned char* grav_cz_trim(unsigned char* out, size_t len, size_t* cap) {
+        if (*cap - len > 65536 && *cap - len > *cap / 4) {
+            unsigned char* t = (unsigned char*)realloc(out, len ? len : 1);
+            if (t) { out = t; *cap = len ? len : 1; }
+        }
+        return out;
+    }
+    static unsigned char* grav_br_pack(const unsigned char* in, long long n, int quality, long long* outLen, long long* outCap, const char** err) {
+        size_t cap = grav_br.encMaxSize((size_t)n);
+        if (cap == 0) cap = (size_t)n + (size_t)n / 2 + 1024;
+        unsigned char* out = (unsigned char*)malloc(cap);
+        if (!out) abort();
+        size_t len = cap;
+        /* The window no bigger than the input (10..24 bits): a small input then
+           costs no 4 MB window. Generic mode. */
+        int lgwin = 10;
+        while (lgwin < 24 && ((long long)1 << lgwin) - 16 < n) lgwin++;
+        if (!grav_br.encCompress(quality, lgwin, 0, (size_t)n, in, &len, out)) { free(out); *err = "brotli compression failed"; return 0; }
+        out = grav_cz_trim(out, len, &cap);
+        *outLen = (long long)len; *outCap = (long long)cap;
+        return out;
+    }
+    static unsigned char* grav_br_unpack(const unsigned char* in, long long n, long long limit, long long* outLen, long long* outCap, const char** err) {
+        void* st = grav_br.decCreate(0, 0, 0);
+        if (!st) abort();
+        size_t cap = n < 1024 ? 4096 : (size_t)n * 4;
+        if (limit > 0 && cap > (size_t)limit + 1) cap = (size_t)limit + 1;
+        unsigned char* out = (unsigned char*)malloc(cap);
+        if (!out) abort();
+        const unsigned char* next_in = in; size_t avail_in = (size_t)n;
+        size_t total = 0;
+        int rc;
+        for (;;) {
+            unsigned char* next_out = out + total; size_t avail_out = cap - total;
+            rc = grav_br.decStream(st, &avail_in, &next_in, &avail_out, &next_out, 0);
+            total = cap - avail_out;
+            if (rc == 1 /* success */) { if (avail_in) rc = -102; break; }
+            if (rc == 2 /* needs more input */) { rc = -101; break; }
+            if (rc != 3 /* needs more output */) { rc = 0; break; }
+            if (limit > 0 && (long long)cap > limit) { rc = -100; break; }
+            cap *= 2;
+            if (limit > 0 && cap > (size_t)limit + 1) cap = (size_t)limit + 1;
+            out = (unsigned char*)realloc(out, cap);
+            if (!out) abort();
+        }
+        grav_br.decDestroy(st);
+        if (rc != 1) {
+            free(out);
+            *err = rc == -100 ? "the data decompresses to more than the limit"
+                 : rc == -101 ? "the compressed data ends too soon"
+                 : rc == -102 ? "there is data after the end of the brotli stream"
+                 : "the data is not valid brotli data";
+            return 0;
+        }
+        if (limit > 0 && (long long)total > limit) { free(out); *err = "the data decompresses to more than the limit"; return 0; }
+        out = grav_cz_trim(out, total, &cap);
+        *outLen = (long long)total; *outCap = (long long)cap;
+        return out;
+    }
+
+    typedef struct { void* dst; size_t size; size_t pos; } GravZstdOut;
+    typedef struct { const void* src; size_t size; size_t pos; } GravZstdIn;
+    static struct {
+        size_t (*bound)(size_t);
+        size_t (*compress)(void*, size_t, const void*, size_t, int);
+        unsigned (*isError)(size_t);
+        const char* (*errorName)(size_t);
+        const char* (*version)(void);
+        unsigned long long (*contentSize)(const void*, size_t);
+        void* (*dsCreate)(void);
+        size_t (*dsInit)(void*);
+        size_t (*dsStream)(void*, GravZstdOut*, GravZstdIn*);
+        size_t (*dsFree)(void*);
+        int (*maxLevel)(void);
+    } grav_zstd;
+    static int grav_zstd_ok = 0;
+    static pthread_once_t grav_zstd_once = PTHREAD_ONCE_INIT;
+    static void grav_zstd_load(void) {
+        static const char* const names[] = { "libzstd.so.1", "libzstd.so", "libzstd.1.dylib", "libzstd.dylib", 0 };
+        void* h = grav_dlopen_any(names);
+        if (!h) return;
+        *(void**)&grav_zstd.bound = dlsym(h, "ZSTD_compressBound");
+        *(void**)&grav_zstd.compress = dlsym(h, "ZSTD_compress");
+        *(void**)&grav_zstd.isError = dlsym(h, "ZSTD_isError");
+        *(void**)&grav_zstd.errorName = dlsym(h, "ZSTD_getErrorName");
+        *(void**)&grav_zstd.version = dlsym(h, "ZSTD_versionString");
+        *(void**)&grav_zstd.contentSize = dlsym(h, "ZSTD_getFrameContentSize");
+        *(void**)&grav_zstd.dsCreate = dlsym(h, "ZSTD_createDStream");
+        *(void**)&grav_zstd.dsInit = dlsym(h, "ZSTD_initDStream");
+        *(void**)&grav_zstd.dsStream = dlsym(h, "ZSTD_decompressStream");
+        *(void**)&grav_zstd.dsFree = dlsym(h, "ZSTD_freeDStream");
+        *(void**)&grav_zstd.maxLevel = dlsym(h, "ZSTD_maxCLevel");
+        grav_zstd_ok = grav_zstd.bound && grav_zstd.compress && grav_zstd.isError && grav_zstd.errorName &&
+                       grav_zstd.version && grav_zstd.contentSize && grav_zstd.dsCreate && grav_zstd.dsInit &&
+                       grav_zstd.dsStream && grav_zstd.dsFree && grav_zstd.maxLevel;
+    }
+    static int grav_zstd_ready(void) { pthread_once(&grav_zstd_once, grav_zstd_load); return grav_zstd_ok; }
+    /* A library error, as a message (per thread, until the next one). */
+    static const char* grav_zstd_why(const char* what, size_t r) {
+        static _Thread_local char buf[160];
+        snprintf(buf, sizeof buf, "%s (zstd: %s)", what, grav_zstd.errorName(r));
+        return buf;
+    }
+    static unsigned char* grav_zstd_pack(const unsigned char* in, long long n, int level, long long* outLen, long long* outCap, const char** err) {
+        size_t cap = grav_zstd.bound((size_t)n);
+        unsigned char* out = (unsigned char*)malloc(cap ? cap : 1);
+        if (!out) abort();
+        size_t r = grav_zstd.compress(out, cap, in, (size_t)n, level);
+        if (grav_zstd.isError(r)) { free(out); *err = grav_zstd_why("zstd compression failed", r); return 0; }
+        out = grav_cz_trim(out, r, &cap);
+        *outLen = (long long)r; *outCap = (long long)cap;
+        return out;
+    }
+    static unsigned char* grav_zstd_unpack(const unsigned char* in, long long n, long long limit, long long* outLen, long long* outCap, const char** err) {
+        /* The frame usually says how big it is: then one exact buffer. */
+        unsigned long long said = grav_zstd.contentSize(in, (size_t)n);
+        size_t cap;
+        if (said < (unsigned long long)-2) {
+            if (limit > 0 && said > (unsigned long long)limit) { *err = "the data decompresses to more than the limit"; return 0; }
+            cap = said ? (size_t)said : 1;
+        } else {
+            cap = n < 1024 ? 4096 : (size_t)n * 4;
+            if (limit > 0 && cap > (size_t)limit + 1) cap = (size_t)limit + 1;
+        }
+        unsigned char* out = (unsigned char*)malloc(cap);
+        if (!out) abort();
+        void* ds = grav_zstd.dsCreate();
+        if (!ds) abort();
+        grav_zstd.dsInit(ds);
+        GravZstdIn zi = { in, (size_t)n, 0 };
+        GravZstdOut zo = { out, cap, 0 };
+        size_t r = 0;
+        const char* e = 0;
+        for (;;) {
+            r = grav_zstd.dsStream(ds, &zo, &zi);
+            if (grav_zstd.isError(r)) { e = grav_zstd_why("the data is not valid zstd data", r); break; }
+            if (zi.pos == zi.size && r == 0) break;                     /* every frame ended */
+            if (zo.pos < zo.size) {
+                if (zi.pos == zi.size) { e = "the compressed data ends too soon"; break; }
+                continue;
+            }
+            if (limit > 0 && (long long)cap > limit) { e = "the data decompresses to more than the limit"; break; }
+            cap *= 2;
+            if (limit > 0 && cap > (size_t)limit + 1) cap = (size_t)limit + 1;
+            out = (unsigned char*)realloc(out, cap);
+            if (!out) abort();
+            zo.dst = out; zo.size = cap;
+        }
+        grav_zstd.dsFree(ds);
+        if (!e && limit > 0 && (long long)zo.pos > limit) e = "the data decompresses to more than the limit";
+        if (e) { free(out); *err = e; return 0; }
+        out = grav_cz_trim(out, zo.pos, &cap);
+        *outLen = (long long)zo.pos; *outCap = (long long)cap;
+        return out;
+    }
+    %}
+
+    // Brotli compression (RFC 7932), using the system's libbrotli: smaller than
+    // gzip for text, and what browsers ask for as `br`.
+    //
+    //   let packed = Brotli.compress(Bytes.fromString(page))
+    //   let back = Brotli.decompress(packed)
+    class Brotli {
+        // Whether libbrotli could be loaded.
+        static fn available() -> bool { return %{ grav_br_ready() %} as bool; }
+        // The library's version ("1.1.0").
+        static fn libraryVersion() -> string {
+            if (!Brotli.available()) { return ""; }
+            let v = %{ (long long)grav_br.encVersion() %} as long;
+            return "${v >> 24}.${(v >> 12) & 4095}.${v & 4095}";
+        }
+        // Compresses at quality 0 (fastest) to 11 (smallest, and slow); 5 by
+        // default, about as fast as gzip and smaller.
+        static fn compress(data: Bytes, quality: int = 5) -> Bytes {
+            Brotli.require();
+            if (quality < 0 || quality > 11) { throw new ValueError("brotli quality must be 0..11, not ${quality}"); }
+            let p = data.rawData();
+            let n = data.size();
+            let out = new Bytes();
+            let err = %{ (const char*)0 %} as byte*;
+            let ok = %{ ({ long long grav_n = 0, grav_c = 0; const char* grav_e = 0;
+                           unsigned char* grav_b = grav_br_pack(p, n, quality, &grav_n, &grav_c, &grav_e);
+                           if (grav_b) { free(out->data); out->data = grav_b; out->len = (int)grav_n; out->cap = (int)grav_c; }
+                           err = (unsigned char*)grav_e; grav_b != 0; }) %} as bool;
+            if (!ok) { throw new ValueError(%{ grav_strdup((const char*)err) %} as string); }
+            return out;
+        }
+        // Decompresses; ValueError when the data is corrupt, or would come to
+        // more than `maxBytes` (1 GiB by default).
+        static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes {
+            Brotli.require();
+            let p = data.rawData();
+            let n = data.size();
+            let out = new Bytes();
+            let err = %{ (const char*)0 %} as byte*;
+            let ok = %{ ({ long long grav_n = 0, grav_c = 0; const char* grav_e = 0;
+                           unsigned char* grav_b = grav_br_unpack(p, n, maxBytes, &grav_n, &grav_c, &grav_e);
+                           if (grav_b) { free(out->data); out->data = grav_b; out->len = (int)grav_n; out->cap = (int)grav_c; }
+                           err = (unsigned char*)grav_e; grav_b != 0; }) %} as bool;
+            if (!ok) { throw new ValueError(%{ grav_strdup((const char*)err) %} as string); }
+            return out;
+        }
+        private static fn require() {
+            if (!Brotli.available()) { throw new StateError("brotli needs libbrotli (libbrotlienc, libbrotlidec), which could not be loaded"); }
+        }
+    }
+
+    // Zstandard compression (RFC 8878), using the system's libzstd: fast at
+    // every level, and smaller than gzip.
+    //
+    //   let packed = Zstd.compress(Bytes.fromString(log))
+    //   let back = Zstd.decompress(packed)
+    class Zstd {
+        // Whether libzstd could be loaded.
+        static fn available() -> bool { return %{ grav_zstd_ready() %} as bool; }
+        // The library's version ("1.5.7").
+        static fn libraryVersion() -> string {
+            if (!Zstd.available()) { return ""; }
+            return %{ grav_strdup(grav_zstd.version()) %} as string;
+        }
+        // Compresses at `level`: 1 (fastest) to 19 (smallest; up to 22 uses much
+        // more memory), 3 by default. Negative levels are faster still.
+        static fn compress(data: Bytes, level: int = 3) -> Bytes {
+            Zstd.require();
+            let top = %{ grav_zstd.maxLevel() %} as int;
+            if (level > top || level < -7) { throw new ValueError("zstd level must be -7..${top}, not ${level}"); }
+            let p = data.rawData();
+            let n = data.size();
+            let out = new Bytes();
+            let err = %{ (const char*)0 %} as byte*;
+            let ok = %{ ({ long long grav_n = 0, grav_c = 0; const char* grav_e = 0;
+                           unsigned char* grav_b = grav_zstd_pack(p, n, level, &grav_n, &grav_c, &grav_e);
+                           if (grav_b) { free(out->data); out->data = grav_b; out->len = (int)grav_n; out->cap = (int)grav_c; }
+                           err = (unsigned char*)grav_e; grav_b != 0; }) %} as bool;
+            if (!ok) { throw new ValueError(%{ grav_strdup((const char*)err) %} as string); }
+            return out;
+        }
+        // Decompresses (several frames one after another too); ValueError when the
+        // data is corrupt, or would come to more than `maxBytes` (1 GiB by default).
+        static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes {
+            Zstd.require();
+            let p = data.rawData();
+            let n = data.size();
+            let out = new Bytes();
+            let err = %{ (const char*)0 %} as byte*;
+            let ok = %{ ({ long long grav_n = 0, grav_c = 0; const char* grav_e = 0;
+                           unsigned char* grav_b = grav_zstd_unpack(p, n, maxBytes, &grav_n, &grav_c, &grav_e);
+                           if (grav_b) { free(out->data); out->data = grav_b; out->len = (int)grav_n; out->cap = (int)grav_c; }
+                           err = (unsigned char*)grav_e; grav_b != 0; }) %} as bool;
+            if (!ok) { throw new ValueError(%{ grav_strdup((const char*)err) %} as string); }
+            return out;
+        }
+        // Whether the data starts like a zstd frame.
+        static fn isZstd(data: Bytes) -> bool {
+            return data.size() >= 4 && data.get(0) == 0x28 && data.get(1) == 0xb5 && data.get(2) == 0x2f && data.get(3) == 0xfd;
+        }
+        private static fn require() {
+            if (!Zstd.available()) { throw new StateError("zstd needs libzstd, which could not be loaded"); }
         }
     }
 }

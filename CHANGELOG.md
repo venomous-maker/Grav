@@ -36,6 +36,15 @@ Packages state the compiler versions they need in `grav.toml`
   makes a client span and sends `traceparent` inside a span of
   `Tracer.global()`. With no exporter a span costs about 6 ns; a server
   tracing every request answered about 8% fewer requests in an `ab -k` test.
+- **Brotli and Zstandard** (`std/data`): `Brotli.compress` / `decompress` and
+  `Zstd.compress` / `decompress` (several frames too), using the system's
+  libbrotli and libzstd, loaded the first time they are used. Decompression
+  keeps a size limit. HTTP servers with `compress(true)` answer with the
+  first coding in `server.encodings` (`zstd`, `br`, `gzip`) the client
+  accepts; `HttpClient` asks for and decodes all of them. Serving a 10 KB JSON
+  response to clients that accept zstd: 2.9 times the requests per second of
+  gzip, and 13% fewer bytes. Responses that could be compressed now always
+  carry `Vary: Accept-Encoding`.
 - **Editors: files in a Grav checkout use the checkout's library.** Its tests
   and examples were checked against the installed library, so anything the
   checkout added (such as `Context`) showed as unknown in VS Code, Neovim and

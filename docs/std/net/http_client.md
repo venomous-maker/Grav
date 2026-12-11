@@ -89,7 +89,7 @@ An HTTP/1.1 client with a connection pool.
 - `maxIdlePerHost: int` — Idle connections kept per server.
 - `maxResponseBytes: int` — Responses larger than this many bytes throw NetError.
 - `tls: TlsContext` — The TLS settings for https:// (null: verify against the system's CAs).
-- `decompress: bool` — Ask for compressed responses (gzip, deflate) and decompress them (on by default).
+- `decompress: bool` — Ask for compressed responses (zstd, br, gzip, deflate: those whose library could be loaded) and decompress them (on by default).
 
 **Methods**
 
