@@ -284,6 +284,8 @@ An incoming request (server side).
 
 **Methods**
 
+- `fn context() -> Context` — This request's Context: it ends when the server cancels its requests (stopAndWait, after its grace period) and, with the server's requestTimeoutMs set, that long after it is first asked for. Pass it to the waits the handler does (queries, outgoing requests, channels). Made on first use: a request that never asks costs nothing.
+- `fn bindContext(parent: byte*, timeoutMs: int)` — For HttpServer: the context its requests' contexts are children of.
 - `fn header(name: string) -> string` — The value of header `name` ("" when absent).
 - `fn body() -> string` — The body as text.
 - `fn json() -> JsonValue` — The body parsed as JSON (throws ValueError when it is not JSON).

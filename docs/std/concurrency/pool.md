@@ -125,6 +125,7 @@ A thread-safe pool of up to `maxSize` items made by `factory`.
 - `fn maxIdle(n: int) -> Pool<T>` — Keeps at most this many idle items; the oldest extra ones are closed.
 - `fn threadAffinity(on: bool = true) -> Pool<T>` — Hands a thread the item it used last when that one is idle (warm caches, the same session state).
 - `fn acquire(timeoutMs: long = -1) -> T` — An item, waiting up to `timeoutMs` (-1: as long as it takes) when all are out; TimeoutError when none came free, StateError once the pool is closed.
+- `fn acquire(ctx: Context) -> T` — An item, waiting when all are out unless `ctx` ends first (CancelledError or TimeoutError); StateError once the pool is closed.
 - `fn tryAcquire() -> T?` — An idle item (or a new one under the cap) without waiting; null when all are out.
 - `fn release(item: T)` — Gives an item back for reuse.
 - `fn discard(item: T)` — Takes back an item that is broken (it is closed, and a new one made when needed).

@@ -561,8 +561,16 @@ namespace std.net {
         // false: panics on this server's threads stop the program.
         // Panic.setRecovery(false) turns recovery off everywhere.
         public recoverPanics: bool
+        // A request's context (req.context()) ends this many milliseconds after the
+        // handler first asks for it; 0 (the default): no deadline of its own.
+        public requestTimeoutMs: int
+        private life: Context                     // requests' contexts are its children
+        private lifeH: byte*                      // its handle, given to each request (no reference counted)
 
         constructor() {
+            self.requestTimeoutMs = 0;
+            self.life = Context.withCancel();
+            self.lifeH = self.life.handle();
             self.routes = new Array<Route>();
             self.middleware = new Array<fn(HttpRequest) -> HttpResponse>();
             self.afterware = new Array<fn(HttpRequest, HttpResponse)>();
@@ -730,16 +738,27 @@ namespace std.net {
             return found;
         }
         // Stops, then waits up to `ms` for open connections to finish; returns
-        // whether they all did.
+        // whether they all did. Requests still running then have their contexts
+        // cancelled (CancelledError in the waits that take them), and get up to
+        // a second more to wind down.
         public fn stopAndWait(ms: int) -> bool {
             self.stop();
             let waited = 0;
             while (self.active.get() > 0 && waited < ms) { Time.sleepMs(10); waited += 10; }
+            if (self.active.get() > 0) {
+                self.life.cancel("the server is stopping");
+                waited = 0;
+                while (self.active.get() > 0 && waited < 1000) { Time.sleepMs(10); waited += 10; }
+            }
             return self.active.get() == 0;
         }
+        // The server's context: requests' contexts are its children, and
+        // stopAndWait cancels it when requests outlast the grace period.
+        public fn context() -> Context { return self.life; }
 
         private fn bind(host: string, port: int) {
             if (self.running.get() == 1) { throw new StateError("HttpServer is already running"); }
+            if (self.life.isCancelled()) { self.life = Context.withCancel(); self.lifeH = self.life.handle(); }
             self.listener = TcpListener.bind(host, port);
             let room = %{ grav_http_fd_room() %} as int;
             self.connectionCap = self.maxConnections > 0 && self.maxConnections < room ? self.maxConnections : room;
@@ -1078,6 +1097,10 @@ namespace std.net {
                 return 2;
             }
             let res = d.res;
+            // Answered: a request kept past now (by a job, say) must not reach the
+            // server's context, which may be gone by then. (A stream's request keeps
+            // it: the thread sending it holds the server.)
+            if (res.streamer == null) { req.bindContext(null, 0); }
             self.finishResponse(req, res);
             let keepOpen = req.keepAlive() && !res.headers.hasToken("Connection", "close") && self.running.get() == 1 &&
                            (self.maxRequestsPerConnection == 0 || count < self.maxRequestsPerConnection);
@@ -1155,6 +1178,7 @@ namespace std.net {
                 if (!continued) { conn.write(req.version + " 100 Continue\r\n\r\n"); }
             }
             req.bodyBytes = Http.readBody(conn, req.headers, false, self.maxBodyBytes);
+            req.bindContext(self.lifeH, self.requestTimeoutMs);
             return req;
         }
 

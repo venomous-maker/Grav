@@ -75,6 +75,8 @@ bad request
 - `fn noJitter() -> Retry` — Waits of exactly the doubled delay (tests, or a server's own schedule).
 - `fn delayFor(failures: int) -> long` — The wait after `failures` failed attempts (1 for the first): the base doubled per failure, at most maxMs; with jitter, random up to that.
 - `fn call<T>(work: fn(int) -> T) -> T` — Runs `work` (given the attempt number, from 1) until it returns; the last failure is thrown when no attempt or time is left, or when retryIf says not to try again.
+- `fn callWithin<T>(work: fn(int) -> T, ctx: Context) -> T` — As call, giving up when `ctx` ends: it is checked before each try, a wait ends early when it is cancelled (CancelledError), and no wait runs past its deadline (the last failure is thrown instead).
+- `fn runWithin(work: fn(int), ctx: Context)` — run, giving up when `ctx` ends (as callWithin).
 - `fn run(work: fn(int))` — call for work that returns nothing.
 
 <!-- api:end -->

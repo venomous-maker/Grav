@@ -75,6 +75,14 @@ background: false, -1
   `get(url, ctx)`, `request(method, url, body, type, ctx)` and `send(..., ctx)`
   bound the whole request, redirects included, and hand the connection back to
   the pool unbound.
+- **Pools and retries.** `pool.acquire(ctx)` waits for an item until the
+  context ends; `retry.callWithin(work, ctx)` and `runWithin` stop trying when
+  it ends, and never wait past its deadline (the last failure is thrown).
+- **HTTP servers.** `req.context()` is a request's context, made the first time
+  a handler asks (a request that never asks pays nothing). It ends
+  `server.requestTimeoutMs` after that (0, the default: no deadline), or when
+  `server.stopAndWait(ms)` gives up waiting for running requests and cancels
+  them (`server.context()` is their parent).
 - **Futures.** `awaitWithin(future, ctx)` stops waiting; the task itself runs
   on until it looks at a context. Nothing stops code by force.
 - **Cost.** A context is about 150 bytes and takes about 60 ns to make. A wait
@@ -109,7 +117,7 @@ end with it; other work calls check() between steps.
 
 **Constructors**
 
-- `new Context(parent: Context, timeoutMs: long)` — A context that ends when `parent` does (null: only when cancelled), or after `timeoutMs` milliseconds (< 0: no deadline of its own). Usually made with Context.withCancel / withTimeout / withDeadline, or child().
+- `new Context(parent: byte*, timeoutMs: long)` — A context that ends when the context whose handle() is `parent` does (null: only when cancelled), or after `timeoutMs` milliseconds (< 0: no deadline of its own). Usually made with Context.withCancel / withTimeout / withDeadline, or child(); lib code that keeps a parent's handle (so as not to count references to it) uses this, and the parent must outlive the call.
 
 **Static members**
 

@@ -256,6 +256,7 @@ An HTTP/1.1 server with a router.
 - `maxRequestsPerConnection: int` — Requests served on one connection before it is closed (0 = no limit).
 - `compressMinBytes: int` — Responses at least this large (bytes) are gzip-compressed for clients that accept it; 0 turns compression off (see compress).
 - `recoverPanics: bool` — A panic in a handler (or middleware, or WebSocket handler) is recovered: the client gets a 500, the panic is logged, and the server keeps running. false: panics on this server's threads stop the program. Panic.setRecovery(false) turns recovery off everywhere.
+- `requestTimeoutMs: int` — A request's context (req.context()) ends this many milliseconds after the handler first asks for it; 0 (the default): no deadline of its own.
 
 **Methods**
 
@@ -292,6 +293,7 @@ An HTTP/1.1 server with a router.
 - `fn activeConnections() -> int` — Connections open now.
 - `fn requestsServed() -> long` — Requests answered so far.
 - `fn stop()` — Stop accepting connections; requests being served are finished first (except when a handler calls this: then it returns at once, and the server winds down after that handler's request).
-- `fn stopAndWait(ms: int) -> bool` — Stops, then waits up to `ms` for open connections to finish; returns whether they all did.
+- `fn stopAndWait(ms: int) -> bool` — Stops, then waits up to `ms` for open connections to finish; returns whether they all did. Requests still running then have their contexts cancelled (CancelledError in the waits that take them), and get up to a second more to wind down.
+- `fn context() -> Context` — The server's context: requests' contexts are its children, and stopAndWait cancels it when requests outlast the grace period.
 
 <!-- api:end -->

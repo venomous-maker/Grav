@@ -237,12 +237,13 @@ namespace std.concurrency {
     class Context {
         private h: byte*     // GravCtx*
 
-        // A context that ends when `parent` does (null: only when cancelled), or
-        // after `timeoutMs` milliseconds (< 0: no deadline of its own). Usually
-        // made with Context.withCancel / withTimeout / withDeadline, or child().
-        constructor(parent: Context, timeoutMs: long) {
-            let p = parent == null ? null : parent.h;
-            self.h = %{ (unsigned char*)grav_ctx_new((GravCtx*)p, 1, timeoutMs) %} as byte*;
+        // A context that ends when the context whose handle() is `parent` does
+        // (null: only when cancelled), or after `timeoutMs` milliseconds (< 0: no
+        // deadline of its own). Usually made with Context.withCancel / withTimeout /
+        // withDeadline, or child(); lib code that keeps a parent's handle (so as not
+        // to count references to it) uses this, and the parent must outlive the call.
+        constructor(parent: byte*, timeoutMs: long) {
+            self.h = %{ (unsigned char*)grav_ctx_new((GravCtx*)parent, 1, timeoutMs) %} as byte*;
         }
         destructor() { %{ grav_ctx_release((GravCtx*)self->h); %}; }
 
@@ -265,13 +266,13 @@ namespace std.concurrency {
         }
 
         // A child: ends when this one does, or when it is cancelled itself.
-        public fn child() -> Context { return new Context(self, -1); }
+        public fn child() -> Context { return new Context(self.h, -1); }
         // A child that also ends after `ms` milliseconds.
-        public fn childWithTimeout(ms: long) -> Context { return new Context(self, ms < 0 ? 0 : ms); }
+        public fn childWithTimeout(ms: long) -> Context { return new Context(self.h, ms < 0 ? 0 : ms); }
         // A child that also ends at `atMs` (milliseconds since the Unix epoch).
         public fn childWithDeadline(atMs: long) -> Context {
             let left = atMs - %{ grav_wall_ms() %} as long;
-            return new Context(self, left < 0 ? 0 : left);
+            return new Context(self.h, left < 0 ? 0 : left);
         }
 
         // Ends this context and its children, waking everything waiting on them.

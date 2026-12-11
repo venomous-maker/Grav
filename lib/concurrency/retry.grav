@@ -73,6 +73,30 @@ namespace std.concurrency {
                 }
             }
         }
+        // As call, giving up when `ctx` ends: it is checked before each try, a wait
+        // ends early when it is cancelled (CancelledError), and no wait runs past
+        // its deadline (the last failure is thrown instead).
+        fn callWithin<T>(work: fn(int) -> T, ctx: Context) -> T {
+            let start = Time.monotonicMs();
+            let n = 0;
+            while (true) {
+                n += 1;
+                ctx.check();
+                try {
+                    return work(n);
+                } catch (e: Exception) {
+                    let d = self.after(n, e, start);
+                    if (d < 0) { throw e; }
+                    let left = ctx.remainingMs();
+                    if (left >= 0 && d >= left) { throw e; }
+                    if (d > 0 && !ctx.sleep(d)) { ctx.check(); }
+                }
+            }
+        }
+        // run, giving up when `ctx` ends (as callWithin).
+        fn runWithin(work: fn(int), ctx: Context) {
+            self.callWithin::<bool>(fn(attempt: int) -> bool { work(attempt); return true; }, ctx);
+        }
         // call for work that returns nothing.
         fn run(work: fn(int)) {
             self.call::<bool>(fn(attempt: int) -> bool { work(attempt); return true; });

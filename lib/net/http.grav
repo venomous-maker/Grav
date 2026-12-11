@@ -487,6 +487,9 @@ namespace std.net {
         private queryMap: HashMap<string, string>
         private params: HashMap<string, string>
         private formParts: Array<FormPart>
+        private ctx: Context                  // made when context() is first called
+        private ctxParent: byte*              // the server's context (its handle: no reference counted)
+        private ctxTimeoutMs: int
 
         constructor(method: string, target: string, version: string) {
             self.method = method;
@@ -503,7 +506,24 @@ namespace std.net {
             self.queryMap = null;
             self.params = null;                                                  // made when a route captures one
             self.formParts = null;
+            self.ctx = null;
+            self.ctxParent = null;
+            self.ctxTimeoutMs = 0;
         }
+        // This request's Context: it ends when the server cancels its requests
+        // (stopAndWait, after its grace period) and, with the server's
+        // requestTimeoutMs set, that long after it is first asked for. Pass it to
+        // the waits the handler does (queries, outgoing requests, channels).
+        // Made on first use: a request that never asks costs nothing.
+        public fn context() -> Context {
+            if (self.ctx == null) {
+                let t: long = self.ctxTimeoutMs > 0 ? self.ctxTimeoutMs as long : -1;
+                self.ctx = new Context(self.ctxParent, t);
+            }
+            return self.ctx;
+        }
+        // For HttpServer: the context its requests' contexts are children of.
+        public fn bindContext(parent: byte*, timeoutMs: int) { self.ctxParent = parent; self.ctxTimeoutMs = timeoutMs; }
         // The value of header `name` ("" when absent).
         public fn header(name: string) -> string { return self.headers.get(name); }
         // The body as text.

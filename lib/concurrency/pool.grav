@@ -110,7 +110,40 @@ namespace std.concurrency {
         // ── use ──────────────────────────────────────────────────────────────
         // An item, waiting up to `timeoutMs` (-1: as long as it takes) when all are out;
         // TimeoutError when none came free, StateError once the pool is closed.
-        fn acquire(timeoutMs: long = -1) -> T {
+        fn acquire(timeoutMs: long = -1) -> T { return self.take(timeoutMs, true); }
+        // An item, waiting when all are out unless `ctx` ends first (CancelledError
+        // or TimeoutError); StateError once the pool is closed.
+        fn acquire(ctx: Context) -> T {
+            while (true) {
+                ctx.check();
+                self.lock();
+                let free = self.shut || self.idleItems.size() > 0 || self.total < self.max;
+                self.unlock();
+                if (free) {
+                    try { return self.take(0, false); } catch (e: TimeoutError) { /* taken meanwhile: wait again */ }
+                } else {
+                    self.waitFree(ctx);
+                }
+            }
+            return self.factory();
+        }
+        // Waits for an item to come free, or `ctx` to end (woken by its cancel only
+        // while waiting).
+        private fn waitFree(ctx: Context) {
+            let c = ctx.handle();
+            let w = %{ (unsigned char*)grav_ctx_watch((GravCtx*)c, &((GravSync*)self->h)->mu, &((GravSync*)self->h)->notEmpty, -1) %} as byte*;
+            self.lock();
+            if (!self.shut && self.idleItems.size() == 0 && self.total >= self.max && !ctx.isCancelled()) {
+                self.waiters += 1;
+                %{ grav_ctx_condwait((GravCtx*)c, &((GravSync*)self->h)->notEmpty, &((GravSync*)self->h)->mu, 0); %};
+                self.waiters -= 1;
+                // A release's signal that found us as our context ended goes to the next waiter.
+                if (ctx.isCancelled() && (self.idleItems.size() > 0 || self.total < self.max)) { self.signalLocked(); }
+            }
+            self.unlock();
+            %{ grav_ctx_unwatch((GravCtx*)c, (GravCtxWaker*)w); %};
+        }
+        private fn take(timeoutMs: long, countTimeout: bool) -> T {
             let deadline = timeoutMs < 0 ? -1 : Time.monotonicMs() + timeoutMs;
             let me = Async.threadId();
             while (true) {
@@ -169,7 +202,7 @@ namespace std.concurrency {
                 if (deadline >= 0) {
                     left = deadline - Time.monotonicMs();
                     if (left <= 0) {
-                        self.timedOut += 1;
+                        if (countTimeout) { self.timedOut += 1; }
                         self.unlock();
                         throw new TimeoutError("no pool item came free within ${timeoutMs} ms (all ${self.max} in use)");
                     }

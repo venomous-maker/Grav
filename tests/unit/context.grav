@@ -221,3 +221,60 @@ test "HTTP requests end with their context" {
     ln.close()
     srv.join()
 }
+
+test "a pool's acquire ends with its context" {
+    let pool = new Pool<string>(fn() -> string { return "conn" }, 1)
+    let a = pool.acquire(Context.background())
+    let caught = ""
+    try { pool.acquire(Context.withTimeout(20)) } catch (e: TimeoutError) { caught = "timeout" }
+    assertEq(caught, "timeout")
+    let c = Context.withCancel()
+    let t = Thread.spawn(fn() { Thread.sleepMs(20); c.cancel() })
+    try { pool.acquire(c) } catch (e: CancelledError) { caught = "cancelled" }
+    assertEq(caught, "cancelled")
+    t.join()
+    let r = Thread.spawn(fn() { Thread.sleepMs(20); pool.release(a) })
+    assertEq(pool.acquire(Context.withTimeout(5000)), "conn")   // woken by the release
+    r.join()
+    assertEq(pool.stats().timeouts, 0 as long)
+}
+
+test "retry stops when its context ends" {
+    let tries = new AtomicLong(0)
+    let r = new Retry(100, 10, 10).noJitter()
+    let caught = ""
+    try {
+        r.runWithin(fn(n: int) { tries.increment(); throw new IOError("down") }, Context.withTimeout(35))
+    } catch (e: IOError) { caught = e.message() }
+    assertEq(caught, "down")                              // no wait runs past the deadline: the failure is thrown
+    assert(tries.get() >= 2 && tries.get() <= 5, "a few tries: ${tries.get()}")
+    let c = Context.withCancel()
+    c.cancel("stop")
+    try { r.runWithin(fn(n: int) { tries.increment() }, c) } catch (e: CancelledError) { caught = e.message() }
+    assertEq(caught, "stop")
+    assertEq(r.callWithin::<int>(fn(n: int) -> int { return n * 7 }, Context.background()), 7)
+}
+
+test "a request's context ends at the server's request timeout, or when it stops" {
+    let server = new HttpServer()
+    server.requestTimeoutMs = 30
+    let never = new Channel<int>(1)
+    server.get("/wait", fn(req: HttpRequest) -> HttpResponse {
+        try { never.receive(req.context()); return HttpResponse.text(200, "?") }
+        catch (e: TimeoutError) { return HttpResponse.text(504, e.message()) }
+        catch (e: CancelledError) { return HttpResponse.text(503, e.message()) }
+    })
+    let t = Thread.spawn(fn() { server.listen(0) })
+    while (server.port() <= 0) { Thread.sleepMs(5) }
+    let client = new HttpClient()
+    let r = client.get(server.baseUrl() + "/wait")
+    assertEq("${r.status} ${r.body()}", "504 deadline exceeded")
+    server.requestTimeoutMs = 0
+    let got = new Channel<string>(1)
+    let slow = Thread.spawn(fn() { let r2 = client.get(server.baseUrl() + "/wait"); got.send("${r2.status} ${r2.body()}") })
+    Thread.sleepMs(50)
+    assert(server.stopAndWait(20), "the waiting request was cancelled and finished")
+    assertEq(got.receive(), "503 the server is stopping")
+    slow.join()
+    t.join()
+}
