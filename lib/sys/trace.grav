@@ -1,0 +1,540 @@
+// lib/sys/trace.grav — distributed tracing: spans, W3C trace context, sampling and export.
+//
+// A span is one timed piece of work (handling a request, a query, a call to another
+// service) with a name, attributes and an outcome. Spans of one request share a trace
+// id, and a span started while another is current becomes its child. Across
+// processes, the `traceparent` header (W3C Trace Context) carries the trace on:
+// HttpClient sends it, and an HTTP server that is traced (TraceHttp in std/net)
+// continues the trace it receives.
+//
+//   let tracer = Tracer.global()                      // service name from OTEL_SERVICE_NAME
+//   tracer.setExporter(new OtlpExporter("http://localhost:4318"))   // std/net
+//   tracer.span("load invoices", fn(s: Span) {
+//       s.setAttribute("customer.id", id)
+//       loadInvoices(id)                              // its own spans become children
+//   })
+//
+// Spans are sampled when the trace starts (OTEL_TRACES_SAMPLER_ARG, or setSampleRatio:
+// a fraction of traces), and a child follows its parent. An unsampled span still
+// carries the trace on, but records nothing. Ended spans wait in a bounded queue and
+// a background thread exports them in batches; when the queue is full, spans are
+// dropped (counted in dropped()) rather than slowing the program down.
+import "../core/exception.grav"
+import "../collections/array.grav"
+import "../concurrency/async.grav"
+import "../concurrency/thread.grav"
+import "../concurrency/shared.grav"
+import "../concurrency/context.grav"
+import "../text/strbuf.grav"
+import "../text/string.grav"
+import "../text/convert.grav"
+import "time.grav"
+
+namespace std.sys {
+    %{
+    #include <stdlib.h>
+    #include <string.h>
+    #include <time.h>
+    #include <pthread.h>
+    #include <sys/random.h>
+
+    /* Ids: xorshift128+ per thread, seeded from the kernel. Never 0 (invalid in W3C). */
+    static _Thread_local unsigned long long grav_tr_a, grav_tr_b;
+    static unsigned long long grav_tr_rand(void) {
+        if (!(grav_tr_a | grav_tr_b)) {
+            unsigned long long s[2] = {0, 0};
+            if (getrandom(s, sizeof s, 0) != (ssize_t)sizeof s) {
+                struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+                s[0] = (unsigned long long)t.tv_nsec * 0x9E3779B97F4A7C15ULL ^ (unsigned long long)(uintptr_t)pthread_self();
+                s[1] = (unsigned long long)t.tv_sec * 0xBF58476D1CE4E5B9ULL ^ (unsigned long long)(uintptr_t)&s;
+            }
+            grav_tr_a = s[0] | 1; grav_tr_b = s[1];
+        }
+        unsigned long long x = grav_tr_a, y = grav_tr_b;
+        grav_tr_a = y; x ^= x << 23;
+        grav_tr_b = x ^ y ^ (x >> 17) ^ (y >> 26);
+        unsigned long long r = grav_tr_b + y;
+        return r ? r : 1;
+    }
+    static long long grav_tr_now(void) {
+        struct timespec t; clock_gettime(CLOCK_REALTIME, &t);
+        return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+    }
+    static const char grav_tr_digits[] = "0123456789abcdef";
+    static void grav_tr_put_hex(char* out, unsigned long long v) {
+        for (int i = 15; i >= 0; i--) { out[i] = grav_tr_digits[v & 15]; v >>= 4; }
+    }
+    static const char* grav_tr_hex(long long v) {
+        char* o = grav_str_alloc(17); if (!o) abort();
+        grav_tr_put_hex(o, (unsigned long long)v); o[16] = 0; return o;
+    }
+    static const char* grav_tr_hex2(long long hi, long long lo) {
+        char* o = grav_str_alloc(33); if (!o) abort();
+        grav_tr_put_hex(o, (unsigned long long)hi); grav_tr_put_hex(o + 16, (unsigned long long)lo); o[32] = 0; return o;
+    }
+    /* "00-<32 hex trace id>-<16 hex span id>-<2 hex flags>" */
+    static const char* grav_tr_traceparent(long long hi, long long lo, long long span, int sampled) {
+        char* o = grav_str_alloc(56); if (!o) abort();
+        o[0] = '0'; o[1] = '0'; o[2] = '-';
+        grav_tr_put_hex(o + 3, (unsigned long long)hi); grav_tr_put_hex(o + 19, (unsigned long long)lo);
+        o[35] = '-'; grav_tr_put_hex(o + 36, (unsigned long long)span);
+        o[52] = '-'; o[53] = '0'; o[54] = sampled ? '1' : '0'; o[55] = 0;
+        return o;
+    }
+    static int grav_tr_hexval(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        return -1;                                      /* (W3C: lower case only) */
+    }
+    static int grav_tr_parse_hex(const char* s, int n, unsigned long long* out) {
+        unsigned long long v = 0;
+        for (int i = 0; i < n; i++) { int d = grav_tr_hexval(s[i]); if (d < 0) return 0; v = v << 4 | (unsigned long long)d; }
+        *out = v; return 1;
+    }
+    /* Parses a traceparent header: 1 when valid. */
+    static int grav_tr_parse(const char* s, long long* hi, long long* lo, long long* span, int* flags) {
+        size_t n = strlen(s);
+        while (n && (s[n - 1] == ' ' || s[n - 1] == '\t')) n--;
+        while (n && (*s == ' ' || *s == '\t')) { s++; n--; }
+        if (n < 55 || s[2] != '-' || s[35] != '-' || s[52] != '-') return 0;
+        unsigned long long ver, a, b, c, f;
+        if (!grav_tr_parse_hex(s, 2, &ver) || ver == 255 || (ver == 0 && n != 55)) return 0;
+        if (n > 55 && s[55] != '-') return 0;                                  /* (a later version may add fields) */
+        if (!grav_tr_parse_hex(s + 3, 16, &a) || !grav_tr_parse_hex(s + 19, 16, &b) ||
+            !grav_tr_parse_hex(s + 36, 16, &c) || !grav_tr_parse_hex(s + 53, 2, &f)) return 0;
+        if ((a | b) == 0 || c == 0) return 0;
+        *hi = (long long)a; *lo = (long long)b; *span = (long long)c; *flags = (int)f;
+        return 1;
+    }
+    /* The current spans of this thread, innermost last (each retained). One stack
+       for all tracers: a span started with any of them is the parent of the next. */
+    static _Thread_local void** grav_tr_stk;
+    static _Thread_local int grav_tr_n, grav_tr_cap;
+    static void grav_tr_push(void* s) {
+        if (grav_tr_n == grav_tr_cap) {
+            int c = grav_tr_cap ? grav_tr_cap * 2 : 8;
+            void** m = (void**)realloc(grav_tr_stk, (size_t)c * sizeof(void*));
+            if (!m) abort();
+            grav_tr_stk = m; grav_tr_cap = c;
+        }
+        grav_retain(s);
+        grav_tr_stk[grav_tr_n++] = s;
+    }
+    static void* grav_tr_top(void) { return grav_tr_n ? grav_tr_stk[grav_tr_n - 1] : 0; }
+    /* Takes `s` off the stack (the top, unless spans end out of order). */
+    static void grav_tr_pop(void* s) {
+        for (int i = grav_tr_n - 1; i >= 0; i--) {
+            if (grav_tr_stk[i] != s) continue;
+            memmove(&grav_tr_stk[i], &grav_tr_stk[i + 1], (size_t)(grav_tr_n - 1 - i) * sizeof(void*));
+            grav_tr_n--;
+            grav_release(s);
+            return;
+        }
+    }
+    /* Tracer.global(), made the first time it is asked for (no cost to programs
+       that never trace). */
+    static void* grav_tr_global;
+    static void* grav_tr_publish(void* t) {
+        void* expected = 0;
+        grav_retain(t);
+        if (__atomic_compare_exchange_n(&grav_tr_global, &expected, t, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return t;
+        grav_release(t);
+        return expected;                                /* (another thread made it first) */
+    }
+    /* Whether a trace is sampled at `ratio`: by its id, so every service agrees. */
+    static int grav_tr_keep(long long lo, double ratio) {
+        if (ratio >= 1.0) return 1;
+        if (ratio <= 0.0) return 0;
+        return (double)((unsigned long long)lo >> 11) < ratio * (double)(1ULL << 53);
+    }
+    %}
+
+    // A span's identity, as passed between services: trace id, span id, and whether
+    // the trace is sampled.
+    class SpanContext {
+        public traceHi: long
+        public traceLo: long
+        public spanId: long
+        public sampled: bool
+        constructor(traceHi: long, traceLo: long, spanId: long, sampled: bool) {
+            self.traceHi = traceHi; self.traceLo = traceLo; self.spanId = spanId; self.sampled = sampled;
+        }
+        // Parses a W3C `traceparent` header; null when it is missing or malformed.
+        static fn parse(traceparent: string) -> SpanContext {
+            if (traceparent == "") { return null; }
+            let hi: long = 0;
+            let lo: long = 0;
+            let sp: long = 0;
+            let flags = 0;
+            if (!(%{ grav_tr_parse(traceparent, &hi, &lo, &sp, &flags) %} as bool)) { return null; }
+            return new SpanContext(hi, lo, sp, (flags & 1) == 1);
+        }
+        // The trace id: 32 hex digits.
+        fn traceId() -> string { let a = self.traceHi; let b = self.traceLo; return %{ grav_tr_hex2(a, b) %} as string; }
+        // The span id: 16 hex digits.
+        fn spanIdHex() -> string { let a = self.spanId; return %{ grav_tr_hex(a) %} as string; }
+        // The W3C `traceparent` header for it.
+        fn traceparent() -> string {
+            let a = self.traceHi; let b = self.traceLo; let c = self.spanId; let s = self.sampled ? 1 : 0;
+            return %{ grav_tr_traceparent(a, b, c, s) %} as string;
+        }
+    }
+
+    // Something that happened during a span, at a moment.
+    class SpanEvent {
+        public name: string
+        public timeNs: long
+        public keys: Array<string>
+        public values: Array<string>
+        constructor(name: string, timeNs: long) {
+            self.name = name; self.timeNs = timeNs; self.keys = new Array<string>(); self.values = new Array<string>();
+        }
+    }
+
+    // One timed piece of work. Make one with Tracer.start or Tracer.span; end() it.
+    // On an unsampled span, the setters do nothing.
+    class Span {
+        public name: string
+        // "internal" (the default), "server", "client", "producer" or "consumer".
+        public kind: string
+        public traceHi: long
+        public traceLo: long
+        public spanId: long
+        public parentId: long                 // 0 for a trace's first span
+        public startNs: long                  // Unix time, nanoseconds
+        public endNs: long                    // 0 until it ends
+        public sampled: bool
+        // 0 unset, 1 ok, 2 error.
+        public statusCode: int
+        public statusMessage: string
+        // Attributes: name, value (as text), name, value, ... (see attributeCount()).
+        private attrs: Array<string>
+        private attrBits: long                // 2 bits per attribute: its type (the first 32)
+        public events: Array<SpanEvent>
+        // Its tracer (not counted: a tracer that records lives as long as the
+        // program, and a span that holds nothing it could cycle through is never
+        // looked at by the cycle collector).
+        private tracerH: byte*
+
+        constructor(tracer: Tracer, name: string, kind: string, traceHi: long, traceLo: long, parentId: long, sampled: bool) {
+            self.tracerH = tracer.handle(); self.name = name; self.kind = kind;
+            self.traceHi = traceHi; self.traceLo = traceLo; self.parentId = parentId; self.sampled = sampled;
+            self.spanId = %{ (long long)grav_tr_rand() %} as long;
+            self.startNs = sampled ? %{ grav_tr_now() %} as long : 0;    // (unsampled: no clock read)
+            self.endNs = 0; self.statusCode = 0; self.statusMessage = "";
+            self.attrs = null; self.attrBits = 0; self.events = null;
+        }
+
+        // Whether it records (its trace is sampled and it has not ended).
+        fn isRecording() -> bool { return self.sampled && self.endNs == 0; }
+        // Its identity, for passing on.
+        fn context() -> SpanContext { return new SpanContext(self.traceHi, self.traceLo, self.spanId, self.sampled); }
+        // The W3C `traceparent` header that makes a span elsewhere its child.
+        fn traceparent() -> string {
+            let a = self.traceHi; let b = self.traceLo; let c = self.spanId; let s = self.sampled ? 1 : 0;
+            return %{ grav_tr_traceparent(a, b, c, s) %} as string;
+        }
+        // The trace id (32 hex digits).
+        fn traceId() -> string { let a = self.traceHi; let b = self.traceLo; return %{ grav_tr_hex2(a, b) %} as string; }
+        // The service it comes from (its tracer's).
+        fn serviceName() -> string { return self.tracer().service; }
+        private fn tracer() -> Tracer { let h = self.tracerH; return %{ (void*)h %} as Tracer; }
+        // A span id as 16 hex digits.
+        static fn hex(id: long) -> string { return %{ grav_tr_hex(id) %} as string; }
+
+        // t: 0 string, 1 integer, 2 double, 3 bool (past the 32nd attribute, all text).
+        private fn attr(k: string, v: string, t: int) -> Span {
+            if (self.attrs == null) { self.attrs = new Array<string>(); }
+            let i = 0;
+            let n = self.attrs.size();
+            while (i < n && self.attrs[i] != k) { i += 2; }
+            if (i == n) { self.attrs.push(k); self.attrs.push(v); } else { self.attrs[i + 1] = v; }
+            let slot = i / 2;
+            if (slot < 32) {
+                let shift = (slot * 2) as long;
+                self.attrBits = (self.attrBits & ~((3 as long) << shift)) | ((t as long) << shift);
+            }
+            return self;
+        }
+        // Sets an attribute ("http.route", "db.system", ...).
+        fn setAttribute(k: string, v: string) -> Span { if (self.isRecording()) { self.attr(k, v, 0); } return self; }
+        fn setAttribute(k: string, v: long) -> Span { if (self.isRecording()) { self.attr(k, "${v}", 1); } return self; }
+        fn setAttribute(k: string, v: int) -> Span { if (self.isRecording()) { self.attr(k, "${v}", 1); } return self; }
+        fn setAttribute(k: string, v: double) -> Span { if (self.isRecording()) { self.attr(k, "${v}", 2); } return self; }
+        fn setAttribute(k: string, v: bool) -> Span { if (self.isRecording()) { self.attr(k, v ? "true" : "false", 3); } return self; }
+        // An attribute's value as text ("" when not set).
+        fn attribute(k: string) -> string {
+            if (self.attrs == null) { return ""; }
+            let i = 0;
+            while (i < self.attrs.size()) { if (self.attrs[i] == k) { return self.attrs[i + 1]; } i += 2; }
+            return "";
+        }
+        // For exporters: how many attributes, and each one's name, value (as
+        // text) and type: 's' string, 'i' integer, 'd' double, 'b' bool.
+        fn attributeCount() -> int { return self.attrs == null ? 0 : self.attrs.size() / 2; }
+        fn attributeName(i: int) -> string { return self.attrs[2 * i]; }
+        fn attributeValue(i: int) -> string { return self.attrs[2 * i + 1]; }
+        fn attributeType(i: int) -> int {
+            if (i >= 32) { return 115; }
+            let t = ((self.attrBits >> ((i * 2) as long)) & 3) as int;
+            return t == 1 ? 105 : (t == 2 ? 100 : (t == 3 ? 98 : 115));
+        }
+        // Records that something happened now.
+        fn addEvent(name: string) -> SpanEvent {
+            let e = new SpanEvent(name, %{ grav_tr_now() %} as long);
+            if (!self.isRecording()) { return e; }
+            if (self.events == null) { self.events = new Array<SpanEvent>(); }
+            self.events.push(e);
+            return e;
+        }
+        // Marks it failed by `e`, recording an "exception" event (type and message).
+        fn recordError(e: Exception) -> Span {
+            if (!self.isRecording()) { return self; }
+            let ev = self.addEvent("exception");
+            ev.keys.push("exception.type"); ev.values.push(e.kind());
+            ev.keys.push("exception.message"); ev.values.push(e.message());
+            return self.setError(e.message());
+        }
+        // Marks it failed.
+        fn setError(message: string) -> Span { self.statusCode = 2; self.statusMessage = message; return self; }
+        // Marks it succeeded (only worth saying where errors are otherwise expected).
+        fn setOk() -> Span { if (self.statusCode != 2) { self.statusCode = 1; } return self; }
+        // How long it took (so far, before it ends), in nanoseconds.
+        fn durationNs() -> long { return (self.endNs > 0 ? self.endNs : %{ grav_tr_now() %} as long) - self.startNs; }
+
+        // Ends it: its time is taken, it stops being current (the one before it is
+        // current again), and a sampled span is queued for export. A second end()
+        // does nothing.
+        fn end() {
+            if (self.endNs != 0) { return; }
+            self.endNs = %{ grav_tr_now() %} as long;
+            let me = self;
+            %{ grav_tr_pop(me); %};
+            if (self.sampled) { self.tracer().deliver(self); }
+        }
+    }
+
+    // Where ended spans go: an OTLP collector (OtlpExporter in std/net), memory, a log.
+    interface SpanExporter {
+        // Sends a batch (called from the tracer's export thread).
+        fn export(spans: Array<Span>)
+        // Called once when the tracer shuts down.
+        fn shutdown()
+    }
+
+    // Keeps exported spans in memory (for tests).
+    class MemorySpanExporter implements SpanExporter {
+        public spans: Array<Span>
+        private lock: Mutex
+        constructor() { self.spans = new Array<Span>(); self.lock = new Mutex(); }
+        fn export(spans: Array<Span>) { self.lock.lock(); for (s in spans) { self.spans.push(s); } self.lock.unlock(); }
+        fn shutdown() {}
+        // The spans so far, in export order.
+        fn taken() -> Array<Span> {
+            self.lock.lock();
+            let out = new Array<Span>();
+            for (s in self.spans) { out.push(s); }
+            self.lock.unlock();
+            return out;
+        }
+    }
+
+    // Writes one line per span to standard error (for development).
+    class LogSpanExporter implements SpanExporter {
+        constructor() {}
+        fn export(spans: Array<Span>) {
+            let sb = new StringBuilder();
+            for (s in spans) {
+                sb.append("trace ").append(s.traceId()).append(" span ").append(Span.hex(s.spanId));
+                let us = s.durationNs() / 1000;
+                sb.append(" ").append(s.kind).append(" \"").append(s.name).append("\" ${us / 1000}.${(us % 1000) / 100} ms");
+                if (s.statusCode == 2) { sb.append(" ERROR ").append(s.statusMessage); }
+                sb.append("\n");
+            }
+            IO.eprint(Str.trimEnd(sb.toString()));
+        }
+        fn shutdown() {}
+    }
+
+    // Starts spans (children of the current one on the thread), samples traces and exports
+    // ended spans in batches from a background thread.
+    class Tracer {
+        // The service the spans come from (resource attribute service.name).
+        public service: string
+        // Spans waiting for export at most; more are dropped.
+        public maxQueue: int
+        // Spans per export batch.
+        public batchSize: int
+        // How often waiting spans are exported (milliseconds).
+        public flushMs: int
+        private ratio: double
+        private exporter: SpanExporter
+        private pinned: bool
+        private queue: Array<Span>
+        private lock: Mutex
+        private droppedCount: AtomicLong
+        private wakeSent: AtomicBool
+        private wake: Channel<int>
+        private stop: Context
+        private worker: Thread
+        private idle: Span                        // returned while there is no exporter
+
+        constructor(service: string) {
+            self.service = service;
+            self.maxQueue = 2048; self.batchSize = 512; self.flushMs = 1000;
+            self.ratio = 1.0;
+            self.exporter = null;
+            self.pinned = false;
+            self.queue = new Array<Span>();
+            self.lock = new Mutex();
+            self.droppedCount = new AtomicLong(0);
+            self.wakeSent = new AtomicBool(false);
+            self.wake = new Channel<int>(1);
+            self.stop = Context.withCancel();
+            self.worker = null;
+            self.idle = new Span(self, "", "internal", 0, 0, 0, false);
+            self.idle.endNs = 1;                  // (already ended: end() does nothing)
+        }
+        // The process's tracer: service OTEL_SERVICE_NAME (else "unknown_service"),
+        // sampling OTEL_TRACES_SAMPLER_ARG (a fraction; else every trace). It records
+        // nothing until it has an exporter.
+        static fn global() -> Tracer {
+            let g = %{ __atomic_load_n(&grav_tr_global, __ATOMIC_ACQUIRE) %} as Tracer;
+            if (g != null) { return g; }
+            let made = Tracer.fromEnvironment();
+            return %{ grav_tr_publish(made) %} as Tracer;
+        }
+        private static fn fromEnvironment() -> Tracer {
+            let name = env("OTEL_SERVICE_NAME");
+            let t = new Tracer(name != "" ? name : "unknown_service");
+            let r = env("OTEL_TRACES_SAMPLER_ARG");
+            if (r != "") { t.setSampleRatio(Format.toFloatOr(r, 1.0) as double); }
+            return t;
+        }
+
+        // Samples this fraction of new traces (0 to 1; by trace id, so services agree).
+        fn setSampleRatio(r: double) -> Tracer { self.ratio = r < 0.0 ? 0.0 : (r > 1.0 ? 1.0 : r); return self; }
+        // Sends ended spans to `e` (null: spans are not recorded at all), starting the
+        // export thread.
+        fn setExporter(e: SpanExporter) -> Tracer {
+            self.exporter = e;
+            if (e != null && !self.pinned) {
+                let me = self;
+                %{ grav_retain(me); %};           // spans point at it uncounted: it stays
+                self.pinned = true;
+            }
+            if (e != null && self.worker == null) {
+                self.worker = Thread.spawn("trace-export", fn() { self.exportLoop(); });
+            }
+            return self;
+        }
+        // Whether spans are recorded (it has an exporter).
+        fn isEnabled() -> bool { return self.exporter != null; }
+
+        // A span that is a child of the current one (or starts a trace), made
+        // current until it ends.
+        fn start(name: string) -> Span { return self.start(name, "internal"); }
+        fn start(name: string, kind: string) -> Span {
+            if (self.exporter == null) { return self.idle; }       // (tracing off: nothing to do)
+            let parent = %{ grav_tr_top() %} as Span;
+            if (parent == null) { return self.root(name, kind); }
+            let s = new Span(self, name, kind, parent.traceHi, parent.traceLo, parent.spanId, parent.sampled);
+            %{ grav_tr_push(s); %};
+            return s;
+        }
+        // A span starting a new trace (sampled or not by the ratio), made current.
+        private fn root(name: string, kind: string) -> Span {
+            let hi = %{ (long long)grav_tr_rand() %} as long;
+            let lo = %{ (long long)grav_tr_rand() %} as long;
+            let r = self.ratio;
+            let s = new Span(self, name, kind, hi, lo, 0, %{ grav_tr_keep(lo, r) %} as bool);
+            %{ grav_tr_push(s); %};
+            return s;
+        }
+        // A span continuing a trace from elsewhere (a `traceparent` header; "" or a
+        // malformed one starts a new trace), made current until it ends.
+        fn startFrom(name: string, kind: string, traceparent: string) -> Span {
+            if (self.exporter == null) { return self.idle; }
+            let remote = SpanContext.parse(traceparent);
+            if (remote == null) { return self.root(name, kind); }
+            let s = new Span(self, name, kind, remote.traceHi, remote.traceLo, remote.spanId, remote.sampled);
+            %{ grav_tr_push(s); %};
+            return s;
+        }
+        // Runs `body` in a span: it ends when the body returns, and an exception
+        // that escapes marks it failed (and goes on).
+        fn span(name: string, body: fn(Span)) {
+            let s = self.start(name);
+            try {
+                body(s);
+            } catch (e: Exception) {
+                s.recordError(e);
+                s.end();
+                throw e;
+            }
+            s.end();
+        }
+        // The current span on this thread (null when none).
+        fn currentSpan() -> Span { return %{ grav_tr_top() %} as Span; }
+        // Its identity, for spans (not counted; see Span).
+        fn handle() -> byte* { let me = self; return %{ (unsigned char*)me %} as byte*; }
+        // Spans dropped because the queue was full.
+        fn dropped() -> long { return self.droppedCount.get(); }
+
+        // For Span.end: queue an ended sampled span.
+        fn deliver(s: Span) {
+            if (self.exporter == null) { return; }
+            self.lock.lock();
+            if (self.queue.size() >= self.maxQueue) {
+                self.lock.unlock();
+                self.droppedCount.increment();
+                return;
+            }
+            self.queue.push(s);
+            let full = self.queue.size() >= self.batchSize;
+            self.lock.unlock();
+            if (full && !self.wakeSent.getAndSet(true)) { self.wake.send(1); }
+        }
+
+        // Exports what is waiting now, on this thread (in batches of batchSize).
+        fn flush() {
+            self.lock.lock();
+            if (self.queue.isEmpty()) { self.lock.unlock(); return; }
+            let all = self.queue;                          // taken whole: enders never wait on an export
+            self.queue = new Array<Span>();
+            self.lock.unlock();
+            let e = self.exporter;
+            if (e == null) { return; }
+            let from = 0;
+            while (from < all.size()) {
+                let to = from + self.batchSize < all.size() ? from + self.batchSize : all.size();
+                let batch = from == 0 && to == all.size() ? all : all.slice(from, to);
+                try { e.export(batch); } catch (err: Exception) { IO.eprint("grav trace: export failed: " + err.message()); }
+                from = to;
+            }
+        }
+        // Exports what is waiting and stops the export thread; spans ended later are
+        // dropped. Call before the program exits.
+        fn shutdown() {
+            self.stop.cancel("shutdown");
+            if (self.worker != null) { self.worker.join(); self.worker = null; }
+            self.flush();
+            let e = self.exporter;
+            self.exporter = null;
+            if (e != null) { e.shutdown(); }
+        }
+        private fn exportLoop() {
+            while (!self.stop.isCancelled()) {
+                try {
+                    self.wake.receive(self.stop.childWithTimeout(self.flushMs));
+                } catch (e: TimeoutError) {
+                    // (the interval passed: export what has come)
+                } catch (e: CancelledError) {
+                    return;
+                }
+                self.wakeSent.set(false);
+                self.flush();
+            }
+        }
+    }
+}

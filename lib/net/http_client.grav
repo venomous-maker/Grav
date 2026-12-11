@@ -26,6 +26,7 @@ import "../data/encoding.grav"
 import "../concurrency/async.grav"
 import "../data/compress.grav"
 import "../sys/time.grav"
+import "../sys/trace.grav"
 import "tcp.grav"
 import "tls.grav"
 import "url.grav"
@@ -197,8 +198,24 @@ namespace std.net {
             let started = Time.monotonicMs();
             let hops = 0;
             let originalOrigin = target.origin();
+            // Inside a span of Tracer.global(): a client span, whose traceparent the
+            // server receives (the trace goes on there).
+            let tr = Tracer.global();
+            let span: Span = tr.isEnabled() && tr.currentSpan() != null ? tr.start(m, "client") : null;
+            let tp = "";
+            if (span != null) {
+                tp = span.traceparent();
+                span.setAttribute("http.request.method", m).setAttribute("server.address", target.host)
+                    .setAttribute("server.port", target.port).setAttribute("url.full", target.scheme + "://" + target.host + target.path);
+            }
             while (true) {
-                let res = self.once(m, target, b, contentType, extra, target.origin() == originalOrigin, ctx);
+                let res: HttpResponse = null;
+                try {
+                    res = self.once(m, target, b, contentType, extra, target.origin() == originalOrigin, ctx, tp);
+                } catch (e: Exception) {
+                    if (span != null) { span.recordError(e); span.end(); }
+                    throw e;
+                }
                 let code = res.status;
                 let loc = res.headers.get("Location");
                 if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && loc != "" &&
@@ -212,18 +229,24 @@ namespace std.net {
                     continue;
                 }
                 res.elapsedMs = Time.monotonicMs() - started;
+                if (span != null) {
+                    span.setAttribute("http.response.status_code", res.status);
+                    if (res.status >= 400) { span.setError("HTTP ${res.status}"); }
+                    span.end();
+                }
                 return res;
             }
         }
 
         // ── one exchange ───────────────────────────────────────────────────────
         private fn once(method: string, url: Url, body: Bytes, contentType: string, extra: Headers,
-                        sameOrigin: bool, ctx: Context) -> HttpResponse {
+                        sameOrigin: bool, ctx: Context, traceparent: string) -> HttpResponse {
             if (url.scheme != "http" && url.scheme != "https") {
                 throw new NetError("HttpClient speaks http:// and https://, not " + url.scheme + "://");
             }
             let key = url.origin();
             let h = self.requestHeaders(method, url, body, contentType, extra, sameOrigin);
+            if (traceparent != "") { h.set("traceparent", traceparent); }
             let first = method + " " + url.path + " HTTP/1.1";
             let payload = body == null ? new Bytes() : body;
             let attempt = 0;

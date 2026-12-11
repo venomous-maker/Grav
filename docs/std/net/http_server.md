@@ -133,6 +133,7 @@ The outcome of dispatching one request (filled in inside a recovery point).
 - `res: HttpResponse` — The response to send (null after an upgrade).
 - `upgraded: bool` — Whether an upgrade handler took the connection.
 - `upgrade: Route` — The upgrade route that wants the connection (run by the caller).
+- `route: string` — The pattern of the route that answered ("" when none did).
 
 ### class HttpLoop
 
@@ -195,6 +196,7 @@ One route: method + path pattern -> handler.
 - `handler: fn(HttpRequest) -> HttpResponse` — The handler of an ordinary route.
 - `upgrader: fn(HttpRequest, TcpStream)` — The handler of an upgrade route (gets the connection).
 - `isUpgrade: bool` — Whether this is an upgrade route.
+- `pattern: string` — As given ("/users/:id").
 
 **Methods**
 
@@ -270,6 +272,7 @@ An HTTP/1.1 server with a router.
 - `fn options(pattern: string, h: fn(HttpRequest) -> HttpResponse) -> HttpServer` — Handles OPTIONS requests matching `pattern` itself (else they are answered from the routes, with an Allow header).
 - `fn any(pattern: string, h: fn(HttpRequest) -> HttpResponse) -> HttpServer` — Any method.
 - `fn upgrade(pattern: string, handler: fn(HttpRequest, TcpStream)) -> HttpServer` — Hand the raw connection to `handler` when a request for `pattern` asks to upgrade the protocol (lib/net/websocket.grav uses this).
+- `fn trace(t: Tracer) -> HttpServer` — Records a server span per request with `t` (Tracer.global(), usually), continuing the trace a `traceparent` header brings: named "GET /users/:id" by its route, with the method, path, route, status and client address, and failed for a 5xx or a panic. Spans begun while handling it are its children.
 - `fn use(f: fn(HttpRequest) -> HttpResponse) -> HttpServer` — Runs before routing; return a response to answer immediately, or null to continue.
 - `fn after(f: fn(HttpRequest, HttpResponse)) -> HttpServer` — Runs after a handler, and may change its response (add headers, log, ...).
 - `fn onNotFound(h: fn(HttpRequest) -> HttpResponse) -> HttpServer` — Answers requests no route matches (instead of a plain 404).

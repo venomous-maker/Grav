@@ -25,6 +25,17 @@ Packages state the compiler versions they need in `grav.toml`
   requests still running after its grace period. A context is about 150 bytes; a wait that does
   not block costs nothing more with one, and plain reads and writes are as fast
   as before.
+- **Tracing** (`std/sys/trace`, with `std/net/otlp`). `Tracer`, `Span`
+  (attributes, events, status) and a current span per thread, so spans nest.
+  W3C `traceparent` propagation (`SpanContext.parse`), sampling by trace id
+  that children follow, and a bounded queue exported in batches by a
+  background thread (spans are dropped, never waited on). Exporters: memory,
+  log and `OtlpExporter` (OTLP/HTTP JSON to an OpenTelemetry collector,
+  configured by the `OTEL_*` variables). `server.trace(tracer)` records a span
+  per request, named by its route, continuing the caller's trace; `HttpClient`
+  makes a client span and sends `traceparent` inside a span of
+  `Tracer.global()`. With no exporter a span costs about 6 ns; a server
+  tracing every request answered about 8% fewer requests in an `ab -k` test.
 - **Editors: files in a Grav checkout use the checkout's library.** Its tests
   and examples were checked against the installed library, so anything the
   checkout added (such as `Context`) showed as unknown in VS Code, Neovim and

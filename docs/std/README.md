@@ -142,6 +142,7 @@ them too: `"42" as int`, `price as float`, `19.99 as Decimal`.
 | [log](sys/log.md) | `Log` and `Logger`: leveled logging to standard error or a file |
 | [args](sys/args.md) | `Args`: command-line options, flags and `--help` |
 | [metrics](sys/metrics.md) | `MetricsRegistry`: counters, gauges, histograms and process metrics in the Prometheus format |
+| [trace](sys/trace.md) | `Tracer`, `Span`: distributed tracing with W3C trace context, sampling and batched export |
 
 ### concurrency
 
@@ -170,6 +171,7 @@ them too: `"42" as int`, `price as float`, `19.99 as Decimal`.
 | [http_server](net/http_server.md) | `HttpServer`, `Cors`: routing, CORS, HTTPS, conditional and range requests |
 | [http_client](net/http_client.md) | `HttpClient`: pooled keep-alive, HTTPS, redirects, auth, cookies |
 | [http2](net/http2.md) | `Http2Client`: HTTP/2 requests, many at once on one connection |
+| [otlp](net/otlp.md) | `OtlpExporter`: spans to an OpenTelemetry collector (OTLP/HTTP JSON) |
 | [websocket](net/websocket.md) | `WebSocket`: two-way connections over HTTP (`ws://`, `wss://`) |
 | [smtp](net/smtp.md) | `SmtpClient`, `EmailMessage`: sending email with STARTTLS and login |
 | [dns](net/dns.md) | `Dns`, `DnsResolver`: SRV, TXT, MX, A/AAAA and other records from the name servers, cached |

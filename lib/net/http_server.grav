@@ -27,6 +27,7 @@ import "../concurrency/thread.grav"
 import "../concurrency/async.grav"
 import "../data/compress.grav"
 import "../sys/time.grav"
+import "../sys/trace.grav"
 import "tcp.grav"
 import "tls.grav"
 import "url.grav"
@@ -316,7 +317,9 @@ namespace std.net {
         public upgraded: bool
         // The upgrade route that wants the connection (run by the caller).
         public upgrade: Route
-        constructor() { self.res = null; self.upgraded = false; self.upgrade = null; }
+        // The pattern of the route that answered ("" when none did).
+        public route: string
+        constructor() { self.res = null; self.upgraded = false; self.upgrade = null; self.route = ""; }
     }
 
     // One event loop: its own readiness set and the connections it serves. Only
@@ -386,10 +389,13 @@ namespace std.net {
         public upgrader: fn(HttpRequest, TcpStream)
         // Whether this is an upgrade route.
         public isUpgrade: bool
+        // As given ("/users/:id").
+        public pattern: string
         // For each part, the parameter it captures (":id" gives "id"), else "".
         private names: Array<string>
         constructor(method: string, pattern: string) {
             self.method = method;
+            self.pattern = pattern;
             self.parts = Route.split(pattern);
             self.isUpgrade = false;
             self.names = new Array<string>();
@@ -566,9 +572,11 @@ namespace std.net {
         public requestTimeoutMs: int
         private life: Context                     // requests' contexts are its children
         private lifeH: byte*                      // its handle, given to each request (no reference counted)
+        private tracer: Tracer                    // a server span per request (trace), or null
 
         constructor() {
             self.requestTimeoutMs = 0;
+            self.tracer = null;
             self.life = Context.withCancel();
             self.lifeH = self.life.handle();
             self.routes = new Array<Route>();
@@ -632,6 +640,11 @@ namespace std.net {
             self.routes.push(r);
             return self;
         }
+        // Records a server span per request with `t` (Tracer.global(), usually),
+        // continuing the trace a `traceparent` header brings: named "GET /users/:id"
+        // by its route, with the method, path, route, status and client address, and
+        // failed for a 5xx or a panic. Spans begun while handling it are its children.
+        public fn trace(t: Tracer) -> HttpServer { self.tracer = t; return self; }
         // Runs before routing; return a response to answer immediately, or null to continue.
         public fn use(f: fn(HttpRequest) -> HttpResponse) -> HttpServer { self.middleware.push(f); return self; }
         // Runs after a handler, and may change its response (add headers, log, ...).
@@ -1079,10 +1092,25 @@ namespace std.net {
             // becomes a 500 instead of stopping the server.
             let d = new Dispatch();
             let r = req;
+            let span: Span = null;
+            if (self.tracer != null && self.tracer.isEnabled()) {
+                span = self.tracer.startFrom(req.method, "server", req.header("traceparent"));
+                span.setAttribute("http.request.method", req.method).setAttribute("url.path", req.path)
+                    .setAttribute("client.address", req.remote);
+            }
             let failure = Panic.recover(fn() { d.res = self.dispatch(r, conn, d); });
             if (failure != "") {
                 IO.eprint("grav http: " + req.method + " " + req.target + ": " + failure + " (recovered)");
                 d.res = HttpResponse.text(500, "internal error: " + failure);
+                if (span != null) { span.setError(failure); }
+            }
+            if (span != null) {
+                if (d.route != "") { span.name = req.method + " " + d.route; span.setAttribute("http.route", d.route); }
+                if (d.res != null) {
+                    span.setAttribute("http.response.status_code", d.res.status);
+                    if (d.res.status >= 500) { span.setError("HTTP ${d.res.status}"); }
+                }
+                span.end();
             }
             if (d.upgrade != null) {                              // the connection stops being HTTP
                 let route = d.upgrade;
@@ -1232,6 +1260,7 @@ namespace std.net {
                 pathMatched = true;
                 if (!r.allows(req.method)) { continue; }
                 r.matches(segs, req);                     // capture the parameters
+                d.route = r.pattern;
                 if (r.isUpgrade) {
                     if (req.headers.get("Upgrade") == "") { continue; }
                     d.upgraded = true;

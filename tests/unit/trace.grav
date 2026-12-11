@@ -1,0 +1,293 @@
+// Tracing: spans and the current span, W3C trace context, sampling, export,
+// HTTP propagation and the OTLP encoding.
+import "std"
+import "std/net"
+
+class Discard implements SpanExporter {
+    constructor() {}
+    fn export(spans: Array<Span>) {}
+    fn shutdown() {}
+}
+
+fn names(spans: Array<Span>) -> string {
+    let out = new Array<string>()
+    for (s in spans) { out.push(s.name) }
+    return Str.join(out, ",")
+}
+
+test "spans nest, share the trace, and end in order" {
+    let mem = new MemorySpanExporter()
+    let tr = new Tracer("t").setExporter(mem)
+    let outer = tr.start("outer")
+    let inner = tr.start("inner", "client")
+    assert(tr.currentSpan() == inner, "the newest span is current")
+    inner.end()
+    assert(tr.currentSpan() == outer, "the one before it is current again")
+    inner.end()                                              // a second end does nothing
+    outer.end()
+    assert(tr.currentSpan() == null, "none left")
+    tr.shutdown()
+    let got = mem.taken()
+    assertEq(names(got), "inner,outer")
+    assertEq(got[0].traceId(), got[1].traceId())
+    assertEq(got[0].parentId, got[1].spanId)
+    assertEq(got[1].parentId, 0 as long)
+    assertEq(got[0].kind, "client")
+    assert(got[0].endNs >= got[0].startNs && got[0].startNs > 0, "timed")
+}
+
+test "a span ended out of order leaves the others current" {
+    let tr = new Tracer("t").setExporter(new Discard())
+    let a = tr.start("a")
+    let b = tr.start("b")
+    a.end()
+    assert(tr.currentSpan() == b, "b stays current")
+    let c = tr.start("c")
+    assertEq(c.parentId, b.spanId)
+    c.end(); b.end()
+    assert(tr.currentSpan() == null, "none left")
+    tr.shutdown()
+}
+
+test "span() ends the span and marks an escaping exception" {
+    let mem = new MemorySpanExporter()
+    let tr = new Tracer("t").setExporter(mem)
+    let caught = ""
+    try {
+        tr.span("work", fn(s: Span) { s.setAttribute("n", 3); throw new IOError("disk full") })
+    } catch (e: IOError) { caught = e.message() }
+    assertEq(caught, "disk full")
+    tr.span("fine", fn(s: Span) { s.setOk() })
+    tr.shutdown()
+    let got = mem.taken()
+    assertEq(got[0].statusCode, 2)
+    assertEq(got[0].statusMessage, "disk full")
+    assertEq(got[0].events[0].name, "exception")
+    assertEq(got[0].events[0].values[0], "IOError")
+    assertEq(got[1].statusCode, 1)
+    assert(tr.currentSpan() == null, "nothing left current")
+}
+
+test "attributes keep their type and the last value" {
+    let tr = new Tracer("t").setExporter(new Discard())
+    let s = tr.start("a")
+    s.setAttribute("s", "x").setAttribute("i", 42).setAttribute("l", 7 as long).setAttribute("d", 0.5).setAttribute("b", true)
+    s.setAttribute("s", "y")
+    assertEq(s.attributeCount(), 5)
+    assertEq(s.attribute("s"), "y")
+    assertEq(s.attribute("d"), "0.5")
+    assertEq(s.attribute("missing"), "")
+    let types = ""
+    for (i in 0..s.attributeCount()) { types += "${s.attributeName(i)}=${Str.fromChar(s.attributeType(i))} " }
+    assertEq(types, "s=s i=i l=i d=d b=b ")
+    s.setAttribute("i", "now text")
+    assertEq(Str.fromChar(s.attributeType(1)), "s")
+    for (i in 0..40) { s.setAttribute("k${i}", i) }
+    assertEq(s.attributeCount(), 45)
+    assertEq(Str.fromChar(s.attributeType(40)), "s")          // past the 32nd: sent as text
+    s.end()
+    tr.shutdown()
+}
+
+test "traceparent round trips, and bad ones are refused" {
+    let tp = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+    let c = SpanContext.parse(tp)
+    assertEq(c.traceparent(), tp)
+    assertEq(c.traceId(), "4bf92f3577b34da6a3ce929d0e0e4736")
+    assertEq(c.spanIdHex(), "00f067aa0ba902b7")
+    assert(c.sampled, "sampled")
+    assert(!SpanContext.parse("00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00").sampled, "not sampled")
+    assert(SpanContext.parse(" " + tp + " ") != null, "spaces around are fine")
+    assert(SpanContext.parse("01-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra") != null, "a later version may add fields")
+    let bad = ["", "garbage", "00-4BF92F3577B34DA6A3CE929D0E0E4736-00f067aa0ba902b7-01",
+               "ff-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+               "00-00000000000000000000000000000000-00f067aa0ba902b7-01",
+               "00-4bf92f3577b34da6a3ce929d0e0e4736-0000000000000000-01",
+               "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01-extra",
+               "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7"]
+    for (b in bad) { assert(SpanContext.parse(b) == null, "refused: '${b}'") }
+}
+
+test "startFrom continues a remote trace, or starts one" {
+    let mem = new MemorySpanExporter()
+    let tr = new Tracer("t").setExporter(mem)
+    let local = tr.start("local")
+    let s = tr.startFrom("in", "server", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+    assertEq(s.traceId(), "4bf92f3577b34da6a3ce929d0e0e4736")
+    assertEq(Span.hex(s.parentId), "00f067aa0ba902b7")
+    let kid = tr.start("kid")
+    assertEq(kid.traceId(), s.traceId())
+    kid.end(); s.end()
+    let fresh = tr.startFrom("in", "server", "not a header")
+    assert(fresh.parentId == 0 && fresh.traceId() != local.traceId(), "a new trace, not the current one")
+    fresh.end(); local.end()
+    let off = tr.startFrom("in", "server", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-00")
+    assert(!off.isRecording(), "an unsampled caller's trace is not recorded")
+    assertEq(Str.endsWith(off.traceparent(), "-00"), true)
+    off.end()
+    tr.shutdown()
+    assertEq(names(mem.taken()), "kid,in,in,local")
+}
+
+test "sampling follows the trace id and the parent" {
+    let mem = new MemorySpanExporter()
+    let none = new Tracer("t").setExporter(mem).setSampleRatio(0.0)
+    let s = none.start("a")
+    let kid = none.start("b")
+    assert(!s.isRecording() && !kid.isRecording(), "neither records")
+    s.setAttribute("ignored", 1)
+    assertEq(s.attributeCount(), 0)
+    assert(Str.endsWith(kid.traceparent(), "-00"), "passes on: not sampled")
+    kid.end(); s.end()
+    let half = new Tracer("t").setExporter(new Discard()).setSampleRatio(0.5)
+    let kept = 0
+    for (i in 0..2000) { let x = half.start("x"); if (x.sampled) { kept += 1 }; x.end() }
+    assert(kept > 850 && kept < 1150, "about half: ${kept}")
+    none.shutdown(); half.shutdown()
+    assertEq(mem.taken().size(), 0)
+}
+
+test "with no exporter nothing is recorded or current" {
+    let tr = new Tracer("t")
+    assert(!tr.isEnabled(), "off")
+    let s = tr.start("a")
+    s.setAttribute("k", "v")
+    assert(!s.isRecording() && tr.currentSpan() == null, "idle")
+    assert(tr.start("b") == s, "one shared idle span")
+    s.end()
+}
+
+test "a full queue drops spans and counts them" {
+    let mem = new MemorySpanExporter()
+    let tr = new Tracer("t")
+    tr.maxQueue = 10
+    tr.flushMs = 60000
+    tr.batchSize = 1000
+    tr.setExporter(mem)
+    for (i in 0..25) { tr.start("s").end() }
+    assertEq(tr.dropped(), 15 as long)
+    tr.shutdown()
+    assertEq(mem.taken().size(), 10)
+}
+
+test "a full batch is exported without waiting for the interval" {
+    let mem = new MemorySpanExporter()
+    let tr = new Tracer("t")
+    tr.flushMs = 60000
+    tr.batchSize = 4
+    tr.setExporter(mem)
+    for (i in 0..4) { tr.start("s").end() }
+    let t0 = Time.monotonicMs()
+    while (mem.taken().size() < 4 && Time.monotonicMs() - t0 < 5000) { Thread.sleepMs(2) }
+    assertEq(mem.taken().size(), 4)
+    tr.shutdown()
+}
+
+test "each thread has its own current span" {
+    let mem = new MemorySpanExporter()
+    let tr = new Tracer("t").setExporter(mem)
+    let main = tr.start("main")
+    let other = Thread.spawn(fn() {
+        assert(tr.currentSpan() == null, "nothing current on a new thread")
+        tr.start("other").end()
+    })
+    other.join()
+    main.end()
+    tr.shutdown()
+    let got = mem.taken()
+    assertEq(names(got), "other,main")
+    assertEq(got[0].parentId, 0 as long)
+}
+
+test "a traced server continues the caller's trace through the client" {
+    let mem = new MemorySpanExporter()
+    let tr = Tracer.global().setExporter(mem)
+    let back = new HttpServer().trace(tr)
+    back.get("/users/:id", fn(req: HttpRequest) -> HttpResponse {
+        if (req.param("id") == "0") { return HttpResponse.text(500, "no") }
+        return HttpResponse.text(200, "user " + req.param("id"))
+    })
+    let front = new HttpServer().trace(tr)
+    let client = new HttpClient()
+    front.get("/page", fn(req: HttpRequest) -> HttpResponse {
+        return HttpResponse.text(200, client.get(back.baseUrl() + "/users/7").body())
+    })
+    let t1 = Thread.spawn(fn() { back.listen(0) })
+    let t2 = Thread.spawn(fn() { front.listen(0) })
+    while (back.port() <= 0 || front.port() <= 0) { Thread.sleepMs(5) }
+    let h = new Headers()
+    h.set("traceparent", "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01")
+    assertEq(client.send("GET", front.baseUrl() + "/page", null, "", h).body(), "user 7")
+    assertEq(client.get(back.baseUrl() + "/users/0").status, 500)
+    back.stop(); front.stop(); t1.join(); t2.join()
+    tr.flush()
+    let got = mem.taken()
+    assertEq(names(got), "GET /users/:id,GET,GET /page,GET /users/:id")
+    for (i in 0..3) { assertEq(got[i].traceId(), "4bf92f3577b34da6a3ce929d0e0e4736") }
+    assertEq(got[2].kind, "server")
+    assertEq(got[1].kind, "client")
+    assertEq(got[1].parentId, got[2].spanId)                // the call is the page's child
+    assertEq(got[0].parentId, got[1].spanId)                // the backend's span, the call's
+    assertEq(got[0].attribute("http.route"), "/users/:id")
+    assertEq(got[0].attribute("http.response.status_code"), "200")
+    assertEq(got[3].statusCode, 2)                          // a 5xx fails the span
+    tr.setExporter(null)
+}
+
+test "OTLP JSON carries the spans, their attributes and events" {
+    let tr = new Tracer("billing").setExporter(new Discard())
+    let s = tr.start("charge \"card\"", "producer")
+    s.setAttribute("amount", 1250).setAttribute("rate", 0.25).setAttribute("ok", false).setAttribute("who", "a\nb")
+    s.recordError(new ValueError("declined"))
+    let kid = tr.start("kid")
+    kid.end(); s.end()
+    let doc = Json.parse(OtlpExporter.encode([kid, s], ["deployment.environment", "test"]))
+    let rs = doc["resourceSpans"][0]
+    assertEq(rs["resource"]["attributes"][0]["value"]["stringValue"].asString(), "billing")
+    assertEq(rs["resource"]["attributes"][1]["key"].asString(), "deployment.environment")
+    let spans = rs["scopeSpans"][0]["spans"]
+    assertEq(spans.size(), 2)
+    let j = spans[1]
+    assertEq(j["name"].asString(), "charge \"card\"")
+    assertEq(j["kind"].asInt(), 4)
+    assertEq(j["traceId"].asString(), s.traceId())
+    assertEq(j["spanId"].asString(), Span.hex(s.spanId))
+    assert(!j.has("parentSpanId"), "a root has no parent")
+    assertEq(spans[0]["parentSpanId"].asString(), Span.hex(s.spanId))
+    assertEq(j["startTimeUnixNano"].asString(), "${s.startNs}")
+    let a = j["attributes"]
+    assertEq(a[0]["value"]["intValue"].asString(), "1250")
+    assertEq(a[1]["value"]["doubleValue"].asFloat(), 0.25)
+    assertEq(a[2]["value"]["boolValue"].asBool(), false)
+    assertEq(a[3]["value"]["stringValue"].asString(), "a\nb")
+    assertEq(j["status"]["code"].asInt(), 2)
+    assertEq(j["events"][0]["attributes"][1]["value"]["stringValue"].asString(), "declined")
+    tr.shutdown()
+}
+
+test "the OTLP exporter posts to the collector, and survives one that is down" {
+    let got = new Channel<string>(8)
+    let collector = new HttpServer()
+    collector.post("/v1/traces", fn(req: HttpRequest) -> HttpResponse {
+        got.send(req.header("Content-Type") + " " + req.header("x-api-key"))
+        return HttpResponse.text(200, "{}")
+    })
+    let t = Thread.spawn(fn() { collector.listen(0) })
+    while (collector.port() <= 0) { Thread.sleepMs(5) }
+    let x = new OtlpExporter(collector.baseUrl() + "/")
+    assertEq(x.url, collector.baseUrl() + "/v1/traces")
+    assertEq(new OtlpExporter("http://h:4318/v1/traces").url, "http://h:4318/v1/traces")
+    x.headers.set("x-api-key", "k1")
+    let tr = new Tracer("svc").setExporter(x)
+    tr.start("one").end()
+    tr.shutdown()
+    assertEq(got.receive(Context.withTimeout(5000)), "application/json k1")
+    assertEq(x.spansSent(), 1 as long)
+    collector.stop()
+    t.join()
+    let down = new OtlpExporter("http://127.0.0.1:1")
+    let tr2 = new Tracer("svc").setExporter(down)
+    tr2.start("lost").end()
+    tr2.shutdown()                                            // reported, not thrown
+    assertEq(down.spansFailed(), 1 as long)
+}

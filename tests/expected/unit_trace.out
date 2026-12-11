@@ -1,0 +1,17 @@
+running 14 tests
+  ok    spans nest, share the trace, and end in order
+  ok    a span ended out of order leaves the others current
+  ok    span() ends the span and marks an escaping exception
+  ok    attributes keep their type and the last value
+  ok    traceparent round trips, and bad ones are refused
+  ok    startFrom continues a remote trace, or starts one
+  ok    sampling follows the trace id and the parent
+  ok    with no exporter nothing is recorded or current
+  ok    a full queue drops spans and counts them
+  ok    a full batch is exported without waiting for the interval
+  ok    each thread has its own current span
+  ok    a traced server continues the caller's trace through the client
+  ok    OTLP JSON carries the spans, their attributes and events
+grav trace: cannot send spans to http://127.0.0.1:1/v1/traces: cannot connect: Connection refused (127.0.0.1:1)
+  ok    the OTLP exporter posts to the collector, and survives one that is down
+result: 14 passed, 0 failed

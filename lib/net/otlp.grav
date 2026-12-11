@@ -1,0 +1,155 @@
+// lib/net/otlp.grav — sending spans to an OpenTelemetry collector (OTLP over HTTP, JSON).
+//
+//   Tracer.global().setExporter(OtlpExporter.fromEnvironment())   // OTEL_EXPORTER_OTLP_ENDPOINT
+//   Tracer.global().setExporter(new OtlpExporter("http://localhost:4318"))
+//
+// Jaeger, Grafana Tempo, Honeycomb, Datadog and the OpenTelemetry Collector all take
+// it. Batches go from the tracer's export thread; a failed send is reported on
+// standard error and its spans are dropped (tracing never holds the program up).
+import "../core/exception.grav"
+import "../collections/array.grav"
+import "../text/strbuf.grav"
+import "../text/string.grav"
+import "../data/json.grav"
+import "../sys/trace.grav"
+import "http.grav"
+import "http_client.grav"
+
+namespace std.net {
+
+    // Posts spans to `<endpoint>/v1/traces` as OTLP JSON.
+    class OtlpExporter implements SpanExporter {
+        // The full URL spans are posted to.
+        public url: string
+        // Extra request headers (an API key, say).
+        public headers: Headers
+        // The tracer's service name is sent as service.name; more resource attributes here.
+        public resource: Array<string>             // name, value, name, value, ...
+        private client: HttpClient
+        private sent: long
+        private failed: long
+
+        // `endpoint`: the collector's base URL ("http://localhost:4318"); a URL that
+        // already ends in /v1/traces is used as it is.
+        constructor(endpoint: string) {
+            let e = Str.trimEnd(endpoint);
+            while (Str.endsWith(e, "/")) { e = e[..Str.length(e) - 1]; }
+            self.url = Str.endsWith(e, "/v1/traces") ? e : e + "/v1/traces";
+            self.headers = new Headers();
+            self.resource = new Array<string>();
+            self.client = new HttpClient();
+            self.client.timeoutMs = 10000;
+            self.sent = 0;
+            self.failed = 0;
+        }
+        // From OTEL_EXPORTER_OTLP_TRACES_ENDPOINT or OTEL_EXPORTER_OTLP_ENDPOINT (else
+        // http://localhost:4318), with OTEL_EXPORTER_OTLP_HEADERS ("k=v,k2=v2").
+        static fn fromEnvironment() -> OtlpExporter {
+            let full = env("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT");
+            let base = env("OTEL_EXPORTER_OTLP_ENDPOINT");
+            let x = new OtlpExporter(full != "" ? full : (base != "" ? base : "http://localhost:4318"));
+            let hs = env("OTEL_EXPORTER_OTLP_HEADERS");
+            if (hs != "") {
+                for (pair in Str.split(hs, ",")) {
+                    let eq = Str.indexOf(pair, "=");
+                    if (eq > 0) { x.headers.set(Str.trim(pair[..eq]), Str.trim(pair[eq + 1..])); }
+                }
+            }
+            return x;
+        }
+        // Adds a resource attribute (deployment.environment, service.version, ...).
+        fn withResource(name: string, value: string) -> OtlpExporter { self.resource.push(name); self.resource.push(value); return self; }
+        // Spans sent, and spans whose batch failed.
+        fn spansSent() -> long { return self.sent; }
+        fn spansFailed() -> long { return self.failed; }
+
+        fn export(spans: Array<Span>) {
+            if (spans.isEmpty()) { return; }
+            let body = OtlpExporter.encode(spans, self.resource);
+            let h = new Headers();
+            h.addAll(self.headers);
+            try {
+                let res = self.client.send("POST", self.url, Bytes.fromString(body), "application/json", h);
+                if (res.status >= 300) {
+                    self.failed += spans.size() as long;
+                    IO.eprint("grav trace: the collector at ${self.url} answered ${res.status}: " + Str.truncate(res.body(), 200));
+                    return;
+                }
+                self.sent += spans.size() as long;
+            } catch (e: Exception) {
+                self.failed += spans.size() as long;
+                IO.eprint("grav trace: cannot send spans to ${self.url}: " + e.message());
+            }
+        }
+        fn shutdown() {}
+
+        // The OTLP JSON for a batch (all spans of one tracer).
+        static fn encode(spans: Array<Span>, resource: Array<string>) -> string {
+            let sb = new StringBuilder();
+            sb.append("{\"resourceSpans\":[{\"resource\":{\"attributes\":[");
+            OtlpExporter.kv(sb, "service.name", spans[0].serviceName(), 115);
+            for (i in 0..resource.size() / 2) { sb.append(","); OtlpExporter.kv(sb, resource[2 * i], resource[2 * i + 1], 115); }
+            sb.append(",");
+            OtlpExporter.kv(sb, "telemetry.sdk.language", "grav", 115);
+            sb.append("]},\"scopeSpans\":[{\"scope\":{\"name\":\"grav\"},\"spans\":[");
+            for (i in 0..spans.size()) {
+                let s = spans[i];
+                if (i > 0) { sb.append(","); }
+                sb.append("{\"traceId\":\"").append(s.traceId()).append("\",\"spanId\":\"").append(Span.hex(s.spanId)).append("\"");
+                if (s.parentId != 0) { sb.append(",\"parentSpanId\":\"").append(Span.hex(s.parentId)).append("\""); }
+                sb.append(",\"name\":").append(Json.quote(s.name));
+                sb.append(",\"kind\":${OtlpExporter.kindNumber(s.kind)}");
+                sb.append(",\"startTimeUnixNano\":\"${s.startNs}\",\"endTimeUnixNano\":\"${s.endNs}\"");
+                if (s.attributeCount() > 0) {
+                    sb.append(",\"attributes\":[");
+                    for (k in 0..s.attributeCount()) {
+                        if (k > 0) { sb.append(","); }
+                        OtlpExporter.kv(sb, s.attributeName(k), s.attributeValue(k), s.attributeType(k));
+                    }
+                    sb.append("]");
+                }
+                if (s.events != null && s.events.size() > 0) {
+                    sb.append(",\"events\":[");
+                    for (k in 0..s.events.size()) {
+                        let e = s.events[k];
+                        if (k > 0) { sb.append(","); }
+                        sb.append("{\"timeUnixNano\":\"${e.timeNs}\",\"name\":").append(Json.quote(e.name));
+                        if (e.keys.size() > 0) {
+                            sb.append(",\"attributes\":[");
+                            for (j in 0..e.keys.size()) {
+                                if (j > 0) { sb.append(","); }
+                                OtlpExporter.kv(sb, e.keys[j], e.values[j], 115);
+                            }
+                            sb.append("]");
+                        }
+                        sb.append("}");
+                    }
+                    sb.append("]");
+                }
+                if (s.statusCode != 0) {
+                    sb.append(",\"status\":{\"code\":${s.statusCode}");
+                    if (s.statusMessage != "") { sb.append(",\"message\":").append(Json.quote(s.statusMessage)); }
+                    sb.append("}");
+                }
+                sb.append("}");
+            }
+            sb.append("]}]}]}");
+            return sb.toString();
+        }
+        // An OTLP KeyValue; t: 's' string, 'i' integer, 'd' double, 'b' bool.
+        private static fn kv(sb: StringBuilder, k: string, v: string, t: int) {
+            sb.append("{\"key\":").append(Json.quote(k)).append(",\"value\":{");
+            if (t == 105) { sb.append("\"intValue\":\"").append(v).append("\"}}"); return; }
+            if (t == 100) { sb.append("\"doubleValue\":").append(v).append("}}"); return; }
+            if (t == 98) { sb.append("\"boolValue\":").append(v).append("}}"); return; }
+            sb.append("\"stringValue\":").append(Json.quote(v)).append("}}");
+        }
+        private static fn kindNumber(kind: string) -> int {
+            if (kind == "server") { return 2; }
+            if (kind == "client") { return 3; }
+            if (kind == "producer") { return 4; }
+            if (kind == "consumer") { return 5; }
+            return 1;
+        }
+    }
+}
