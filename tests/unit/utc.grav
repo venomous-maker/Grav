@@ -18,3 +18,35 @@ test "UTC and HTTP dates" {
     // the local rendering carries the zone's offset, and reads back as the same moment
     assertEq(DateTime.parse(d.isoLocal()).unix(), d.unix())
 }
+
+test "UTC without the C library's time-zone lock: far dates, leap days, offsets" {
+    assertEq(new DateTime(0).isoUtc(), "1970-01-01T00:00:00Z")
+    assertEq(new DateTime(-1).isoUtc(), "1969-12-31T23:59:59Z")
+    assertEq(new DateTime(-62135596800).isoUtc(), "0001-01-01T00:00:00Z")
+    assertEq(new DateTime(253402300799).isoUtc(), "9999-12-31T23:59:59Z")
+    assertEq(DateTime.ofUtc(2000, 2, 29, 23, 59, 59).addSeconds(1).isoUtc(), "2000-03-01T00:00:00Z")
+    assertEq(DateTime.ofUtc(1900, 2, 29).isoUtc(), "1900-03-01T00:00:00Z")      // 1900 had no Feb 29
+    assertEq(DateTime.ofUtc(2024, 0, 1).isoUtc(), "2023-12-01T00:00:00Z")       // month 0 rolls back
+    assertEq(DateTime.ofUtc(2024, 14, 1, 25, -1, 61).isoUtc(), "2025-02-02T01:00:01Z")
+    assertEq(new DateTime(-1).formatUtc("%A %j"), "Wednesday 365")
+    assertEq(DateTime.ofUtc(2026, 12, 11).formatUtc("%a %j"), "Fri 345")
+    // the local offset is what the local fields say, less the moment
+    let d = DateTime.ofUtc(2026, 7, 1, 12)
+    assertEq(DateTime.parse(d.isoLocal()).unix(), d.unix())
+}
+
+test "local dates: fields round trip through of() and parse() all year (any zone)" {
+    let bad = new Array<string>()
+    for (m in 1..13) {
+        for (day in [1, 9, 15, 28]) {
+            for (h in [0, 6, 12, 18, 23]) {
+                let d = DateTime.of(2026, m, day, h, 45, 30)
+                let p = DateTime.parse("2026-${Str.padLeft(str(m), 2, "0")}-${Str.padLeft(str(day), 2, "0")} ${Str.padLeft(str(h), 2, "0")}:45:30")
+                if (d.unix() != p.unix()) { bad.push("parse ${m}/${day} ${h}h") }
+                // (skip times a daylight-saving change skips: they don't exist locally)
+                if (d.hour() == h && (d.month() != m || d.day() != day || d.minute() != 45 || d.second() != 30)) { bad.push("fields ${m}/${day} ${h}h") }
+            }
+        }
+    }
+    assertEq(Str.join(bad, ", "), "")
+}

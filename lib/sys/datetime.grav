@@ -19,6 +19,68 @@ namespace std.sys {
     %{
     #include <time.h>
     #include <stdlib.h>
+    #include <stdio.h>
+    #include <string.h>
+    /* UTC by arithmetic (H. Hinnant's civil-date algorithms): glibc's gmtime_r and
+       timegm take the process-wide time-zone lock, which serializes threads
+       formatting dates (an API listing rows with timestamps, on every core). */
+    static long long grav_days_from_civil(long long y, unsigned m, unsigned d) {
+        y -= m <= 2;
+        long long era = (y >= 0 ? y : y - 399) / 400;
+        unsigned yoe = (unsigned)(y - era * 400);
+        unsigned doy = (153 * (m > 2 ? m - 3 : m + 9) + 2) / 5 + d - 1;
+        unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+        return era * 146097 + (long long)doe - 719468;
+    }
+    static void grav_utc_tm(long long ts, struct tm* t) {
+        long long days = ts >= 0 ? ts / 86400 : -((-ts + 86399) / 86400);
+        long long sec = ts - days * 86400;
+        long long z = days + 719468;
+        long long era = (z >= 0 ? z : z - 146096) / 146097;
+        unsigned doe = (unsigned)(z - era * 146097);
+        unsigned yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+        long long y = (long long)yoe + era * 400;
+        unsigned doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        unsigned mp = (5 * doy + 2) / 153;
+        unsigned d = doy - (153 * mp + 2) / 5 + 1;
+        unsigned m = mp < 10 ? mp + 3 : mp - 9;
+        y += m <= 2;
+        memset(t, 0, sizeof *t);
+        t->tm_year = (int)(y - 1900); t->tm_mon = (int)m - 1; t->tm_mday = (int)d;
+        t->tm_hour = (int)(sec / 3600); t->tm_min = (int)(sec / 60 % 60); t->tm_sec = (int)(sec % 60);
+        t->tm_wday = (int)(((days % 7) + 11) % 7);                 /* 1970-01-01 was a Thursday */
+        t->tm_yday = (int)(days - grav_days_from_civil(y, 1, 1));
+    }
+    /* timegm: fields out of range roll over (month 13, day 0, hour 25 ...). */
+    static long long grav_timegm(const struct tm* t) {
+        long long mon = t->tm_mon, y = (long long)t->tm_year + 1900;
+        long long carry = mon >= 0 ? mon / 12 : -((11 - mon) / 12);
+        y += carry; mon -= carry * 12;
+        long long days = grav_days_from_civil(y, (unsigned)mon + 1, 1) + (long long)t->tm_mday - 1;
+        return days * 86400 + (long long)t->tm_hour * 3600 + (long long)t->tm_min * 60 + t->tm_sec;
+    }
+    /* The local zone's offset at `ts` (localtime_r reads the zone once; mktime
+       re-checks /etc/localtime on every call, a stat under the global lock). */
+    static long long grav_off_at(long long ts) { time_t tt = (time_t)ts; struct tm l; localtime_r(&tt, &l); return grav_timegm(&l) - ts; }
+    /* mktime with tm_isdst -1: the fields as UTC, less the offset in force then
+       (found twice: the first guess may be across a change of offset; in a skipped
+       hour, the earlier offset, as glibc does). Rows of dates read from a database
+       come through here, one per DATETIME value. */
+    static long long grav_local_mktime(const struct tm* t) {
+        long long u = grav_timegm(t);
+        long long o1 = grav_off_at(u);
+        long long o2 = grav_off_at(u - o1);
+        if (o1 == o2) return u - o1;
+        long long o3 = grav_off_at(u - o2);
+        return o3 == o2 ? u - o2 : u - (o1 > o2 ? o2 : o1);
+    }
+    /* "YYYY-MM-DDTHH:MM:SS" in UTC. */
+    static const char* grav_iso_utc(long long ts) {
+        struct tm t; grav_utc_tm(ts, &t);
+        char* b = grav_str_alloc(32);
+        snprintf(b, 32, "%04d-%02d-%02dT%02d:%02d:%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
+        return b;
+    }
     static int grav_tm_field(long long ts, int field) {
         time_t tt = (time_t)ts; struct tm tmv; struct tm* m = localtime_r(&tt, &tmv); /* thread-safe */
         switch (field) {
@@ -36,23 +98,22 @@ namespace std.sys {
         time_t tt = (time_t)ts; struct tm tmv; struct tm* m = localtime_r(&tt, &tmv); /* thread-safe */
         char* b = grav_str_alloc(256); if (!strftime(b, 256, fmt, m)) b[0] = 0; return b;
     }
-    /* strftime in UTC (gmtime_r: thread-safe). */
+    /* strftime in UTC. */
     static const char* grav_strftime_utc(long long ts, const char* fmt) {
-        time_t tt = (time_t)ts; struct tm tmv; struct tm* m = gmtime_r(&tt, &tmv);
-        char* b = grav_str_alloc(256); if (!m || !strftime(b, 256, fmt, m)) b[0] = 0; return b;
+        struct tm tmv; grav_utc_tm(ts, &tmv);
+        char* b = grav_str_alloc(256); if (!strftime(b, 256, fmt, &tmv)) b[0] = 0; return b;
     }
     /* The local zone's offset from UTC at `ts`, in seconds (east positive). */
     static long long grav_utc_offset(long long ts) {
-        time_t tt = (time_t)ts; struct tm l, g;
-        localtime_r(&tt, &l); gmtime_r(&tt, &g);
-        l.tm_isdst = 0; g.tm_isdst = 0;
-        return (long long)(timegm(&l) - timegm(&g));
+        time_t tt = (time_t)ts; struct tm l;
+        localtime_r(&tt, &l);
+        return grav_timegm(&l) - ts;
     }
     /* From UTC calendar fields (out-of-range fields roll over). */
     static long long grav_from_utc(int y, int mo, int d, int h, int mi, int s) {
         struct tm t = {0};
         t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = h; t.tm_min = mi; t.tm_sec = s;
-        return (long long)timegm(&t);
+        return grav_timegm(&t);
     }
     /* An HTTP date ("Sun, 06 Nov 1994 08:49:37 GMT", RFC 9110; also the RFC 850 and
        asctime forms old clients send) as unix seconds; -1 when it is none of them. */
@@ -78,7 +139,7 @@ namespace std.sys {
         while (*end == ' ') end++;
         if (*end) { *ok = 0; return -1; }
         *ok = 1;
-        return (long long)mktime(&t);
+        return grav_local_mktime(&t);
     }
     /* Parses "YYYY-MM-DD", optionally with "HH:MM[:SS[.ffffff]]" after a space or
        'T', then optionally a zone ("Z", "+HH", "+HH:MM", "+HHMM"; spaces before it
@@ -132,7 +193,7 @@ namespace std.sys {
         struct tm t = {0};
         t.tm_year = v[0] - 1900; t.tm_mon = v[1] - 1; t.tm_mday = v[2];
         t.tm_hour = v[3]; t.tm_min = v[4]; t.tm_sec = v[5]; t.tm_isdst = -1;
-        *secs = zoned ? (long long)timegm(&t) - off : (long long)mktime(&t);
+        *secs = zoned ? grav_timegm(&t) - off : grav_local_mktime(&t);
         *micros = us;
         return 1;
     }
@@ -140,7 +201,7 @@ namespace std.sys {
         struct tm t = {0};
         t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d;
         t.tm_hour = h; t.tm_min = mi; t.tm_sec = s; t.tm_isdst = -1;
-        return (long long)mktime(&t);
+        return grav_local_mktime(&t);
     }
     %}
 
@@ -268,7 +329,7 @@ namespace std.sys {
         public fn iso() -> string { return self.format("%Y-%m-%dT%H:%M:%S") + self.fraction(); }
         // "YYYY-MM-DDTHH:MM:SSZ" in UTC (RFC 3339, as JSON APIs and logs write it),
         // with ".ffffff" when the microseconds are not 0. DateTime.parse reads it back.
-        public fn isoUtc() -> string { return self.formatUtc("%Y-%m-%dT%H:%M:%S") + self.fraction() + "Z"; }
+        public fn isoUtc() -> string { let t = self.ts; return (%{ grav_iso_utc(t) %} as string) + self.fraction() + "Z"; }
         // ISO 8601 in local time with the zone's offset ("2026-11-21T15:00:00+03:00").
         public fn isoLocal() -> string {
             let off = self.utcOffsetSeconds();

@@ -12,6 +12,21 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Performance
+
+- Dates no longer serialize threads on the C library's time-zone lock.
+  - `isoUtc()`, `formatUtc()`, `ofUtc()` and parsing a time with a zone work in
+    UTC by arithmetic instead of `gmtime_r` and `timegm`, which take glibc's
+    process-wide lock.
+  - Local dates (`of()`, `parse()` without a zone, and so every `DATETIME` a
+    database returns) no longer call `mktime`, which checks `/etc/localtime`
+    with a `stat` on every call while holding that lock. They use the fields as
+    UTC less the zone's offset then, found with `localtime_r`. The results
+    match `mktime` for every time that exists once; for a time a daylight-saving
+    change skips or repeats, both answers are valid.
+  - In a CRM listing 25 contacts a page on 8 threads, date work went from about
+    a quarter of each request (mostly waiting on the lock) to a few percent.
+
 ## 1.17.0 (2026-12-11)
 
 - **`Context`: cancellation and deadlines that end waits** (`std/concurrency`).
