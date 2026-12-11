@@ -829,8 +829,9 @@ class Workspace {
     this.envInfo = info;
     return info;
   }
-  // The standard library `file` is compiled with: the one it is inside (a checkout
-  // of Grav, another install), as the compiler does, else the default.
+  // The standard library `file` is compiled with: the one it is inside (another
+  // install), or the one of the Grav checkout it is in (its tests, examples and
+  // docs too), as the compiler does; else the default.
   stdFor(file) {
     if (file) {
       const dir = path.dirname(path.resolve(file));
@@ -840,6 +841,8 @@ class Workspace {
         t = "";
         for (let d = dir; ; d = path.dirname(d)) {
           if (this.isFile(path.join(d, "std.grav")) && this.isFile(path.join(d, "prelude.grav"))) { t = d; break; }
+          if (this.isFile(path.join(d, "lib", "std.grav")) && this.isFile(path.join(d, "lib", "prelude.grav")) &&
+              this.isFile(path.join(d, "src", "codegen", "codegen_runtime.cpp"))) { t = path.join(d, "lib"); break; }
           if (path.dirname(d) === d) break;
         }
         this.stdTrees.set(dir, t);
@@ -2090,7 +2093,11 @@ class Workspace {
     const gen = (this.checkGen.get(key) || 0) + 1;
     this.checkGen.set(key, gen);
     const args = ["check", "--json", ...(types ? ["--types"] : []), ...(live ? ["--stdin-for", file] : [file])];
-    const child = execFile(this.compiler, args, { timeout: 20000, cwd: path.dirname(file), maxBuffer: 32 << 20 }, (err, stdout, stderr) => {
+    // A file of another library or of a Grav checkout is checked with that library
+    // (a compiler older than 1.17 would otherwise use its own, and report every
+    // type twice, or new ones as unknown).
+    const std = this.stdFor(file), env = std && std !== this.env().std ? { ...process.env, GRAV_STD: std } : undefined;
+    const child = execFile(this.compiler, args, { timeout: 20000, cwd: path.dirname(file), maxBuffer: 32 << 20, env }, (err, stdout, stderr) => {
       if (this.checkGen.get(key) !== gen) return;
       if (types && /unknown option '--types'/.test(stderr || "")) {   // a compiler older than --types
         this.noTypes = true;

@@ -400,4 +400,18 @@ const ws = new Workspace(process.argv[2], { compiler: process.argv[3] });
 console.log(ws.resolveImport(f, "std/core") + " " + ws.reachableNow(f).filter((x) => x.endsWith("prelude.grav")).join(","));
 ' "$INDEX" "$T/other" "$GRAV" 2>&1)"
 [ "$r" = "$T/other/lib/core.grav $T/other/lib/prelude.grav" ] || fail "the index resolves another std's file against the default std: $r"
+# A file elsewhere in a Grav checkout (its tests, examples) goes with the checkout's
+# library too, not the installed one (which may lack what the checkout added).
+mkdir -p "$T/co/src/codegen" "$T/co/tests" && cp -r lib "$T/co/lib" && touch "$T/co/src/codegen/codegen_runtime.cpp"
+printf 'import "std"\nclass OnlyInCheckout { constructor() {} }\n' > "$T/co/lib/core/only_here.grav"
+printf '%s\nimport "core/only_here.grav"\n' "$(cat "$T/co/lib/std.grav")" > "$T/co/lib/std.grav.new" && mv "$T/co/lib/std.grav.new" "$T/co/lib/std.grav"
+printf 'import "std"\nfn main() { let x = new OnlyInCheckout() }\n' > "$T/co/tests/uses_new.grav"
+out="$(GRAV_STD="$(pwd)/lib" "$GRAV" check --json "$T/co/tests/uses_new.grav" 2>&1)"
+echo "$out" | grep -q '"errors": 0' || fail "a checkout's test is checked against another library: $out"
+r="$(node -e '
+const { Workspace } = require(process.argv[1]);
+const ws = new Workspace(process.argv[2], { compiler: process.argv[3] });
+console.log(ws.stdFor(process.argv[2] + "/co/tests/uses_new.grav"));
+' "$INDEX" "$T" "$GRAV" 2>&1)"
+[ "$r" = "$T/co/lib" ] || fail "the index gives a checkout's test another library: $r"
 echo "editors: ok"

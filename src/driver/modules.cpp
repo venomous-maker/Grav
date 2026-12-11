@@ -288,6 +288,9 @@ fs::path stdTreeOf(const fs::path &file) {
     if (ec) return {};
     for (fs::path d = p.parent_path(); !d.empty(); d = d.parent_path()) {
         if (hasStd(d) && isFile(d / "prelude.grav")) return d;
+        // A checkout of Grav: its tests, examples and docs go with its own library.
+        if (hasStd(d / "lib") && isFile(d / "lib" / "prelude.grav") && isFile(d / "src" / "codegen" / "codegen_runtime.cpp"))
+            return d / "lib";
         if (d == d.parent_path()) break;
     }
     return {};
