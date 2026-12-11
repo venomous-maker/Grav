@@ -1,0 +1,11 @@
+running 9 tests
+  ok    a JSON call round trips, with metadata both ways
+  ok    errors arrive as their status and message
+  ok    a deadline goes to the server, which ends the call
+  ok    stopping the server cancels the calls running
+  ok    big messages pass flow control, and limits hold
+  ok    many clients at once
+  ok    a traced server continues the client's trace
+  ok    timeouts and messages are encoded as gRPC says
+  ok    an unreachable server is UNAVAILABLE
+result: 9 passed, 0 failed

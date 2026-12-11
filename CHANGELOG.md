@@ -45,6 +45,21 @@ Packages state the compiler versions they need in `grav.toml`
   response to clients that accept zstd: 2.9 times the requests per second of
   gzip, and 13% fewer bytes. Responses that could be compressed now always
   carry `Vary: Accept-Encoding`.
+- **gRPC** (`std/net/grpc`). `GrpcServer` (h2c) and `GrpcClient` (h2c or TLS)
+  make unary calls as protobuf bytes, or as JSON through a `.proto` schema with
+  no code generation. Statuses arrive as `GrpcError`. Deadlines travel as
+  `grpc-timeout` and become the call's context. Metadata goes both ways, with
+  trailers. Calls run on a shared worker pool, answers keep to HTTP/2 flow
+  control, `stop()` cancels running calls and closes connections, and calls
+  are traced when the server or client is. About 43,000 calls a second with
+  eight clients, and flat memory.
+- **Fix: an `async` call leaked its arguments.** The task kept a reference to
+  each object, string or closure it was given and never let go of it, awaited
+  or not. It now releases them once the body has run.
+- **Fix: `Http2Client` waited for delayed ACKs.** Its connections now set
+  `TCP_NODELAY`, because a request's HEADERS and DATA frames are separate small
+  writes. A request–answer round trip on a local gRPC call went from about
+  45 ms to about 0.2 ms.
 - **Editors: files in a Grav checkout use the checkout's library.** Its tests
   and examples were checked against the installed library, so anything the
   checkout added (such as `Context`) showed as unknown in VS Code, Neovim and

@@ -172,6 +172,7 @@ them too: `"42" as int`, `price as float`, `19.99 as Decimal`.
 | [http_client](net/http_client.md) | `HttpClient`: pooled keep-alive, HTTPS, redirects, auth, cookies |
 | [http2](net/http2.md) | `Http2Client`: HTTP/2 requests, many at once on one connection |
 | [otlp](net/otlp.md) | `OtlpExporter`: spans to an OpenTelemetry collector (OTLP/HTTP JSON) |
+| [grpc](net/grpc.md) | `GrpcServer`, `GrpcClient`: unary gRPC calls over HTTP/2, as protobuf bytes or JSON by a schema |
 | [websocket](net/websocket.md) | `WebSocket`: two-way connections over HTTP (`ws://`, `wss://`) |
 | [smtp](net/smtp.md) | `SmtpClient`, `EmailMessage`: sending email with STARTTLS and login |
 | [dns](net/dns.md) | `Dns`, `DnsResolver`: SRV, TXT, MX, A/AAAA and other records from the name servers, cached |

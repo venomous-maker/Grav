@@ -1,0 +1,227 @@
+// gRPC: unary calls as bytes and as JSON, statuses, metadata, deadlines, limits,
+// flow control, many clients at once, and tracing across a call.
+import "std"
+import "std/net"
+
+fn proto() -> string { return "syntax = \"proto3\"; package shop; message GetOrder { int64 id = 1; } message Order { int64 id = 1; string item = 2; double total = 3; repeated string tags = 4; }" }
+
+fn startServer(server: GrpcServer) -> Thread {
+    let t = Thread.spawn(fn() { server.listen("127.0.0.1", 0) })
+    while (server.port() <= 0) { Thread.sleepMs(2) }
+    return t
+}
+
+fn shopServer(schema: ProtoSchema) -> GrpcServer {
+    let server = new GrpcServer()
+    server.handleJson(schema, "/shop.Orders/Get", "shop.GetOrder", "shop.Order", fn(call: GrpcCall, req: JsonValue) -> JsonValue {
+        let id = req.has("id") ? req["id"].asLong() : 0 as long
+        if (id == 0) { throw new GrpcError(GrpcStatus.NOT_FOUND, "no order 0 — désolé") }
+        if (id == 13) { throw new ValueError("unlucky") }
+        call.trailers.put("x-served-by", "grav")
+        let who = call.header("x-user")
+        return Json.parse("{\"id\": ${id}, \"item\": \"book for ${who}\", \"total\": 12.5, \"tags\": [\"a\", \"b\"]}")
+    })
+    server.handle("/shop.Orders/Echo", fn(call: GrpcCall, body: Bytes) -> Bytes { return body })
+    server.handle("/shop.Orders/Wait", fn(call: GrpcCall, body: Bytes) -> Bytes {
+        call.context().sleep(10000)
+        call.context().check()
+        return body
+    })
+    return server
+}
+
+test "a JSON call round trips, with metadata both ways" {
+    let schema = ProtoSchema.parse(proto())
+    let server = shopServer(schema)
+    let t = startServer(server)
+    let c = GrpcClient.open(server.address())
+    c.metadata.put("x-user", "ada")
+    let order = c.callJson(schema, "/shop.Orders/Get", "shop.GetOrder", "shop.Order", Json.parse("{\"id\": 7}"))
+    assertEq(order.toString(), "{\"id\":7,\"item\":\"book for ada\",\"total\":12.5,\"tags\":[\"a\",\"b\"]}")
+    assertEq(c.lastMetadata.getOr("x-served-by", ""), "grav")
+    assertEq(c.lastMetadata.getOr("grpc-status", ""), "0")
+    c.close()
+    server.stop()
+    t.join()
+}
+
+test "errors arrive as their status and message" {
+    let schema = ProtoSchema.parse(proto())
+    let server = shopServer(schema)
+    let t = startServer(server)
+    let c = GrpcClient.open(server.address())
+    let got = new Array<string>()
+    try { c.callJson(schema, "/shop.Orders/Get", "shop.GetOrder", "shop.Order", Json.parse("{\"id\": 0}")) }
+    catch (e: GrpcError) { got.push(e.describeStatus()) }
+    try { c.callJson(schema, "/shop.Orders/Get", "shop.GetOrder", "shop.Order", Json.parse("{\"id\": 13}")) }
+    catch (e: GrpcError) { got.push(e.describeStatus()) }
+    try { c.call("/shop.Orders/Missing", new Bytes()) } catch (e: GrpcError) { got.push(e.describeStatus()) }
+    try { c.call("/shop.Orders/Get", Bytes.fromHex("ff")) } catch (e: GrpcError) { got.push(GrpcStatus.name(e.code)) }
+    assertEq(got[0], "NOT_FOUND: no order 0 — désolé")
+    assertEq(got[1], "INTERNAL: ValueError: unlucky")
+    assertEq(got[2], "UNIMPLEMENTED: no method /shop.Orders/Missing")
+    assertEq(got[3], "INVALID_ARGUMENT")
+    // the connection is still good after errors
+    assertEq(c.call("/shop.Orders/Echo", Bytes.fromString("still here")).toString(), "still here")
+    c.close()
+    server.stop()
+    t.join()
+}
+
+test "a deadline goes to the server, which ends the call" {
+    let server = shopServer(ProtoSchema.parse(proto()))
+    let t = startServer(server)
+    let c = GrpcClient.open(server.address())
+    let t0 = Time.monotonicMs()
+    let code = -1
+    try { c.call("/shop.Orders/Wait", new Bytes(), Context.withTimeout(80)) } catch (e: GrpcError) { code = e.code }
+    assertEq(GrpcStatus.name(code), "DEADLINE_EXCEEDED")
+    assert(Time.monotonicMs() - t0 < 3000, "the server gave up at the deadline")
+    let ended = Context.withCancel()
+    ended.cancel("gone")
+    let caught = ""
+    try { c.call("/shop.Orders/Echo", new Bytes(), ended) } catch (e: CancelledError) { caught = e.message() }
+    assertEq(caught, "gone")
+    c.close()
+    server.stop()
+    t.join()
+}
+
+test "stopping the server cancels the calls running" {
+    let server = shopServer(ProtoSchema.parse(proto()))
+    let t = startServer(server)
+    let got = new Channel<string>(1)
+    let caller = Thread.spawn(fn() {
+        let c = GrpcClient.open(server.address())
+        try { c.call("/shop.Orders/Wait", new Bytes()); got.send("answered") }
+        catch (e: GrpcError) { got.send(e.describeStatus()) }
+        c.close()
+    })
+    Thread.sleepMs(80)
+    server.stop()
+    assertEq(got.receive(Context.withTimeout(5000)), "CANCELLED: the server is stopping")
+    caller.join()
+    t.join()
+}
+
+test "big messages pass flow control, and limits hold" {
+    let server = shopServer(ProtoSchema.parse(proto()))
+    server.maxMessageBytes = 6 << 20
+    let t = startServer(server)
+    let c = GrpcClient.open(server.address())
+    c.maxMessageBytes = 6 << 20
+    let big = new Bytes()
+    for (i in 0..5000000) { big.appendByte((i * 7) & 255) }
+    let back = c.call("/shop.Orders/Echo", big)
+    assertEq(back.size(), big.size())
+    assert(back == big, "the same bytes")
+    c.maxMessageBytes = 1000
+    let code = ""
+    try { c.call("/shop.Orders/Echo", Bytes.fromString(Str.repeat("x", 2000))) } catch (e: GrpcError) { code = GrpcStatus.name(e.code) }
+    assertEq(code, "RESOURCE_EXHAUSTED")
+    c.maxMessageBytes = 6 << 20
+    server.maxMessageBytes = 1000
+    try { c.call("/shop.Orders/Echo", Bytes.fromString(Str.repeat("x", 2000))) } catch (e: GrpcError) { code = GrpcStatus.name(e.code) + " " + e.message() }
+    assertEq(code, "RESOURCE_EXHAUSTED the request is larger than 1000 bytes")
+    c.close()
+    server.stop()
+    t.join()
+}
+
+test "many clients at once" {
+    let server = shopServer(ProtoSchema.parse(proto()))
+    server.workers = 4
+    let t = startServer(server)
+    let wg = new WaitGroup()
+    let bad = new AtomicLong(0)
+    for (k in 0..8) {
+        wg.add(1)
+        Thread.spawn(fn() {
+            let c = GrpcClient.open(server.address())
+            for (i in 0..200) {
+                let m = Bytes.fromString("client ${k} call ${i}")
+                if (c.call("/shop.Orders/Echo", m).toString() != m.toString()) { bad.increment() }
+            }
+            c.close()
+            wg.done()
+        })
+    }
+    wg.wait()
+    assertEq(bad.get(), 0 as long)
+    server.stop()
+    t.join()
+}
+
+test "a traced server continues the client's trace" {
+    let mem = new MemorySpanExporter()
+    let tr = Tracer.global().setExporter(mem)
+    let server = shopServer(ProtoSchema.parse(proto())).trace(tr)
+    let t = startServer(server)
+    let c = GrpcClient.open(server.address())
+    tr.span("checkout", fn(s: Span) { c.call("/shop.Orders/Echo", Bytes.fromString("x")) })
+    try { c.call("/shop.Orders/Missing", new Bytes()) } catch (e: GrpcError) {  // (untraced: no span is current)
+    }
+    c.close()
+    server.stop()
+    t.join()
+    tr.flush()
+    tr.setExporter(null)
+    let spans = mem.taken()
+    let names = new Array<string>()
+    for (s in spans) { names.push("${s.kind}:${s.name}") }
+    assertEq(Str.join(names, ","), "server:shop.Orders/Echo,client:shop.Orders/Echo,internal:checkout,server:shop.Orders/Missing")
+    assertEq(spans[0].traceId(), spans[2].traceId())
+    assertEq(spans[0].parentId, spans[1].spanId)
+    assertEq(spans[0].attribute("rpc.grpc.status_code"), "0")
+    assertEq(spans[3].statusCode, 2)
+}
+
+test "timeouts and messages are encoded as gRPC says" {
+    assertEq(Grpc.parseTimeout("250m"), 250 as long)
+    assertEq(Grpc.parseTimeout("5S"), 5000 as long)
+    assertEq(Grpc.parseTimeout("2M"), 120000 as long)
+    assertEq(Grpc.parseTimeout("1H"), 3600000 as long)
+    assertEq(Grpc.parseTimeout("1500u"), 2 as long)
+    assertEq(Grpc.parseTimeout("10n"), 1 as long)
+    assertEq(Grpc.parseTimeout("123456789m"), -1 as long)       // more than 8 digits
+    assertEq(Grpc.parseTimeout("5x"), -1 as long)
+    assertEq(Grpc.parseTimeout(""), -1 as long)
+    assertEq(Grpc.formatTimeout(250), "250m")
+    assertEq(Grpc.formatTimeout(200000000), "200000S")
+    assertEq(GrpcConn.percent("50% off\n"), "50%25 off%0A")
+    assertEq(GrpcConn.unpercent(GrpcConn.percent("naïve — ok")), "naïve — ok")
+    assertEq(GrpcStatus.name(GrpcStatus.UNAVAILABLE), "UNAVAILABLE")
+    assertEq(GrpcStatus.name(99), "CODE_99")
+}
+
+test "an unreachable server is UNAVAILABLE" {
+    let ln = TcpListener.bind("127.0.0.1", 0)
+    let port = ln.port()
+    let srv = Thread.spawn(fn() {
+        try { let s = ln.accept(); s.close() } catch (e: NetError) {  // (closed)
+        }
+    })
+    let c = GrpcClient.open("http://127.0.0.1:${port}")
+    let code = ""
+    try { c.call("/x.Y/Z", new Bytes()) } catch (e: GrpcError) { code = GrpcStatus.name(e.code) }
+    assertEq(code, "UNAVAILABLE")
+    ln.close()
+    srv.join()
+    // and once a server is there, the same client connects and calls
+    let server = shopServer(ProtoSchema.parse(proto()))
+    let t = startServer(server)
+    let again = GrpcClient.open(server.address())
+    let first = ""
+    try { again.call("/shop.Orders/Echo", Bytes.fromString("hi")) } catch (e: GrpcError) { first = "failed" }
+    server.stop()
+    t.join()
+    try { again.call("/shop.Orders/Echo", Bytes.fromString("hi")) } catch (e: GrpcError) { first = first + GrpcStatus.name(e.code) }
+    let server2 = shopServer(ProtoSchema.parse(proto()))
+    let t2 = Thread.spawn(fn() { server2.listen("127.0.0.1", server.port()) })
+    while (server2.port() <= 0) { Thread.sleepMs(2) }
+    assertEq(again.call("/shop.Orders/Echo", Bytes.fromString("back")).toString(), "back")   // reconnected
+    assertEq(first, "UNAVAILABLE")
+    again.close()
+    server2.stop()
+    t2.join()
+}

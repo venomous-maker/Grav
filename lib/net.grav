@@ -1,5 +1,5 @@
 // lib/net.grav — `import "std/net"`: TCP, TLS, UDP, Unix sockets, IP addresses, URLs,
-// HTTP server and client, WebSocket, SMTP, DNS, OTLP span export.
+// HTTP server and client, HTTP/2, gRPC, WebSocket, SMTP, DNS, OTLP span export.
 import "net/tcp.grav"
 import "net/tls.grav"
 import "net/udp.grav"
@@ -13,4 +13,5 @@ import "net/websocket.grav"
 import "net/smtp.grav"
 import "net/http2.grav"
 import "net/otlp.grav"
+import "net/grpc.grav"
 import "net/dns.grav"

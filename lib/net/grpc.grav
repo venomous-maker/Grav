@@ -1,0 +1,734 @@
+// lib/net/grpc.grav — gRPC over HTTP/2 (unary calls): a server and a client, with
+// messages as raw protobuf bytes or, given a .proto schema, as JSON values.
+//
+//   let schema = ProtoSchema.parse(proto)
+//   let server = new GrpcServer()
+//   server.handleJson(schema, "/shop.Orders/Get", "GetOrder", "Order", fn(call: GrpcCall, req: JsonValue) -> JsonValue {
+//       let order = orders.find(req["id"].asLong())
+//       if (order == null) { throw new GrpcError(GrpcStatus.NOT_FOUND, "no such order") }
+//       return order.toJson()
+//   })
+//   server.listen(50051)                                    // h2c (gRPC without TLS)
+//
+//   let client = GrpcClient.open("http://localhost:50051")
+//   let order = client.callJson(schema, "/shop.Orders/Get", "GetOrder", "Order", Json.parse("{\"id\": 7}"))
+//
+// The server speaks HTTP/2 in the clear (h2c with prior knowledge, as gRPC does
+// behind a proxy or inside a cluster). Each call runs on the async worker pool,
+// so calls on one connection run side by side. A handler's GrpcError becomes the
+// call's status; any other exception is INTERNAL. The `grpc-timeout` a client
+// sends is the call's context (call.context()), and a traced server
+// (trace(tracer)) records a span per call that continues the caller's trace.
+import "../core/exception.grav"
+import "../text/string.grav"
+import "../text/convert.grav"
+import "../collections/array.grav"
+import "../collections/hashmap.grav"
+import "../concurrency/async.grav"
+import "../concurrency/thread.grav"
+import "../concurrency/context.grav"
+import "../data/bytes.grav"
+import "../data/json.grav"
+import "../data/protobuf.grav"
+import "../sys/trace.grav"
+import "tcp.grav"
+import "http2.grav"
+
+namespace std.net {
+
+    // gRPC status codes.
+    class GrpcStatus {
+        public static OK: int = 0
+        public static CANCELLED: int = 1
+        public static UNKNOWN: int = 2
+        public static INVALID_ARGUMENT: int = 3
+        public static DEADLINE_EXCEEDED: int = 4
+        public static NOT_FOUND: int = 5
+        public static ALREADY_EXISTS: int = 6
+        public static PERMISSION_DENIED: int = 7
+        public static RESOURCE_EXHAUSTED: int = 8
+        public static FAILED_PRECONDITION: int = 9
+        public static ABORTED: int = 10
+        public static OUT_OF_RANGE: int = 11
+        public static UNIMPLEMENTED: int = 12
+        public static INTERNAL: int = 13
+        public static UNAVAILABLE: int = 14
+        public static DATA_LOSS: int = 15
+        public static UNAUTHENTICATED: int = 16
+        // A code's name ("NOT_FOUND").
+        static fn name(code: int) -> string {
+            let names = ["OK", "CANCELLED", "UNKNOWN", "INVALID_ARGUMENT", "DEADLINE_EXCEEDED", "NOT_FOUND", "ALREADY_EXISTS",
+                         "PERMISSION_DENIED", "RESOURCE_EXHAUSTED", "FAILED_PRECONDITION", "ABORTED", "OUT_OF_RANGE",
+                         "UNIMPLEMENTED", "INTERNAL", "UNAVAILABLE", "DATA_LOSS", "UNAUTHENTICATED"];
+            return code >= 0 && code < 17 ? names[code] : "CODE_${code}";
+        }
+    }
+
+    // A call that ended with a status other than OK: thrown by a handler to answer
+    // with it, and by GrpcClient when the server answered with it.
+    class GrpcError extends Exception {
+        public code: int
+        constructor(code: int, message: string) {
+            super(message);
+            self.code = code;
+        }
+        fn kind() -> string { return "GrpcError"; }
+        // "NOT_FOUND: no such order".
+        fn describeStatus() -> string { return GrpcStatus.name(self.code) + ": " + self.message(); }
+    }
+
+    // One call, as a handler sees it.
+    class GrpcCall {
+        // "/package.Service/Method".
+        public method: string
+        // The request's metadata (headers, names in lower case).
+        public metadata: HashMap<string, string>
+        // The client's address.
+        public peer: string
+        // Metadata sent back with the answer (in the trailers).
+        public trailers: HashMap<string, string>
+        private ctx: Context
+        constructor(method: string, metadata: HashMap<string, string>, peer: string, ctx: Context) {
+            self.method = method; self.metadata = metadata; self.peer = peer; self.ctx = ctx;
+            self.trailers = new HashMap<string, string>();
+        }
+        // A metadata value ("" when not sent).
+        fn header(name: string) -> string { return self.metadata.getOr(Str.lower(name), ""); }
+        // Ends at the client's deadline (grpc-timeout), or when the server stops.
+        fn context() -> Context { return self.ctx; }
+    }
+
+    // A unary call waiting for its request body, then for its answer.
+    class GrpcStream {
+        public id: int
+        public headers: HashMap<string, string>
+        public body: Bytes
+        public headerBlock: Bytes
+        public sendWindow: long
+        constructor(id: int, window: long) {
+            self.id = id; self.headers = new HashMap<string, string>(); self.body = new Bytes();
+            self.headerBlock = new Bytes(); self.sendWindow = window;
+        }
+    }
+
+    // One HTTP/2 connection to a GrpcServer: its reader runs on its own thread;
+    // calls are answered from the worker pool, one writer at a time.
+    class GrpcConn {
+        public conn: TcpStream
+        public server: GrpcServer
+        public peer: string
+        private table: byte*
+        private streams: HashMap<int, GrpcStream>
+        private lock: Mutex                      // writes, windows and streams
+        private connWindow: long
+        private peerWindow: long
+        private peerFrame: int
+        private wakeSent: AtomicBool
+        private wake: Channel<int>
+        private continuing: int
+        private closed: bool
+
+        constructor(conn: TcpStream, server: GrpcServer) {
+            self.conn = conn; self.server = server; self.peer = conn.peerAddress();
+            self.table = %{ ({ GravHpTable* grav_t = (GravHpTable*)calloc(1, sizeof(GravHpTable)); if (!grav_t) abort(); grav_t->max = 4096; (unsigned char*)grav_t; }) %} as byte*;
+            self.streams = new HashMap<int, GrpcStream>();
+            self.lock = new Mutex();
+            self.connWindow = 65535; self.peerWindow = 65535; self.peerFrame = 16384;
+            self.wakeSent = new AtomicBool(false);
+            self.wake = new Channel<int>(1);
+            self.continuing = 0;
+            self.closed = false;
+        }
+        destructor() { %{ if (self->table) grav_hp_free((GravHpTable*)self->table); self->table = 0; %}; }
+
+        // Reads frames until the client goes away.
+        fn serve() {
+            try {
+                let preface = self.conn.readExactly(24);
+                if (preface.toString() != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") { self.conn.close(); return; }
+                // settings: no push, 1 MB stream windows, 16 MB for the connection
+                let s = new Bytes(12);
+                s.appendByte(0); s.appendByte(2); s.append(GrpcConn.u32(0));
+                s.appendByte(0); s.appendByte(4); s.append(GrpcConn.u32(1048576));
+                self.lock.lock();
+                self.frame(4, 0, 0, s);
+                self.frame(8, 0, 0, GrpcConn.u32(16777216 - 65535));
+                self.lock.unlock();
+                while (!self.closed) {
+                    self.readFrame();
+                    Thread.safePoint();             // frees what the workers let go of (made on this thread)
+                }
+            } catch (e: Exception) {
+                // (the client went away, or broke the protocol: the connection ends)
+            }
+            self.lock.lock();
+            self.closed = true;
+            self.lock.unlock();
+            if (!self.wakeSent.getAndSet(true)) { self.wake.send(1); }
+            self.conn.close();
+            self.server.forget(self);
+        }
+        // Ends the connection politely (GOAWAY), then closes it: its reader stops.
+        fn shutdown() {
+            self.goAway(0);
+            self.conn.close();
+        }
+
+        private fn readFrame() {
+            let h = self.conn.readExactly(9);
+            if (h.size() < 9) { self.closed = true; return; }
+            let len = (h.get(0) << 16) | (h.get(1) << 8) | h.get(2);
+            let type = h.get(3);
+            let flags = h.get(4);
+            let id = ((h.get(5) & 127) << 24) | (h.get(6) << 16) | (h.get(7) << 8) | h.get(8);
+            if (len > 16777215) { self.closed = true; return; }
+            let p = len > 0 ? self.conn.readExactly(len) : new Bytes();
+            if (p.size() < len) { self.closed = true; return; }
+            if (self.continuing != 0 && type != 9) { self.goAway(1); return; }
+            if (type == 0) { self.onData(id, flags, p); }
+            else if (type == 1 || type == 9) { self.onHeaders(id, flags, p, type == 1); }
+            else if (type == 3) { self.lock.lock(); self.streams.remove(id); self.lock.unlock(); }
+            else if (type == 4) { self.onSettings(flags, p); }
+            else if (type == 6) { if ((flags & 1) == 0) { self.lock.lock(); self.frame(6, 1, 0, p); self.lock.unlock(); } }
+            else if (type == 7) { self.closed = true; }
+            else if (type == 8) {
+                let inc = GrpcConn.read32(p, 0) & 2147483647;
+                self.lock.lock();
+                if (id == 0) { self.connWindow += inc; }
+                else { let st = self.streams.getOr(id, null); if (st != null) { st.sendWindow += inc; } }
+                self.lock.unlock();
+                if (!self.wakeSent.getAndSet(true)) { self.wake.send(1); }
+            }
+        }
+        private fn goAway(code: int) {
+            let p = GrpcConn.u32(0);
+            p.append(GrpcConn.u32(code as long));
+            self.lock.lock();
+            try { self.frame(7, 0, 0, p); } catch (e: Exception) {  // (closing anyway)
+            }
+            self.lock.unlock();
+            self.closed = true;
+        }
+        private fn onSettings(flags: int, p: Bytes) {
+            if ((flags & 1) != 0) { return; }
+            self.lock.lock();
+            let i = 0;
+            while (i + 6 <= p.size()) {
+                let key = (p.get(i) << 8) | p.get(i + 1);
+                let v = GrpcConn.read32(p, i + 2);
+                if (key == 4) {
+                    let delta = v - self.peerWindow;
+                    self.peerWindow = v;
+                    for ((_, st) in self.streams) { st.sendWindow += delta; }
+                }
+                if (key == 5) { self.peerFrame = v as int; }
+                i += 6;
+            }
+            self.frame(4, 1, 0, null);
+            self.lock.unlock();
+            if (!self.wakeSent.getAndSet(true)) { self.wake.send(1); }
+        }
+        private fn onHeaders(id: int, flags: int, p: Bytes, first: bool) {
+            let from = 0;
+            let to = p.size();
+            if (first) {
+                if ((flags & 8) != 0) { from = 1; to -= p.get(0); }
+                if ((flags & 32) != 0) { from += 5; }
+            }
+            self.lock.lock();
+            let st = self.streams.getOr(id, null);
+            if (st == null && first) {
+                st = new GrpcStream(id, self.peerWindow);
+                self.streams.put(id, st);
+            }
+            self.lock.unlock();
+            if (st == null) { return; }
+            st.headerBlock.append(p.slice(from, to));
+            if ((flags & 4) == 0) { self.continuing = id; }
+            else {
+                self.continuing = 0;
+                let raw = st.headerBlock.rawData();
+                let n = st.headerBlock.size();
+                let err = %{ (const char*)0 %} as byte*;
+                let text = %{ ({ const char* grav_e = 0; const char* grav_r = grav_hp_decode((GravHpTable*)self->table, raw, (size_t)n, &grav_e);
+                                 err = (unsigned char*)grav_e; grav_r ? grav_r : grav_strdup(""); }) %} as string;
+                if (err != null) { self.goAway(9); return; }                // COMPRESSION_ERROR
+                st.headerBlock = new Bytes();
+                for (pair in Str.split(text, "\u{2}")) {
+                    if (pair == "") { continue; }
+                    let sep = Str.indexOf(pair, "\u{1}");
+                    st.headers.put(pair[..sep], pair[sep + 1..]);
+                }
+            }
+            if ((flags & 1) != 0) { self.dispatch(st); }
+        }
+        private fn onData(id: int, flags: int, p: Bytes) {
+            let from = 0;
+            let to = p.size();
+            if ((flags & 8) != 0 && p.size() > 0) { from = 1; to -= p.get(0); }
+            self.lock.lock();
+            let st = self.streams.getOr(id, null);
+            if (p.size() > 0) {
+                self.frame(8, 0, 0, GrpcConn.u32(p.size() as long));
+                if ((flags & 1) == 0 && st != null) { self.frame(8, 0, id, GrpcConn.u32(p.size() as long)); }
+            }
+            self.lock.unlock();
+            if (st == null) { return; }
+            if (to > from) {
+                if (st.body.size() + (to - from) > self.server.maxMessageBytes + 5) {
+                    self.reply(st, null, GrpcStatus.RESOURCE_EXHAUSTED, "the request is larger than ${self.server.maxMessageBytes} bytes", null);
+                    return;
+                }
+                st.body.append(p.slice(from, to));
+            }
+            if ((flags & 1) != 0) { self.dispatch(st); }
+        }
+        // A whole request: answered by one of the server's workers.
+        private fn dispatch(st: GrpcStream) { self.server.enqueue(new GrpcJob(self, st)); }
+
+        // Sends the answer: headers, the message (as the windows allow), then the
+        // trailers with the status; with `message` null, a trailers-only answer.
+        fn reply(st: GrpcStream, message: Bytes, code: int, why: string, trailers: HashMap<string, string>) {
+            let tail = new Bytes(64);
+            GrpcConn.hpHeader(tail, "grpc-status", "${code}");
+            if (why != "") { GrpcConn.hpHeader(tail, "grpc-message", GrpcConn.percent(why)); }
+            if (trailers != null) { for ((k, v) in trailers) { GrpcConn.hpHeader(tail, Str.lower(k), v); } }
+            let head = new Bytes(32);
+            GrpcConn.hpHeader(head, ":status", "200");
+            GrpcConn.hpHeader(head, "content-type", "application/grpc");
+            try {
+                if (message == null) {
+                    head.append(tail);
+                    self.lock.lock();
+                    if (self.streams.containsKey(st.id)) { self.frame(1, 5, st.id, head); }   // END_HEADERS | END_STREAM
+                    self.streams.remove(st.id);
+                    self.lock.unlock();
+                    return;
+                }
+                let framed = new Bytes(5 + message.size());
+                framed.appendByte(0);
+                framed.append(GrpcConn.u32(message.size() as long));
+                framed.append(message);
+                self.lock.lock();
+                if (!self.streams.containsKey(st.id)) { self.lock.unlock(); return; }      // (reset meanwhile)
+                let n = framed.size() as long;
+                if (n <= self.peerFrame as long && n <= self.connWindow && n <= st.sendWindow) {
+                    // the usual case: headers, message and trailers in one write
+                    let all = new Bytes(head.size() + framed.size() + tail.size() + 27);
+                    GrpcConn.put(all, 1, 4, st.id, head);
+                    GrpcConn.put(all, 0, 0, st.id, framed);
+                    GrpcConn.put(all, 1, 5, st.id, tail);
+                    self.conn.writeBytes(all);
+                    self.connWindow -= n;
+                    st.sendWindow -= n;
+                    self.streams.remove(st.id);
+                    self.lock.unlock();
+                    return;
+                }
+                self.frame(1, 4, st.id, head);
+                self.lock.unlock();
+                let sent = 0;
+                while (sent < framed.size()) {
+                    self.lock.lock();
+                    if (self.closed || !self.streams.containsKey(st.id)) { self.lock.unlock(); return; }
+                    let room = self.peerFrame as long;
+                    if (self.connWindow < room) { room = self.connWindow; }
+                    if (st.sendWindow < room) { room = st.sendWindow; }
+                    if (room <= 0) {
+                        self.lock.unlock();
+                        try { self.wake.receive(Context.withTimeout(50)); } catch (e: TimeoutError) {  // (look again)
+                        }
+                        self.wakeSent.set(false);
+                        continue;
+                    }
+                    let end = sent + (room as int) < framed.size() ? sent + (room as int) : framed.size();
+                    self.frame(0, 0, st.id, framed.slice(sent, end));
+                    self.connWindow -= (end - sent) as long;
+                    st.sendWindow -= (end - sent) as long;
+                    sent = end;
+                    self.lock.unlock();
+                }
+                self.lock.lock();
+                if (self.streams.containsKey(st.id)) { self.frame(1, 5, st.id, tail); }
+                self.streams.remove(st.id);
+                self.lock.unlock();
+            } catch (e: Exception) {
+                // (the connection broke: the reader ends it)
+            }
+        }
+
+        // (called with the lock held)
+        private fn frame(type: int, flags: int, stream: int, payload: Bytes) {
+            let f = new Bytes(9 + (payload == null ? 0 : payload.size()));
+            GrpcConn.put(f, type, flags, stream, payload);
+            self.conn.writeBytes(f);
+        }
+        // Appends a frame to `f`.
+        private static fn put(f: Bytes, type: int, flags: int, stream: int, payload: Bytes) {
+            let n = payload == null ? 0 : payload.size();
+            f.appendByte((n >> 16) & 255); f.appendByte((n >> 8) & 255); f.appendByte(n & 255);
+            f.appendByte(type); f.appendByte(flags);
+            f.appendByte((stream >> 24) & 127); f.appendByte((stream >> 16) & 255); f.appendByte((stream >> 8) & 255); f.appendByte(stream & 255);
+            if (n > 0) { f.append(payload); }
+        }
+        static fn u32(v: long) -> Bytes {
+            let b = new Bytes(4);
+            b.appendByte(((v >> 24) & 255) as int); b.appendByte(((v >> 16) & 255) as int); b.appendByte(((v >> 8) & 255) as int); b.appendByte((v & 255) as int);
+            return b;
+        }
+        static fn read32(p: Bytes, at: int) -> long {
+            return ((p.get(at) as long) << 24) | ((p.get(at + 1) as long) << 16) | ((p.get(at + 2) as long) << 8) | (p.get(at + 3) as long);
+        }
+        private static fn hpInt(out: Bytes, v: long, prefix: int, first: int) {
+            let max: long = ((1 as long) << prefix) - 1;
+            if (v < max) { out.appendByte(first | (v as int)); return; }
+            out.appendByte(first | (max as int));
+            let rest = v - max;
+            while (rest >= 128) { out.appendByte(((rest & 127) | 128) as int); rest = rest >> 7; }
+            out.appendByte(rest as int);
+        }
+        // A header field, literal without indexing (no dynamic table to keep).
+        static fn hpHeader(out: Bytes, name: string, value: string) {
+            let idx = %{ grav_hp_find(name, value) %} as int;
+            if (idx > 0) { GrpcConn.hpInt(out, idx as long, 7, 128); return; }
+            if (idx < 0) { GrpcConn.hpInt(out, (-idx) as long, 4, 0); }
+            else { out.appendByte(0); GrpcConn.hpInt(out, name.length as long, 7, 0); out.append(Bytes.fromString(name)); }
+            GrpcConn.hpInt(out, value.length as long, 7, 0);
+            out.append(Bytes.fromString(value));
+        }
+        // grpc-message's percent-encoding (RFC 3986 unreserved and printable ASCII stay).
+        static fn percent(s: string) -> string {
+            let b = Bytes.fromString(s);
+            let out = new Bytes(b.size());
+            let hex = "0123456789ABCDEF";
+            for (i in 0..b.size()) {
+                let c = b.get(i);
+                if (c >= 32 && c <= 126 && c != 37) { out.appendByte(c); }
+                else { out.appendByte(37); out.appendByte(hex.charAt(c >> 4)); out.appendByte(hex.charAt(c & 15)); }
+            }
+            return out.toString();
+        }
+        private static fn hexDigit(c: int) -> int {
+            if (c >= 48 && c <= 57) { return c - 48; }
+            if (c >= 65 && c <= 70) { return c - 55; }
+            if (c >= 97 && c <= 102) { return c - 87; }
+            return -1;
+        }
+        static fn unpercent(s: string) -> string {
+            if (Str.indexOf(s, "%") < 0) { return s; }
+            let b = Bytes.fromString(s);
+            let out = new Bytes(b.size());
+            let i = 0;
+            while (i < b.size()) {
+                let c = b.get(i);
+                if (c == 37 && i + 2 < b.size()) {
+                    let hi = GrpcConn.hexDigit(b.get(i + 1));
+                    let lo = GrpcConn.hexDigit(b.get(i + 2));
+                    if (hi >= 0 && lo >= 0) { out.appendByte(hi * 16 + lo); i += 3; continue; }
+                }
+                out.appendByte(c);
+                i += 1;
+            }
+            return out.toString();
+        }
+    }
+
+    // A call waiting for a worker.
+    class GrpcJob {
+        public conn: GrpcConn
+        public stream: GrpcStream
+        constructor(conn: GrpcConn, stream: GrpcStream) { self.conn = conn; self.stream = stream; }
+    }
+
+    // A gRPC server: unary methods, each a function from the request message to
+    // the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
+    class GrpcServer {
+        // Requests (and answers) larger than this many bytes are refused
+        // (RESOURCE_EXHAUSTED). 4 MiB by default, as in other gRPC servers.
+        public maxMessageBytes: int
+        // Threads that run calls (set before listen()): calls on every connection
+        // share them, and wait in a queue when all are busy. 4 per CPU by default.
+        public workers: int
+        private jobs: Channel<GrpcJob>
+        private pool: Array<Thread>
+        private conns: Array<GrpcConn>
+        private connsLock: Mutex
+        private handlers: HashMap<string, fn(GrpcCall, Bytes) -> Bytes>
+        private listener: TcpListener
+        private boundPort: int
+        private stopping: AtomicBool
+        private tracer: Tracer
+        private life: Context
+
+        constructor() {
+            self.maxMessageBytes = 4 << 20;
+            self.workers = Async.cpuCount() * 4;
+            self.jobs = new Channel<GrpcJob>(4096);
+            self.pool = new Array<Thread>();
+            self.conns = new Array<GrpcConn>();
+            self.connsLock = new Mutex();
+            self.handlers = new HashMap<string, fn(GrpcCall, Bytes) -> Bytes>();
+            self.listener = null;
+            self.boundPort = 0;
+            self.stopping = new AtomicBool(false);
+            self.tracer = null;
+            self.life = Context.withCancel();
+        }
+
+        // Answers `method` ("/package.Service/Method") with `h`, given the request
+        // message's bytes and returning the answer's.
+        fn handle(method: string, h: fn(GrpcCall, Bytes) -> Bytes) -> GrpcServer {
+            self.handlers.put(method, h);
+            return self;
+        }
+        // Answers `method` with `h`, the messages decoded from and encoded to JSON by
+        // `schema` (as `requestType` and `responseType`, full names where the schema
+        // has a package). A request that does not decode is INVALID_ARGUMENT.
+        fn handleJson(schema: ProtoSchema, method: string, requestType: string, responseType: string,
+                      h: fn(GrpcCall, JsonValue) -> JsonValue) -> GrpcServer {
+            return self.handle(method, fn(call: GrpcCall, body: Bytes) -> Bytes {
+                let req: JsonValue = null;
+                try { req = schema.decode(requestType, body); }
+                catch (e: ValueError) { throw new GrpcError(GrpcStatus.INVALID_ARGUMENT, "the request is not a valid " + requestType + ": " + e.message()); }
+                return schema.encode(responseType, h(call, req));
+            });
+        }
+        // Records a server span per call with `t`, continuing the caller's trace.
+        fn trace(t: Tracer) -> GrpcServer { self.tracer = t; return self; }
+
+        // Serves on `port` (0: any free one; see port()) until stop().
+        fn listen(port: int) { self.listen("0.0.0.0", port); }
+        fn listen(host: string, port: int) {
+            self.listener = TcpListener.bind(host, port);
+            self.boundPort = self.listener.port();
+            for (i in 0..(self.workers < 1 ? 1 : self.workers)) {
+                self.pool.push(Thread.spawn("grpc-worker", fn() { self.work(); }));
+            }
+            while (!self.stopping.get()) {
+                let c: TcpStream = null;
+                try { c = self.listener.accept(); } catch (e: NetError) {
+                    if (self.stopping.get()) { break; }
+                    throw e;
+                }
+                c.setNoDelay(true);
+                let g = new GrpcConn(c, self);
+                self.connsLock.lock();
+                self.conns.push(g);
+                self.connsLock.unlock();
+                Thread.spawn("grpc-conn", fn() { g.serve(); });
+            }
+        }
+        // The port it serves on (0 until listen() has bound it).
+        fn port() -> int { return self.boundPort; }
+        // Its address: "http://127.0.0.1:<port>".
+        fn address() -> string { return "http://127.0.0.1:${self.boundPort}"; }
+        // Stops accepting connections and cancels the calls running (their contexts end).
+        fn stop() {
+            if (self.stopping.getAndSet(true)) { return; }
+            self.life.cancel("the server is stopping");
+            if (self.listener != null) { self.listener.close(); }
+            self.jobs.close();
+            for (t in self.pool) { t.join(); }                   // (the running calls have answered)
+            self.pool.clear();
+            self.connsLock.lock();
+            let open = self.conns;
+            self.conns = new Array<GrpcConn>();
+            self.connsLock.unlock();
+            for (g in open) { g.shutdown(); }                    // clients connect again elsewhere
+        }
+        // For GrpcConn: a connection that ended.
+        fn forget(g: GrpcConn) {
+            self.connsLock.lock();
+            self.conns.remove(g);
+            self.connsLock.unlock();
+        }
+        // For GrpcConn: queues a call (waiting while the queue is full).
+        fn enqueue(j: GrpcJob) {
+            if (!self.jobs.send(j)) { j.conn.reply(j.stream, null, GrpcStatus.UNAVAILABLE, "the server is stopping", null); }
+        }
+        private fn work() {
+            while (true) {
+                let j: GrpcJob = null;
+                try { j = self.jobs.receive(); } catch (e: StateError) { return; }   // (closed: stopping)
+                self.answer(j.conn, j.stream);
+            }
+        }
+
+        // For GrpcConn: runs the call and sends its answer.
+        fn answer(c: GrpcConn, st: GrpcStream) {
+            let path = st.headers.getOr(":path", "");
+            let span: Span = null;
+            if (self.tracer != null && self.tracer.isEnabled()) {
+                span = self.tracer.startFrom(path[1..], "server", st.headers.getOr("traceparent", ""));
+                span.setAttribute("rpc.system", "grpc").setAttribute("rpc.method", path).setAttribute("client.address", c.peer);
+            }
+            let code = GrpcStatus.OK;
+            let why = "";
+            let out: Bytes = null;
+            let call: GrpcCall = null;
+            try {
+                if (st.headers.getOr(":method", "") != "POST") { throw new GrpcError(GrpcStatus.UNIMPLEMENTED, "gRPC calls are POSTs"); }
+                if (!Str.startsWith(st.headers.getOr("content-type", ""), "application/grpc")) {
+                    throw new GrpcError(GrpcStatus.INVALID_ARGUMENT, "the content-type is not application/grpc");
+                }
+                let h = self.handlers.getOr(path, null);
+                if (h == null) { throw new GrpcError(GrpcStatus.UNIMPLEMENTED, "no method " + path); }
+                let body = st.body;
+                if (body.size() < 5) { throw new GrpcError(GrpcStatus.INTERNAL, "the request has no message"); }
+                if (body.get(0) != 0) { throw new GrpcError(GrpcStatus.UNIMPLEMENTED, "compressed messages are not supported"); }
+                let n = GrpcConn.read32(body, 1);
+                if (n != (body.size() - 5) as long) { throw new GrpcError(GrpcStatus.INTERNAL, "the request's length is wrong"); }
+                let timeout = Grpc.parseTimeout(st.headers.getOr("grpc-timeout", ""));
+                let ctx = timeout >= 0 ? self.life.childWithTimeout(timeout) : self.life.child();
+                let md = new HashMap<string, string>();
+                for ((k, v) in st.headers) { if (!Str.startsWith(k, ":")) { md.put(k, v); } }
+                call = new GrpcCall(path, md, c.peer, ctx);
+                out = h(call, body.slice(5, body.size()));
+                if (out == null) { out = new Bytes(); }
+                if (out.size() > self.maxMessageBytes) {
+                    out = null;
+                    throw new GrpcError(GrpcStatus.RESOURCE_EXHAUSTED, "the answer is larger than ${self.maxMessageBytes} bytes");
+                }
+            } catch (e: GrpcError) { code = e.code; why = e.message(); }
+            catch (e: TimeoutError) { code = GrpcStatus.DEADLINE_EXCEEDED; why = e.message(); }
+            catch (e: CancelledError) { code = GrpcStatus.CANCELLED; why = e.message(); }
+            catch (e: Exception) { code = GrpcStatus.INTERNAL; why = e.kind() + ": " + e.message(); }
+            if (span != null) {
+                span.setAttribute("rpc.grpc.status_code", code);
+                if (code != GrpcStatus.OK) { span.setError(GrpcStatus.name(code) + ": " + why); }
+                span.end();
+            }
+            c.reply(st, code == GrpcStatus.OK ? out : null, code, why, call == null ? null : call.trailers);
+        }
+    }
+
+    // Helpers shared by the server and the client.
+    class Grpc {
+        // A grpc-timeout header ("250m", "5S", "1H") in milliseconds; -1 when absent or bad.
+        static fn parseTimeout(t: string) -> long {
+            if (t.length < 2 || t.length > 9) { return -1; }
+            let n = Format.toLongOr(t[..t.length - 1], -1);
+            if (n < 0) { return -1; }
+            let unit = t[t.length - 1..];
+            if (unit == "H") { return n * 3600000; }
+            if (unit == "M") { return n * 60000; }
+            if (unit == "S") { return n * 1000; }
+            if (unit == "m") { return n; }
+            if (unit == "u") { return (n + 999) / 1000; }
+            if (unit == "n") { return (n + 999999) / 1000000; }
+            return -1;
+        }
+        // Milliseconds as a grpc-timeout header ("250m"; at most 8 digits).
+        static fn formatTimeout(ms: long) -> string {
+            if (ms < 0) { ms = 0; }
+            if (ms < 100000000) { return "${ms}m"; }
+            let s = (ms + 999) / 1000;
+            if (s < 100000000) { return "${s}S"; }
+            return "${(s + 59) / 60}M";
+        }
+    }
+
+    // A gRPC client over one HTTP/2 connection (for one thread at a time).
+    //
+    //   let c = GrpcClient.open("http://localhost:50051")
+    //   let answer = c.call("/shop.Orders/Get", requestBytes)          // protobuf bytes
+    class GrpcClient {
+        // Metadata sent with every call ("authorization", say).
+        public metadata: HashMap<string, string>
+        // Answers larger than this many bytes are refused (RESOURCE_EXHAUSTED).
+        public maxMessageBytes: int
+        // The headers and trailers of the last answer (names in lower case).
+        public lastMetadata: HashMap<string, string>
+        private h2: Http2Client
+        private url: string
+
+        // A client for "http://host:port" (h2c) or "https://host:port" (TLS, "h2" by
+        // ALPN). It connects on the first call, and again after the connection breaks.
+        static fn open(url: string) -> GrpcClient { return new GrpcClient(url); }
+        constructor(url: string) {
+            self.url = url;
+            self.h2 = null;
+            self.metadata = new HashMap<string, string>();
+            self.maxMessageBytes = 4 << 20;
+            self.lastMetadata = new HashMap<string, string>();
+        }
+
+        // Calls `method` ("/package.Service/Method") with a request message's bytes;
+        // the answer's bytes, or GrpcError with the status the server gave.
+        fn call(method: string, request: Bytes) -> Bytes { return self.call(method, request, null); }
+        // The same, bounded by `ctx`: its deadline goes to the server (grpc-timeout).
+        fn call(method: string, request: Bytes, ctx: Context) -> Bytes {
+            if (ctx != null) { ctx.check(); }
+            let headers = new HashMap<string, string>();
+            headers.put("content-type", "application/grpc");
+            headers.put("te", "trailers");
+            for ((k, v) in self.metadata) { headers.put(Str.lower(k), v); }
+            if (ctx != null && ctx.hasDeadline()) { headers.put("grpc-timeout", Grpc.formatTimeout(ctx.remainingMs())); }
+            let tr = Tracer.global();
+            let span: Span = tr.isEnabled() && tr.currentSpan() != null ? tr.start(method[1..], "client") : null;
+            if (span != null) {
+                headers.put("traceparent", span.traceparent());
+                span.setAttribute("rpc.system", "grpc").setAttribute("rpc.method", method);
+            }
+            if (self.h2 == null) {
+                try {
+                    self.h2 = Http2Client.open(self.url);
+                    self.h2.userAgent = "grav-grpc";
+                } catch (e: Exception) {
+                    if (span != null) { span.recordError(e); span.end(); }
+                    throw new GrpcError(GrpcStatus.UNAVAILABLE, "cannot connect to " + self.url + ": " + e.message());
+                }
+            }
+            let body = new Bytes(5 + request.size());
+            body.appendByte(0);
+            body.append(GrpcConn.u32(request.size() as long));
+            body.append(request);
+            try {
+                let res = self.h2.request(new Http2Request("POST", method, headers, body));
+                self.lastMetadata = res.headers;
+                let out = GrpcClient.unwrap(res, self.maxMessageBytes);
+                if (span != null) { span.setAttribute("rpc.grpc.status_code", 0); span.end(); }
+                return out;
+            } catch (e: GrpcError) {
+                if (span != null) { span.setAttribute("rpc.grpc.status_code", e.code); span.setError(e.describeStatus()); span.end(); }
+                throw e;
+            } catch (e: Exception) {
+                if (span != null) { span.recordError(e); span.end(); }
+                // the connection is in an unknown state: the next call makes a new one
+                try { self.h2.close(); } catch (e2: Exception) {  // (it is broken anyway)
+                }
+                self.h2 = null;
+                throw new GrpcError(GrpcStatus.UNAVAILABLE, e.message());
+            }
+        }
+        // Calls `method` with a JSON request, encoded and the answer decoded by `schema`.
+        fn callJson(schema: ProtoSchema, method: string, requestType: string, responseType: string, request: JsonValue) -> JsonValue {
+            return schema.decode(responseType, self.call(method, schema.encode(requestType, request), null));
+        }
+        fn callJson(schema: ProtoSchema, method: string, requestType: string, responseType: string, request: JsonValue, ctx: Context) -> JsonValue {
+            return schema.decode(responseType, self.call(method, schema.encode(requestType, request), ctx));
+        }
+        // Ends the connection (a later call makes a new one).
+        fn close() {
+            if (self.h2 != null) { self.h2.close(); self.h2 = null; }
+        }
+
+        private static fn unwrap(res: Http2Response, limit: int) -> Bytes {
+            let status = res.header("grpc-status");
+            if (res.status != 200) {
+                throw new GrpcError(res.status == 404 || res.status == 501 ? GrpcStatus.UNIMPLEMENTED : GrpcStatus.UNAVAILABLE,
+                                    "the server answered HTTP ${res.status}");
+            }
+            if (status == "") { throw new GrpcError(GrpcStatus.INTERNAL, "the answer has no grpc-status"); }
+            let code = Format.toLongOr(status, 2) as int;
+            if (code != 0) { throw new GrpcError(code, GrpcConn.unpercent(res.header("grpc-message"))); }
+            let b = res.body;
+            if (b.size() < 5) { throw new GrpcError(GrpcStatus.INTERNAL, "the answer has no message"); }
+            if (b.get(0) != 0) { throw new GrpcError(GrpcStatus.UNIMPLEMENTED, "the answer is compressed"); }
+            let n = GrpcConn.read32(b, 1);
+            if (n > limit as long) { throw new GrpcError(GrpcStatus.RESOURCE_EXHAUSTED, "the answer is larger than ${limit} bytes"); }
+            if (n != (b.size() - 5) as long) { throw new GrpcError(GrpcStatus.INTERNAL, "the answer's length is wrong"); }
+            return b.slice(5, b.size());
+        }
+    }
+}
