@@ -1,0 +1,327 @@
+// lib/concurrency/context.grav — cancellation and deadlines that reach into waits.
+//
+// A Context says when work should stop: when someone cancels it, or when its
+// deadline passes. Pass one down to what a request does, and every wait that
+// takes it ends early: a channel receive or send, a WaitGroup, latch or
+// semaphore, a future, a sleep, a socket read or write, an HTTP request.
+//
+//   let ctx = Context.withTimeout(2000)                 // ends after 2 s
+//   let res = client.get("https://api.example.com/x", ctx)
+//   let job = jobs.receive(ctx)                         // CancelledError / TimeoutError
+//
+// Contexts form a tree: a child ends when its parent does (cancel() on a child
+// leaves the parent alone), and its deadline is never later than its parent's.
+// A wait that ends because its context did throws CancelledError (cancel()) or
+// TimeoutError (the deadline). Code that does not wait can call check() between
+// steps, or isCancelled().
+//
+// Nothing stops a computation by force: work running in a Thread or an `async`
+// task stops when it next looks at its context (or waits with it).
+//
+// A context with a deadline costs nothing until something waits on it: the
+// deadline is compared with the clock when it is checked, and waits sleep until
+// it. Contexts are thread-safe; cancel() may come from any thread.
+import "../core/exception.grav"
+
+namespace std.concurrency {
+
+    %{
+    #include <pthread.h>
+    #include <stdlib.h>
+    #include <string.h>
+    #include <time.h>
+    #include <errno.h>
+    #include <sys/socket.h>
+
+    /* Something to wake when a context is cancelled: a condition variable (with
+       its mutex), or a socket, which is shut down. */
+    typedef struct GravCtxWaker {
+        pthread_mutex_t* mu; pthread_cond_t* cv; int fd;
+        struct GravCtxWaker *prev, *next;
+    } GravCtxWaker;
+    typedef struct GravCtx {
+        pthread_mutex_t mu; pthread_cond_t cv;
+        int state;                 /* 0 live, 1 cancelled, 2 past its deadline (atomic) */
+        int refs;                  /* the Context object, and each child (atomic) */
+        int cancellable;           /* 0 for background(): it never ends, and keeps no children */
+        long long deadline;        /* CLOCK_MONOTONIC ns, 0 = none */
+        struct GravCtx* parent;    /* (counted in its refs) its kids hold this one */
+        struct GravCtx** kids; int nkids, ckids;
+        GravCtxWaker* wakers;
+        char* reason;              /* why it was cancelled (set before state becomes 1) */
+    } GravCtx;
+    /* Lock order: a parent's mu before its children's; a context's mu before a
+       waker's mutex. Never take a context's mu while holding a waker's mutex. */
+
+    static long long grav_mono_ns(void) {
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+        return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+    }
+    static long long grav_wall_ms(void) {
+        struct timespec t; clock_gettime(CLOCK_REALTIME, &t);
+        return (long long)t.tv_sec * 1000LL + t.tv_nsec / 1000000;
+    }
+    static GravCtx* grav_ctx_new(GravCtx* parent, int cancellable, long long timeoutMs) {
+        GravCtx* c = (GravCtx*)calloc(1, sizeof(GravCtx));
+        if (!c) abort();
+        pthread_mutex_init(&c->mu, 0);
+        pthread_cond_init(&c->cv, 0);
+        c->refs = 1;
+        c->cancellable = cancellable;
+        if (timeoutMs >= 0) c->deadline = grav_mono_ns() + timeoutMs * 1000000LL;
+        if (c->deadline == 0 && timeoutMs >= 0) c->deadline = 1;
+        if (parent) {
+            if (parent->deadline && (!c->deadline || parent->deadline < c->deadline)) c->deadline = parent->deadline;
+            if (parent->cancellable) {
+                grav_mutex_lock(&parent->mu);
+                if (__atomic_load_n(&parent->state, __ATOMIC_ACQUIRE) == 1) {
+                    c->reason = strdup(parent->reason ? parent->reason : "cancelled");
+                    __atomic_store_n(&c->state, 1, __ATOMIC_RELEASE);
+                } else {
+                    if (parent->nkids == parent->ckids) {
+                        parent->ckids = parent->ckids ? parent->ckids * 2 : 4;
+                        parent->kids = (GravCtx**)realloc(parent->kids, sizeof(GravCtx*) * (size_t)parent->ckids);
+                        if (!parent->kids) abort();
+                    }
+                    parent->kids[parent->nkids++] = c;
+                    __atomic_add_fetch(&parent->refs, 1, __ATOMIC_RELAXED);
+                    c->parent = parent;
+                }
+                pthread_mutex_unlock(&parent->mu);
+            }
+        }
+        return c;
+    }
+    static void grav_ctx_release(GravCtx* c) {
+        if (!c || __atomic_sub_fetch(&c->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+        GravCtx* p = c->parent;
+        if (p) {
+            grav_mutex_lock(&p->mu);      /* (waits out a cancel walking p's children) */
+            for (int i = 0; i < p->nkids; i++)
+                if (p->kids[i] == c) { p->kids[i] = p->kids[--p->nkids]; break; }
+            pthread_mutex_unlock(&p->mu);
+            grav_ctx_release(p);
+        }
+        free(c->kids);
+        free(c->reason);
+        pthread_mutex_destroy(&c->mu);
+        pthread_cond_destroy(&c->cv);
+        free(c);
+    }
+    /* 0 live, 1 cancelled, 2 past its deadline. */
+    static int grav_ctx_state(GravCtx* c) {
+        int s = __atomic_load_n(&c->state, __ATOMIC_ACQUIRE);
+        if (s || !c->deadline || grav_mono_ns() < c->deadline) return s;
+        int z = 0;
+        __atomic_compare_exchange_n(&c->state, &z, 2, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        return __atomic_load_n(&c->state, __ATOMIC_ACQUIRE);
+    }
+    static void grav_ctx_cancel(GravCtx* c, const char* why) {
+        if (!c->cancellable) return;
+        grav_mutex_lock(&c->mu);
+        if (__atomic_load_n(&c->state, __ATOMIC_ACQUIRE) != 0) { pthread_mutex_unlock(&c->mu); return; }
+        c->reason = strdup(why && why[0] ? why : "cancelled");
+        __atomic_store_n(&c->state, 1, __ATOMIC_RELEASE);
+        pthread_cond_broadcast(&c->cv);
+        for (GravCtxWaker* w = c->wakers; w; w = w->next) {
+            if (w->fd >= 0) { shutdown(w->fd, SHUT_RDWR); continue; }
+            grav_mutex_lock(w->mu);
+            pthread_cond_broadcast(w->cv);
+            pthread_mutex_unlock(w->mu);
+        }
+        for (int i = 0; i < c->nkids; i++) grav_ctx_cancel(c->kids[i], c->reason);
+        pthread_mutex_unlock(&c->mu);
+    }
+    /* Wake `cv` (or shut `fd` down) if `c` is cancelled, until grav_ctx_unwatch.
+       0 when `c` can never be cancelled. Call without holding `mu`. */
+    static _Thread_local GravCtxWaker* grav_ctx_spare;   /* one kept per thread: waits allocate nothing */
+    static GravCtxWaker* grav_ctx_watch(GravCtx* c, pthread_mutex_t* mu, pthread_cond_t* cv, int fd) {
+        if (!c || !c->cancellable) return 0;
+        GravCtxWaker* w = grav_ctx_spare;
+        if (w) grav_ctx_spare = 0;
+        else if (!(w = (GravCtxWaker*)malloc(sizeof(GravCtxWaker)))) abort();
+        w->mu = mu; w->cv = cv; w->fd = fd; w->prev = 0;
+        grav_mutex_lock(&c->mu);
+        w->next = c->wakers;
+        if (c->wakers) c->wakers->prev = w;
+        c->wakers = w;
+        pthread_mutex_unlock(&c->mu);
+        return w;
+    }
+    /* Call without holding the waker's mutex. */
+    static void grav_ctx_unwatch(GravCtx* c, GravCtxWaker* w) {
+        if (!w) return;
+        grav_mutex_lock(&c->mu);
+        if (w->prev) w->prev->next = w->next; else c->wakers = w->next;
+        if (w->next) w->next->prev = w->prev;
+        pthread_mutex_unlock(&c->mu);
+        if (!grav_ctx_spare) grav_ctx_spare = w; else free(w);
+    }
+    /* One wait on `cv` (holding `mu`), no later than the context's deadline or
+       `untilNs` (monotonic, 0 = none). The caller loops, checking its condition and
+       grav_ctx_state. */
+    static void grav_ctx_condwait(GravCtx* c, pthread_cond_t* cv, pthread_mutex_t* mu, long long untilNs) {
+        long long d = c ? c->deadline : 0;
+        if (untilNs && (!d || untilNs < d)) d = untilNs;
+        if (!d) { grav_cond_wait(cv, mu); return; }
+        long long left = d - grav_mono_ns();
+        if (left <= 0) return;
+        struct timespec abs; clock_gettime(CLOCK_REALTIME, &abs);
+        long long ns = abs.tv_nsec + left % 1000000000LL;
+        abs.tv_sec += (time_t)(left / 1000000000LL + ns / 1000000000LL);
+        abs.tv_nsec = (long)(ns % 1000000000LL);
+        grav_cond_timedwait(cv, mu, &abs);
+    }
+    /* Milliseconds to the deadline (at least 1 while it has not passed), -1 = none. */
+    static long long grav_ctx_remaining_ms(GravCtx* c) {
+        if (!c || !c->deadline) return -1;
+        long long left = c->deadline - grav_mono_ns();
+        return left <= 0 ? 0 : (left + 999999) / 1000000;
+    }
+    /* Why it was cancelled, as a Grav string. */
+    static const char* grav_ctx_reason(GravCtx* c) {
+        const char* r = c->reason ? c->reason : "cancelled";
+        char* out = grav_str_alloc(strlen(r) + 1);
+        if (!out) abort();
+        strcpy(out, r);
+        return out;
+    }
+    /* Sleeps `ms`, or until the context ends; whether it slept the whole time. */
+    static int grav_ctx_sleep(GravCtx* c, long long ms) {
+        long long until = grav_mono_ns() + (ms > 0 ? ms : 0) * 1000000LL;
+        grav_safepoint();
+        grav_mutex_lock(&c->mu);
+        while (!grav_ctx_state(c) && grav_mono_ns() < until) grav_ctx_condwait(c, &c->cv, &c->mu, until);
+        int ended = grav_ctx_state(c) != 0;
+        pthread_mutex_unlock(&c->mu);
+        return !ended;
+    }
+    /* Waits until the context ends, or `ms` pass (< 0: no limit); whether it ended. */
+    static int grav_ctx_wait(GravCtx* c, long long ms) {
+        long long until = ms >= 0 ? grav_mono_ns() + ms * 1000000LL : 0;
+        if (until == 0 && ms >= 0) until = 1;
+        grav_safepoint();
+        grav_mutex_lock(&c->mu);
+        while (!grav_ctx_state(c) && (!until || grav_mono_ns() < until)) {
+            if (!c->cancellable && !c->deadline && !until) { grav_cond_wait(&c->cv, &c->mu); continue; }   /* (forever) */
+            grav_ctx_condwait(c, &c->cv, &c->mu, until);
+        }
+        int ended = grav_ctx_state(c) != 0;
+        pthread_mutex_unlock(&c->mu);
+        return ended;
+    }
+    /* `await` a task, unless the context ends first: 1 when it finished. */
+    static int grav_ctx_task_wait(GravCtx* c, GravTask* t) {
+        if (!t || __atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == 2) return 1;
+        GravCtxWaker* w = grav_ctx_watch(c, &t->mu, &t->cv, -1);
+        grav_mutex_lock(&t->mu);
+        while (t->state != 2 && !grav_ctx_state(c)) grav_ctx_condwait(c, &t->cv, &t->mu, 0);
+        int finished = t->state == 2;
+        pthread_mutex_unlock(&t->mu);
+        grav_ctx_unwatch(c, w);
+        return finished;
+    }
+    %}
+
+    // A wait ended because its Context was cancelled. (A deadline that passed
+    // throws TimeoutError instead.)
+    class CancelledError extends Exception {
+        constructor(m: string) { super(m); }
+        // "CancelledError".
+        public fn kind() -> string { return "CancelledError"; }
+    }
+
+    // When work should stop: cancelled, or past its deadline. Waits that take one
+    // (channels, WaitGroup, latch, semaphore, sockets, HTTP requests, awaitWithin)
+    // end with it; other work calls check() between steps.
+    class Context {
+        private h: byte*     // GravCtx*
+
+        // A context that ends when `parent` does (null: only when cancelled), or
+        // after `timeoutMs` milliseconds (< 0: no deadline of its own). Usually
+        // made with Context.withCancel / withTimeout / withDeadline, or child().
+        constructor(parent: Context, timeoutMs: long) {
+            let p = parent == null ? null : parent.h;
+            self.h = %{ (unsigned char*)grav_ctx_new((GravCtx*)p, 1, timeoutMs) %} as byte*;
+        }
+        destructor() { %{ grav_ctx_release((GravCtx*)self->h); %}; }
+
+        // A context that never ends (cancel() does nothing): the root for work
+        // with no deadline. Its children cost no shared state.
+        static fn background() -> Context {
+            let c = new Context(null, -1);
+            %{ ((GravCtx*)c->h)->cancellable = 0; %};
+            return c;
+        }
+        // A context that ends only when cancel() is called.
+        static fn withCancel() -> Context { return new Context(null, -1); }
+        // A context that ends after `ms` milliseconds (or when cancelled).
+        static fn withTimeout(ms: long) -> Context { return new Context(null, ms < 0 ? 0 : ms); }
+        // A context that ends at `atMs` (milliseconds since the Unix epoch, as
+        // Time.nowMs()), or when cancelled.
+        static fn withDeadline(atMs: long) -> Context {
+            let left = atMs - %{ grav_wall_ms() %} as long;
+            return new Context(null, left < 0 ? 0 : left);
+        }
+
+        // A child: ends when this one does, or when it is cancelled itself.
+        public fn child() -> Context { return new Context(self, -1); }
+        // A child that also ends after `ms` milliseconds.
+        public fn childWithTimeout(ms: long) -> Context { return new Context(self, ms < 0 ? 0 : ms); }
+        // A child that also ends at `atMs` (milliseconds since the Unix epoch).
+        public fn childWithDeadline(atMs: long) -> Context {
+            let left = atMs - %{ grav_wall_ms() %} as long;
+            return new Context(self, left < 0 ? 0 : left);
+        }
+
+        // Ends this context and its children, waking everything waiting on them.
+        // A second call, or one after the deadline, does nothing.
+        public fn cancel() { %{ grav_ctx_cancel((GravCtx*)self->h, "cancelled"); %}; }
+        // Ends it, saying why (CancelledError's message).
+        public fn cancel(reason: string) { %{ grav_ctx_cancel((GravCtx*)self->h, reason); %}; }
+
+        // Whether it has ended: cancelled, or past its deadline.
+        public fn isCancelled() -> bool { return %{ grav_ctx_state((GravCtx*)self->h) != 0 %} as bool; }
+        // Whether it ended because its deadline passed.
+        public fn isExpired() -> bool { return %{ grav_ctx_state((GravCtx*)self->h) == 2 %} as bool; }
+        // Why it ended: the reason given to cancel(), "deadline exceeded", or "" while live.
+        public fn reason() -> string {
+            let s = %{ grav_ctx_state((GravCtx*)self->h) %} as int;
+            if (s == 0) { return ""; }
+            if (s == 2) { return "deadline exceeded"; }
+            return %{ grav_ctx_reason((GravCtx*)self->h) %} as string;
+        }
+        // Throws CancelledError if it was cancelled, TimeoutError if its deadline
+        // passed; else does nothing. Call it between steps of long work.
+        public fn check() {
+            let s = %{ grav_ctx_state((GravCtx*)self->h) %} as int;
+            if (s == 0) { return; }
+            if (s == 2) { throw new TimeoutError("deadline exceeded"); }
+            throw new CancelledError(self.reason());
+        }
+        // Milliseconds left before the deadline (0 once passed), or -1 with none.
+        public fn remainingMs() -> long { return %{ grav_ctx_remaining_ms((GravCtx*)self->h) %} as long; }
+        // Whether it has a deadline (its own or a parent's).
+        public fn hasDeadline() -> bool { return %{ ((GravCtx*)self->h)->deadline != 0 %} as bool; }
+
+        // Sleeps `ms` milliseconds unless it ends first; whether it slept the whole time.
+        public fn sleep(ms: long) -> bool { return %{ grav_ctx_sleep((GravCtx*)self->h, ms) %} as bool; }
+        // Waits until it ends. (On background(): forever.)
+        public fn wait() { %{ grav_ctx_wait((GravCtx*)self->h, -1); %}; }
+        // Waits at most `ms` milliseconds for it to end; whether it did.
+        public fn waitFor(ms: long) -> bool { return %{ grav_ctx_wait((GravCtx*)self->h, ms < 0 ? 0 : ms) %} as bool; }
+
+        // The context's internal state, for lib code that waits with it (GravCtx*).
+        public fn handle() -> byte* { return self.h; }
+    }
+
+    // Waits for a future unless `ctx` ends first (then CancelledError or
+    // TimeoutError; the task itself keeps running until it looks at a context).
+    fn awaitWithin<T>(f: Future<T>, ctx: Context) -> T {
+        let c = ctx.handle();
+        let finished = %{ grav_ctx_task_wait((GravCtx*)c, f) %} as bool;
+        if (!finished) { ctx.check(); }
+        return await f;
+    }
+
+}

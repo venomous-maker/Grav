@@ -126,6 +126,8 @@ namespace std.net {
         // ── requests ───────────────────────────────────────────────────────────
         // Sends a GET request.
         public fn get(url: string) -> HttpResponse { return self.send("GET", url, null, "", null); }
+        // GET, ending when `ctx` does (CancelledError, or TimeoutError at its deadline).
+        public fn get(url: string, ctx: Context) -> HttpResponse { return self.send("GET", url, null, "", null, ctx); }
         // Sends a GET request and parses the body as JSON; NetError for a non-2xx status.
         public fn getJson(url: string) -> JsonValue { return self.get(url).ensureOk().json(); }
         // Sends a GET request and returns the body; NetError for a non-2xx status.
@@ -170,6 +172,10 @@ namespace std.net {
             new File(path).writeBinary(r.bodyBytes.toBinary());
             return r.bodyBytes.size();
         }
+        // A request with a text body ("" for none), ending when `ctx` does.
+        public fn request(method: string, url: string, body: string, contentType: string, ctx: Context) -> HttpResponse {
+            return self.send(method, url, body == "" ? null : Bytes.fromString(body), contentType, null, ctx);
+        }
         // Sends a request with a text body ("" for none).
         public fn request(method: string, url: string, body: string, contentType: string) -> HttpResponse {
             return self.send(method, url, body == "" ? null : Bytes.fromString(body), contentType, null);
@@ -179,6 +185,12 @@ namespace std.net {
         // NetError (or TimeoutError) when the server cannot be reached or answers
         // garbage; any status, including 4xx and 5xx, is returned as a response.
         public fn send(method: string, url: string, body: Bytes, contentType: string, extra: Headers) -> HttpResponse {
+            return self.send(method, url, body, contentType, extra, null);
+        }
+        // As send, ending when `ctx` does: connecting, writing and reading (and the
+        // redirects) wait no longer than its deadline, and cancelling it ends the
+        // request at once. null: only timeoutMs applies.
+        public fn send(method: string, url: string, body: Bytes, contentType: string, extra: Headers, ctx: Context) -> HttpResponse {
             let target = Url.parse(url);
             let m = Str.upper(method);
             let b = body;
@@ -186,7 +198,7 @@ namespace std.net {
             let hops = 0;
             let originalOrigin = target.origin();
             while (true) {
-                let res = self.once(m, target, b, contentType, extra, target.origin() == originalOrigin);
+                let res = self.once(m, target, b, contentType, extra, target.origin() == originalOrigin, ctx);
                 let code = res.status;
                 let loc = res.headers.get("Location");
                 if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308) && loc != "" &&
@@ -206,7 +218,7 @@ namespace std.net {
 
         // ── one exchange ───────────────────────────────────────────────────────
         private fn once(method: string, url: Url, body: Bytes, contentType: string, extra: Headers,
-                        sameOrigin: bool) -> HttpResponse {
+                        sameOrigin: bool, ctx: Context) -> HttpResponse {
             if (url.scheme != "http" && url.scheme != "https") {
                 throw new NetError("HttpClient speaks http:// and https://, not " + url.scheme + "://");
             }
@@ -217,9 +229,11 @@ namespace std.net {
             let attempt = 0;
             while (true) {
                 attempt += 1;
+                if (ctx != null) { ctx.check(); }
                 let conn = self.keepAlive ? self.takeIdle(key) : null;
                 let reused = conn != null;
-                if (conn == null) { conn = self.open(url); }
+                if (conn == null) { conn = self.open(url, ctx); }
+                if (ctx != null) { conn.setContext(ctx); }
                 let gotStatus = false;
                 try {
                     Http.writeMessage(conn, first, h, payload);
@@ -243,11 +257,13 @@ namespace std.net {
                     if (self.decompress) { self.decode(res, key); }
                     let reusable = self.keepAlive && sized && !res.headers.hasToken("Connection", "close") &&
                                    (parts.get(0) == "HTTP/1.1" || res.headers.hasToken("Connection", "keep-alive"));
+                    if (ctx != null) { conn.clearContext(); }
                     if (reusable) { self.giveBack(key, conn); } else { conn.close(); }
                     if (self.useJar) { self.remember(url.host, res); }
                     return res;
                 } catch (e: Exception) {
                     conn.close();
+                    if (ctx != null && ctx.isCancelled()) { ctx.check(); }   // (whatever the read saw)
                     // A pooled connection the server had already closed: try once more on a new one.
                     if (reused && !gotStatus && attempt < 3) { continue; }
                     throw e;
@@ -299,8 +315,12 @@ namespace std.net {
             res.headers.remove("Content-Length");
             res.wasCompressed = true;
         }
-        private fn open(url: Url) -> TcpStream {
+        private fn open(url: Url, ctx: Context) -> TcpStream {
             let ms = self.timeoutMs > 0 ? self.timeoutMs : -1;
+            if (ctx != null && ctx.hasDeadline()) {
+                let left = ctx.remainingMs() as int;
+                if (ms < 0 || left < ms) { ms = left < 1 ? 1 : left; }
+            }
             if (url.scheme == "https") {
                 let secure = Tls.connect(url.host, url.port, self.tls, ms);
                 secure.setNoDelay(true);       // a request's last TLS record must not wait for an ACK

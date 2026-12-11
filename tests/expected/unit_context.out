@@ -1,0 +1,12 @@
+running 10 tests
+  ok    cancel ends a context and its children, not its parent
+  ok    a deadline ends a context, and its children inherit it
+  ok    background never ends
+  ok    cancel from another thread wakes a waiter
+  ok    channel receive and send end with their context
+  ok    a parent's cancel reaches a child waiting on a channel
+  ok    WaitGroup, latch and semaphore waits end with their context
+  ok    awaitWithin gives up on a future, which still finishes
+  ok    socket reads end with their context
+  ok    HTTP requests end with their context
+result: 10 passed, 0 failed

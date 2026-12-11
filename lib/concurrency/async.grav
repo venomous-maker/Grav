@@ -10,6 +10,7 @@
 //   m.withLock(fn() { counter.value = counter.value + 1 })
 import "../core/exception.grav"
 import "../collections/array.grav"
+import "context.grav"
 
 namespace std.concurrency {
 
@@ -168,6 +169,33 @@ namespace std.concurrency {
             return true;
         }
 
+        // Blocks while the channel is full, unless `ctx` ends first (CancelledError or
+        // TimeoutError; nothing is sent). Returns false if it has been closed.
+        // (Room in the channel wins over a context that ended meanwhile.)
+        public fn send(v: T, ctx: Context) -> bool {
+            let c = ctx.handle();
+            let w: byte* = null;
+            let st = 0;              // 0 room, 1 closed, 2 the context ended
+            %{ GravSync* s = (GravSync*)self->h; GravCtx* gc = (GravCtx*)c;
+               grav_mutex_lock(&s->mu);
+               if (self->count == self->cap && !self->closed) {   /* must wait: only then be woken by a cancel */
+                   pthread_mutex_unlock(&s->mu);
+                   w = (unsigned char*)grav_ctx_watch(gc, &s->mu, &s->notFull, -1);
+                   grav_mutex_lock(&s->mu);
+                   while (self->count == self->cap && !self->closed && !grav_ctx_state(gc)) grav_ctx_condwait(gc, &s->notFull, &s->mu, 0);
+               }
+               st = self->closed ? 1 : self->count == self->cap ? 2 : 0;
+               if (st != 0) pthread_mutex_unlock(&s->mu); %};
+            if (st == 0) {
+                self.buf[(self.head + self.count) % self.cap] = __retain(v);
+                self.count = self.count + 1;
+                %{ pthread_cond_signal(&((GravSync*)self->h)->notEmpty); pthread_mutex_unlock(&((GravSync*)self->h)->mu); %};
+            }
+            %{ grav_ctx_unwatch((GravCtx*)c, (GravCtxWaker*)w); %};
+            if (st == 2) { ctx.check(); }
+            return st == 0;
+        }
+
         // Blocks until a value is available or the channel is closed and empty.
         public fn hasNext() -> bool {
             %{ GravSync* s = (GravSync*)self->h; grav_mutex_lock(&s->mu);
@@ -204,6 +232,37 @@ namespace std.concurrency {
             self.count = self.count - 1;
             __release(v);             // the channel's reference
             %{ pthread_cond_signal(&((GravSync*)self->h)->notFull); pthread_mutex_unlock(&((GravSync*)self->h)->mu); %};
+            return v;
+        }
+
+        // Takes the next value, unless `ctx` ends first (CancelledError or
+        // TimeoutError); StateError once the channel is closed and empty. (A value
+        // that is there wins over a context that ended meanwhile.)
+        public fn receive(ctx: Context) -> T {
+            let c = ctx.handle();
+            let w: byte* = null;
+            let st = 0;              // 0 a value, 1 closed and empty, 2 the context ended
+            %{ grav_safepoint(); GravSync* s = (GravSync*)self->h; GravCtx* gc = (GravCtx*)c;
+               grav_mutex_lock(&s->mu);
+               if (self->count == 0 && !self->closed) {           /* must wait: only then be woken by a cancel */
+                   pthread_mutex_unlock(&s->mu);
+                   w = (unsigned char*)grav_ctx_watch(gc, &s->mu, &s->notEmpty, -1);
+                   grav_mutex_lock(&s->mu);
+                   while (self->count == 0 && !self->closed && !grav_ctx_state(gc)) grav_ctx_condwait(gc, &s->notEmpty, &s->mu, 0);
+               }
+               st = self->count > 0 ? 0 : self->closed ? 1 : 2;
+               if (st != 0) pthread_mutex_unlock(&s->mu); %};
+            if (st != 0) {
+                %{ grav_ctx_unwatch((GravCtx*)c, (GravCtxWaker*)w); %};
+                if (st == 2) { ctx.check(); }
+                throw new StateError("receive on a closed, empty channel");
+            }
+            let v = self.buf[self.head];
+            self.head = (self.head + 1) % self.cap;
+            self.count = self.count - 1;
+            __release(v);             // the channel's reference
+            %{ pthread_cond_signal(&((GravSync*)self->h)->notFull); pthread_mutex_unlock(&((GravSync*)self->h)->mu);
+               grav_ctx_unwatch((GravCtx*)c, (GravCtxWaker*)w); %};
             return v;
         }
 

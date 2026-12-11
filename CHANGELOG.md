@@ -12,6 +12,17 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- **`Context`: cancellation and deadlines that end waits** (`std/concurrency`).
+  `Context.withTimeout(ms)`, `withDeadline(atMs)`, `withCancel()` and
+  `background()`, with children that end with their parent. Channel `receive`
+  and `send`, `WaitGroup`, `CountDownLatch` and `Semaphore` waits, futures
+  (`awaitWithin`), sockets (`TcpStream.connect(host, port, ctx)`,
+  `setContext`) and `HttpClient` (`get(url, ctx)`, `request(..., ctx)`,
+  `send(..., ctx)`) take one and end with `CancelledError` or `TimeoutError`;
+  other work calls `check()`. A context is about 150 bytes; a wait that does
+  not block costs nothing more with one, and plain reads and writes are as fast
+  as before.
+
 ## 1.16.2 (2026-12-11)
 
 - **Editors no longer report "duplicate type" in the standard library's own

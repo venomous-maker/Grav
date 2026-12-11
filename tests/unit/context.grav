@@ -1,0 +1,223 @@
+// Context: cancellation and deadlines, and the waits that end with them.
+import "std"
+import "std/net"
+
+fn since(t0: long) -> long {
+    return Time.monotonicMs() - t0
+}
+async fn slowDouble(n: int) -> int {
+    Thread.sleepMs(n)
+    return n * 2
+}
+
+test "cancel ends a context and its children, not its parent" {
+    let root = Context.withCancel()
+    let mid = root.child()
+    let leaf = mid.childWithTimeout(60000)
+    let other = root.child()
+    assertEq(leaf.reason(), "")
+    mid.cancel("stop")
+    assert(mid.isCancelled() && leaf.isCancelled(), "mid and leaf ended")
+    assert(!root.isCancelled() && !other.isCancelled(), "root and its other child live on")
+    assertEq(leaf.reason(), "stop")
+    assert(!leaf.isExpired(), "cancelled, not expired")
+    let caught = ""
+    try { leaf.check() } catch (e: CancelledError) { caught = e.kind() + ": " + e.message() }
+    assertEq(caught, "CancelledError: stop")
+    mid.cancel("again")                                    // a second cancel changes nothing
+    assertEq(mid.reason(), "stop")
+    assertEq(mid.child().reason(), "stop")                 // a child of an ended context starts ended
+}
+
+test "a deadline ends a context, and its children inherit it" {
+    let c = Context.withTimeout(30)
+    let kid = c.childWithTimeout(60000)
+    assert(kid.hasDeadline() && kid.remainingMs() <= 30, "the child's deadline is its parent's")
+    assert(!c.isCancelled(), "live before the deadline")
+    let t0 = Time.monotonicMs()
+    assert(!c.sleep(5000), "the sleep is cut short")
+    assert(since(t0) >= 25 && since(t0) < 2000, "it slept until the deadline")
+    assert(c.isExpired() && kid.isExpired(), "both expired")
+    assertEq(c.reason(), "deadline exceeded")
+    assertEq(c.remainingMs(), 0 as long)
+    let caught = ""
+    try { kid.check() } catch (e: TimeoutError) { caught = e.message() }
+    assertEq(caught, "deadline exceeded")
+    assertEq(Context.withCancel().remainingMs(), -1 as long)
+}
+
+test "background never ends" {
+    let bg = Context.background()
+    bg.cancel()
+    assert(!bg.isCancelled(), "cancel does nothing")
+    assert(!bg.waitFor(10), "waitFor gives up")
+    assert(bg.sleep(5), "a sleep runs its course")
+    let kid = bg.child()
+    kid.cancel()
+    assert(kid.isCancelled() && !bg.isCancelled(), "its children can be cancelled")
+}
+
+test "cancel from another thread wakes a waiter" {
+    let c = Context.withCancel()
+    let t = Thread.spawn(fn() {
+        Thread.sleepMs(20)
+        c.cancel()
+    })
+    let t0 = Time.monotonicMs()
+    c.wait()
+    assert(since(t0) < 2000, "woken")
+    t.join()
+}
+
+test "channel receive and send end with their context" {
+    let ch = new Channel<string>(1)
+    let caught = ""
+    try { ch.receive(Context.withTimeout(20)) } catch (e: TimeoutError) { caught = "timeout" }
+    assertEq(caught, "timeout")
+    let c = Context.withCancel()
+    let t = Thread.spawn(fn() {
+        Thread.sleepMs(20)
+        c.cancel("bye")
+    })
+    try { ch.receive(c) } catch (e: CancelledError) { caught = e.message() }
+    assertEq(caught, "bye")
+    t.join()
+    ch.send("there")
+    assertEq(ch.receive(c), "there")                       // a waiting value wins over the ended context
+    ch.send("full")
+    try {
+        ch.send("more", Context.withTimeout(20))
+    } catch (e: TimeoutError) { caught = "send timeout" }
+    assertEq(caught, "send timeout")
+    assertEq(ch.size(), 1)
+    ch.close()
+    assertEq(ch.receive(Context.background()), "full")
+    try { ch.receive(Context.background()) } catch (e: StateError) { caught = "closed" }
+    assertEq(caught, "closed")
+    assert(!ch.send("late", Context.background()), "a closed channel takes nothing")
+}
+
+test "a parent's cancel reaches a child waiting on a channel" {
+    let ch = new Channel<int>(1)
+    let parent = Context.withCancel()
+    let kid = parent.childWithTimeout(60000)
+    let t = Thread.spawn(fn() {
+        Thread.sleepMs(20)
+        parent.cancel()
+    })
+    let caught = false
+    try { ch.receive(kid) } catch (e: CancelledError) { caught = true }
+    assert(caught, "the child's wait ended")
+    t.join()
+}
+
+test "WaitGroup, latch and semaphore waits end with their context" {
+    let wg = new WaitGroup()
+    wg.add(1)
+    let caught = 0
+    try { wg.wait(Context.withTimeout(20)) } catch (e: TimeoutError) { caught += 1 }
+    wg.done()
+    wg.wait(Context.withTimeout(1000))
+    let latch = new CountDownLatch(1)
+    let c = Context.withCancel()
+    let t = Thread.spawn(fn() {
+        Thread.sleepMs(20)
+        c.cancel()
+    })
+    try { latch.wait(c) } catch (e: CancelledError) { caught += 1 }
+    t.join()
+    let sem = new Semaphore(1)
+    sem.acquire(Context.background())
+    try { sem.acquire(Context.withTimeout(20)) } catch (e: TimeoutError) { caught += 1 }
+    sem.release()
+    sem.acquire(Context.withTimeout(1000))
+    assertEq(caught, 3)
+}
+
+test "awaitWithin gives up on a future, which still finishes" {
+    let f = slowDouble(150)
+    let caught = false
+    try { awaitWithin(f, Context.withTimeout(20)) } catch (e: TimeoutError) { caught = true }
+    assert(caught, "gave up")
+    assertEq(awaitWithin(f, Context.background()), 300)
+    assertEq(awaitWithin(slowDouble(1), Context.withTimeout(5000)), 2)
+}
+
+test "socket reads end with their context" {
+    let ln = TcpListener.bind("127.0.0.1", 0)
+    let accepted = new Channel<TcpStream>(4)
+    let srv = Thread.spawn(fn() {
+        try { while (true) { accepted.send(ln.accept()) } } catch (e: NetError) {  // the listener was closed: done
+        }
+    })
+    let s = TcpStream.connect("127.0.0.1", ln.port(), Context.withTimeout(30))
+    let caught = ""
+    try { s.readLine() } catch (e: TimeoutError) { caught = "timeout" }
+    assertEq(caught, "timeout")
+    s.close()
+    let c = Context.withCancel()
+    let s2 = TcpStream.connect("127.0.0.1", ln.port(), c)
+    let t = Thread.spawn(fn() {
+        Thread.sleepMs(20)
+        c.cancel("client gone")
+    })
+    try { s2.readLine() } catch (e: CancelledError) { caught = e.message() }
+    assert(Str.contains(caught, "client gone"), "cancelled: " + caught)
+    t.join()
+    s2.close()
+    // unbound again, a stream reads as before
+    let s3 = TcpStream.connect("127.0.0.1", ln.port())
+    s3.setContext(Context.withTimeout(5000))
+    s3.clearContext()
+    let peer = accepted.receive(); peer.close()
+    peer = accepted.receive(); peer.close()
+    peer = accepted.receive()
+    peer.write("hello\n")
+    assertEq(s3.readLine(), "hello")
+    peer.close(); s3.close()
+    ln.close()
+    srv.join()
+}
+
+test "HTTP requests end with their context" {
+    let ln = TcpListener.bind("127.0.0.1", 0)
+    let srv = Thread.spawn(fn() {
+        try {
+            while (true) {
+                let c = ln.accept()
+                let line = c.readLine()
+                Http.readHeaders(c, new Headers())
+                if (Str.contains(line, "/slow")) { Thread.sleepMs(400) }
+                try { c.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok") } catch (e: NetError) {  // the client gave up
+                }
+                c.close()
+            }
+        } catch (e: NetError) {  // the listener was closed: done
+        }
+    })
+    let client = new HttpClient()
+    let url = "http://127.0.0.1:${ln.port()}"
+    assertEq(client.get(url + "/fast", Context.withTimeout(5000)).body(), "ok")
+    let t0 = Time.monotonicMs()
+    let caught = ""
+    try {
+        client.get(url + "/slow", Context.withTimeout(40))
+    } catch (e: TimeoutError) { caught = "timeout" }
+    assertEq(caught, "timeout")
+    assert(since(t0) < 350, "it did not wait for the answer")
+    let c = Context.withCancel()
+    let t = Thread.spawn(fn() {
+        Thread.sleepMs(30)
+        c.cancel()
+    })
+    try { client.get(url + "/slow", c) } catch (e: CancelledError) { caught = "cancelled" }
+    assertEq(caught, "cancelled")
+    t.join()
+    let ended = Context.withCancel()
+    ended.cancel()
+    try { client.get(url + "/fast", ended) } catch (e: CancelledError) { caught = "before sending" }
+    assertEq(caught, "before sending")
+    assertEq(client.get(url + "/fast").body(), "ok")
+    ln.close()
+    srv.join()
+}

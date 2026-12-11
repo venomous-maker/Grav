@@ -360,6 +360,38 @@ A closure that assigns a captured local shares it with the code around it
 but nothing guards such a variable: across threads, share state through the
 types above, which makes the shared parts easy to spot.
 
+## Stopping work: Context
+
+A `Context` carries "stop now" to work that is waiting: a request's timeout, or
+a client that went away. Pass it to the waits the work does, and they end with
+`TimeoutError` (the deadline passed) or `CancelledError` (someone called
+`cancel()`):
+
+```grav
+import "std"
+
+fn main() {
+    let jobs = new Channel<int>(4)
+    let ctx = Context.withTimeout(20)
+    try {
+        jobs.receive(ctx)
+    } catch (e: TimeoutError) {
+        print("gave up: " + e.message())
+    }
+}
+```
+
+Output:
+
+```text
+gave up: deadline exceeded
+```
+
+Channels, `WaitGroup`, `CountDownLatch`, `Semaphore`, futures (`awaitWithin`),
+sockets and `HttpClient` take one; a child context (`ctx.childWithTimeout(ms)`)
+ends with its parent. Nothing is stopped by force: code that computes without
+waiting calls `ctx.check()` between steps. See [Context](../std/concurrency/context.md).
+
 ## Finding data races
 
 Build with `--race` to have ThreadSanitizer watch every memory access. When two
@@ -384,6 +416,7 @@ Run your tests with `--race` whenever you add concurrency.
 - Protect shared state with a `Mutex`, or an `AtomicInt` for counters. Keep the
   locked code short.
 - Treat objects you hand to a task as off-limits until you have awaited it.
+- Give work that waits a `Context`, so a timeout or a cancel reaches it.
 - Test with `--race`.
 
 ## Summary

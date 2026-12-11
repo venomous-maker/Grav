@@ -84,6 +84,7 @@ One TCP connection.
 
 - `static fn connect(host: string, port: int) -> TcpStream` — Connect to host:port (a name or an IPv4/IPv6 address).
 - `static fn connect(host: string, port: int, timeoutMs: int) -> TcpStream` — Connect, giving up after `timeoutMs` milliseconds.
+- `static fn connect(host: string, port: int, ctx: Context) -> TcpStream` — Connect, giving up when `ctx` ends; reads and writes then end with it too (as setContext).
 
 **Methods**
 
@@ -101,6 +102,8 @@ One TCP connection.
 - `fn readAll() -> string` — Everything until the peer closes the connection.
 - `fn lines(f: fn(string))` — Calls `f` with each line until end of input.
 - `fn setTimeoutMs(ms: int)` — Reads and writes that wait longer than `ms` throw TimeoutError (0 = never).
+- `fn setContext(ctx: Context)` — Reads and writes wait no longer than `ctx`'s deadline (then TimeoutError), and cancelling it ends them at once (CancelledError; the connection is shut down: close it). null, or clearContext(), unbinds it.
+- `fn clearContext()` — Unbinds the context setContext gave (reads and writes wait as before).
 - `fn setNoDelay(on: bool)` — Send small writes immediately (disable Nagle's algorithm).
 - `fn peerAddress() -> string` — The other side's address ("host:port").
 - `fn localPort() -> int` — The local port of this connection.

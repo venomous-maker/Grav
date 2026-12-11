@@ -147,6 +147,7 @@ them too: `"42" as int`, `price as float`, `19.99 as Decimal`.
 
 | Module | Contents |
 |--------|----------|
+| [context](concurrency/context.md) | `Context`, `CancelledError`, `awaitWithin`: cancellation and deadlines that end waits (channels, sockets, HTTP requests) |
 | [async](concurrency/async.md) | `Async`, `Mutex`, `AtomicInt`, `AtomicLong`, `AtomicBool`, `Channel<T>`, `awaitAll` |
 | [thread](concurrency/thread.md) | `Thread`, `WaitGroup`, `CountDownLatch`, `Semaphore`, `RWLock`, `Once` |
 | [shared](concurrency/shared.md) | `ThreadLocal<T>`, `ConcurrentMap<K, V>`, `LruCache<K, V>`: per-thread values, a sharded map, a bounded cache |

@@ -112,6 +112,7 @@ when one finishes, wait() until the count drops to zero.
 - `fn add(n: int)` — Adds n to the count of pending tasks.
 - `fn done()` — Marks one task as finished (count - 1).
 - `fn wait()` — Waits until the count reaches zero.
+- `fn wait(ctx: Context)` — Waits until the count reaches zero, unless `ctx` ends first (CancelledError or TimeoutError).
 - `fn waitFor(ms: int) -> bool` — Wait at most `ms` milliseconds; reports whether the count reached zero.
 - `fn count() -> int` — The current count.
 
@@ -127,6 +128,7 @@ A one-shot gate: countDown() `n` times opens it, and every wait() returns.
 
 - `fn countDown()` — Counts down by one; waiters wake at zero.
 - `fn wait()` — Waits until the count reaches zero.
+- `fn wait(ctx: Context)` — Waits until the count reaches zero, unless `ctx` ends first (CancelledError or TimeoutError).
 - `fn waitFor(ms: int) -> bool` — Waits at most `ms` milliseconds; whether the count reached zero.
 
 ### class Semaphore
@@ -141,6 +143,7 @@ Limits how many threads use a resource at once: acquire() takes a permit
 **Methods**
 
 - `fn acquire()` — Takes a permit, waiting while there is none.
+- `fn acquire(ctx: Context)` — Takes a permit, unless `ctx` ends first (CancelledError or TimeoutError).
 - `fn tryAcquire() -> bool` — Takes a permit if one is free right now; whether it did.
 - `fn release()` — Gives back a permit.
 - `fn withPermit(body: fn())` — Run `body` holding a permit (released even if it throws).

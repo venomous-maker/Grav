@@ -101,6 +101,7 @@ An HTTP/1.1 client with a connection pool.
 - `fn close()` — Closes the pooled idle connections.
 - `fn idleConnections() -> int` — Idle connections held for reuse, across all servers.
 - `fn get(url: string) -> HttpResponse` — Sends a GET request.
+- `fn get(url: string, ctx: Context) -> HttpResponse` — GET, ending when `ctx` does (CancelledError, or TimeoutError at its deadline).
 - `fn getJson(url: string) -> JsonValue` — Sends a GET request and parses the body as JSON; NetError for a non-2xx status.
 - `fn getText(url: string) -> string` — Sends a GET request and returns the body; NetError for a non-2xx status.
 - `fn head(url: string) -> HttpResponse` — Sends a HEAD request (headers only).
@@ -115,7 +116,9 @@ An HTTP/1.1 client with a connection pool.
 - `fn postForm(url: string, fields: HashMap<string, string>) -> HttpResponse` — Sends a POST request with form fields (application/x-www-form-urlencoded).
 - `fn postForm(url: string, form: FormData) -> HttpResponse` — Sends a form: multipart/form-data when it has files, else url-encoded.
 - `fn download(url: string, path: string) -> int` — Downloads `url` into the file at `path`; NetError for a non-2xx status. Returns the number of bytes written.
+- `fn request(method: string, url: string, body: string, contentType: string, ctx: Context) -> HttpResponse` — A request with a text body ("" for none), ending when `ctx` does.
 - `fn request(method: string, url: string, body: string, contentType: string) -> HttpResponse` — Sends a request with a text body ("" for none).
 - `fn send(method: string, url: string, body: Bytes, contentType: string, extra: Headers) -> HttpResponse` — Sends a request: any method, an optional body (null for none) and extra headers for this request only (null for none). Follows redirects. Throws NetError (or TimeoutError) when the server cannot be reached or answers garbage; any status, including 4xx and 5xx, is returned as a response.
+- `fn send(method: string, url: string, body: Bytes, contentType: string, extra: Headers, ctx: Context) -> HttpResponse` — As send, ending when `ctx` does: connecting, writing and reading (and the redirects) wait no longer than its deadline, and cancelling it ends the request at once. null: only timeoutMs applies.
 
 <!-- api:end -->

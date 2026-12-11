@@ -21,6 +21,7 @@
 import "../collections/array.grav"
 import "../data/bytes.grav"
 import "../core/exception.grav"
+import "../concurrency/context.grav"
 
 namespace std.net {
 
@@ -63,6 +64,9 @@ namespace std.net {
         char tlsKey[300];                                     /* "host:port" for the client session cache */
         char err[256];                                        /* a TLS failure's reason, else "" */
         unsigned char alpnOffer[64]; int alpnOfferLen;        /* the protocols a client handshake offers (ALPN) */
+        void* ctx; void* ctxWaker;                            /* GravCtx* bounding reads and writes (setContext) */
+        int ctxEnded;                                         /* an operation failed because the context was cancelled */
+        int ioTimeout;                                        /* setTimeoutMs's value (0 = none) */
         char alpn[32];                                        /* the one the server chose, else "" */
     } GravSock;
 
@@ -216,6 +220,25 @@ namespace std.net {
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
     }
+    /* With a context: whether it has ended (marking how: a deadline as a timeout). */
+    static int grav_sock_ctx_ended(GravSock* s) {
+        int st = grav_ctx_state((GravCtx*)s->ctx);
+        if (!st) return 0;
+        if (st == 2) { s->timedOut = 1; errno = ETIMEDOUT; } else { s->ctxEnded = 1; errno = ECANCELED; }
+        return 1;
+    }
+    /* Before a blocking read or write: 1 if the context has ended; else the wait is
+       bounded by its deadline (and by setTimeoutMs's value). */
+    static int grav_sock_ctx_before(GravSock* s) {
+        if (grav_sock_ctx_ended(s)) return 1;
+        long long left = grav_ctx_remaining_ms((GravCtx*)s->ctx);
+        if (left > 0) {
+            int ms = left > 2000000000LL ? 2000000000 : (int)left;
+            if (s->ioTimeout > 0 && s->ioTimeout < ms) ms = s->ioTimeout;
+            grav_sock_timeout(s->fd, ms);
+        }
+        return 0;
+    }
     /* Frees the read buffer when nothing unread is in it; a read makes a new one. */
     static void grav_sock_shed(GravSock* s) {
         if (s->buf && s->pos == s->len) { free(s->buf); s->buf = 0; s->cap = s->len = s->pos = 0; }
@@ -238,10 +261,12 @@ namespace std.net {
     /* Refill the read buffer. 1 = got data, 0 = EOF, -1 = error (errno set). */
     static int grav_sock_fill(GravSock* s) {
         grav_sock_room(s);
+        if (s->ctx && grav_sock_ctx_before(s)) return -1;
         ssize_t n;
         if (s->tls) n = s->tlsRead(s, s->buf + s->len, s->cap - s->len);
         else { grav_blocking_enter(); do { n = recv(s->fd, s->buf + s->len, (size_t)(s->cap - s->len), 0); } while (n < 0 && errno == EINTR); grav_blocking_leave(); }
         if (n > 0) { s->len += (int)n; return 1; }
+        if (s->ctx && grav_sock_ctx_ended(s)) return -1;    /* (cancel shuts the socket down: not its end) */
         if (n == 0) { s->eof = 1; return 0; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) s->timedOut = 1;
         return -1;
@@ -316,10 +341,12 @@ namespace std.net {
     }
     /* Write everything; 0 on success, else errno. */
     static int grav_sock_write(GravSock* s, const char* p, long long n) {
+        if (s->ctx && n > 0 && grav_sock_ctx_before(s)) return errno;
         while (n > 0) {
             ssize_t w;
             if (s->tls) {
                 w = s->tlsWrite(s, p, n > (1 << 30) ? (1 << 30) : (int)n);
+                if (w < 0 && s->ctx && grav_sock_ctx_ended(s)) return errno;
                 if (w < 0) return errno ? errno : EPROTO;
                 p += w; n -= w;
                 continue;
@@ -327,6 +354,7 @@ namespace std.net {
             w = send(s->fd, p, (size_t)n, MSG_NOSIGNAL);
             if (w < 0) {
                 if (errno == EINTR) continue;
+                if (s->ctx && grav_sock_ctx_ended(s)) return errno;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) s->timedOut = 1;
                 return errno;
             }
@@ -371,11 +399,13 @@ namespace std.net {
         private s: byte*     // GravSock*
         private peer: string
         private closed: bool
+        private ctx: Context // bounds reads and writes (setContext), or null
 
         constructor(fd: int, peer: string) {
             self.s = %{ (unsigned char*)grav_sock_new(fd) %} as byte*;
             self.peer = peer;
             self.closed = false;
+            self.ctx = null;
         }
         destructor() {
             self.close();
@@ -397,8 +427,23 @@ namespace std.net {
             return new TcpStream(fd, "${host}:${port}");
         }
 
+        // Connect, giving up when `ctx` ends; reads and writes then end with it too
+        // (as setContext).
+        static fn connect(host: string, port: int, ctx: Context) -> TcpStream {
+            ctx.check();
+            let left = ctx.remainingMs();
+            let conn = TcpStream.connect(host, port, left < 0 ? -1 : left as int);
+            conn.setContext(ctx);
+            return conn;
+        }
+
         private fn fd() -> int { return %{ ((GravSock*)self->s)->fd %} as int; }
         private fn failed(what: string) {
+            if (%{ ((GravSock*)self->s)->ctxEnded %} as bool) {
+                %{ ((GravSock*)self->s)->ctxEnded = 0; %};
+                let why = self.ctx != null ? self.ctx.reason() : "cancelled";
+                throw new CancelledError(what + " cancelled: " + why + " (" + self.peer + ")");
+            }
             if (%{ ((GravSock*)self->s)->timedOut %} as bool) {
                 %{ ((GravSock*)self->s)->timedOut = 0; %};
                 throw new TimeoutError(what + " timed out (" + self.peer + ")");
@@ -527,7 +572,28 @@ namespace std.net {
 
         // ── options ────────────────────────────────────────────────────────────
         // Reads and writes that wait longer than `ms` throw TimeoutError (0 = never).
-        public fn setTimeoutMs(ms: int) { %{ grav_sock_timeout(((GravSock*)self->s)->fd, ms); %}; }
+        public fn setTimeoutMs(ms: int) { %{ ((GravSock*)self->s)->ioTimeout = ms > 0 ? ms : 0; grav_sock_timeout(((GravSock*)self->s)->fd, ms); %}; }
+        // Reads and writes wait no longer than `ctx`'s deadline (then TimeoutError),
+        // and cancelling it ends them at once (CancelledError; the connection is
+        // shut down: close it). null, or clearContext(), unbinds it.
+        public fn setContext(ctx: Context) {
+            self.clearContext();
+            if (ctx == null || self.closed) { return; }
+            self.ctx = ctx;
+            let h = ctx.handle();
+            %{ GravSock* gs = (GravSock*)self->s; gs->ctx = h; gs->ctxEnded = 0;
+               gs->ctxWaker = grav_ctx_watch((GravCtx*)h, 0, 0, gs->fd); %};
+        }
+        // Unbinds the context setContext gave (reads and writes wait as before).
+        public fn clearContext() {
+            if (self.ctx == null) { return; }
+            let h = self.ctx.handle();
+            %{ GravSock* gs = (GravSock*)self->s;
+               grav_ctx_unwatch((GravCtx*)h, (GravCtxWaker*)gs->ctxWaker);
+               gs->ctxWaker = 0; gs->ctx = 0; gs->ctxEnded = 0;
+               if (!self->closed) grav_sock_timeout(gs->fd, gs->ioTimeout); %};
+            self.ctx = null;
+        }
         // Send small writes immediately (disable Nagle's algorithm).
         public fn setNoDelay(on: bool) {
             %{ int v = on ? 1 : 0; setsockopt(((GravSock*)self->s)->fd, IPPROTO_TCP, TCP_NODELAY, &v, sizeof v); %};
@@ -541,6 +607,7 @@ namespace std.net {
         // Closes the connection (a second close does nothing).
         public fn close() {
             if (self.closed) { return; }
+            self.clearContext();           // (before the descriptor can be reused)
             self.closed = true;
             %{
                 GravSock* gs = (GravSock*)self->s;

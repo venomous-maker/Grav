@@ -156,9 +156,11 @@ fail and receivers drain what is left; hasNext() reports whether more will come.
 **Methods**
 
 - `fn send(v: T) -> bool` — Blocks while the channel is full. Returns false if it has been closed.
+- `fn send(v: T, ctx: Context) -> bool` — Blocks while the channel is full, unless `ctx` ends first (CancelledError or TimeoutError; nothing is sent). Returns false if it has been closed. (Room in the channel wins over a context that ended meanwhile.)
 - `fn hasNext() -> bool` — Blocks until a value is available or the channel is closed and empty.
 - `fn receiveOr(fallback: T) -> T` — Takes the next value, or returns `fallback` once closed and drained.
 - `fn receive() -> T` — Takes the next value; StateError once the channel is closed and empty. (A safe point, as Thread.safePoint: a worker taking jobs frees what others let go of.)
+- `fn receive(ctx: Context) -> T` — Takes the next value, unless `ctx` ends first (CancelledError or TimeoutError); StateError once the channel is closed and empty. (A value that is there wins over a context that ended meanwhile.)
 - `fn close()` — No more sends; wakes every waiting sender and receiver.
 - `fn size() -> int` — The number of values waiting in the channel.
 

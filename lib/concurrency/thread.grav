@@ -104,6 +104,37 @@ namespace std.concurrency {
         pthread_cond_broadcast(&c->cv);
         pthread_mutex_unlock(&c->mu);
     }
+    /* Wait until n <= 0, or the context ends: 1 at zero, 0 if it ended first. */
+    static int grav_counter_wait_zero_ctx(GravCounter* c, GravCtx* gc) {
+        GravCtxWaker* w = 0;
+        grav_mutex_lock(&c->mu);
+        if (c->n > 0) {                                   /* must wait: only then be woken by a cancel */
+            pthread_mutex_unlock(&c->mu);
+            w = grav_ctx_watch(gc, &c->mu, &c->cv, -1);
+            grav_mutex_lock(&c->mu);
+            while (c->n > 0 && !grav_ctx_state(gc)) grav_ctx_condwait(gc, &c->cv, &c->mu, 0);
+        }
+        int ok = c->n <= 0;
+        pthread_mutex_unlock(&c->mu);
+        grav_ctx_unwatch(gc, w);
+        return ok;
+    }
+    /* Semaphore: take a permit, unless the context ends first: whether it took one. */
+    static int grav_counter_take_ctx(GravCounter* c, GravCtx* gc) {
+        GravCtxWaker* w = 0;
+        grav_mutex_lock(&c->mu);
+        if (c->n <= 0) {                                  /* must wait: only then be woken by a cancel */
+            pthread_mutex_unlock(&c->mu);
+            w = grav_ctx_watch(gc, &c->mu, &c->cv, -1);
+            grav_mutex_lock(&c->mu);
+            while (c->n <= 0 && !grav_ctx_state(gc)) grav_ctx_condwait(gc, &c->cv, &c->mu, 0);
+        }
+        int took = c->n > 0;
+        if (took) c->n--;
+        pthread_mutex_unlock(&c->mu);
+        grav_ctx_unwatch(gc, w);
+        return took;
+    }
     /* Semaphore: take one permit, waiting while there are none. */
     static int grav_counter_take(GravCounter* c, int block) {
         grav_mutex_lock(&c->mu);
@@ -268,6 +299,12 @@ namespace std.concurrency {
         public fn done() { %{ grav_counter_add((GravCounter*)self->c, -1); %}; }
         // Waits until the count reaches zero.
         public fn wait() { %{ grav_counter_wait_zero((GravCounter*)self->c, -1); %}; }
+        // Waits until the count reaches zero, unless `ctx` ends first (CancelledError
+        // or TimeoutError).
+        public fn wait(ctx: Context) {
+            let h = ctx.handle();
+            if (!(%{ grav_counter_wait_zero_ctx((GravCounter*)self->c, (GravCtx*)h) %} as bool)) { ctx.check(); }
+        }
         // Wait at most `ms` milliseconds; reports whether the count reached zero.
         public fn waitFor(ms: int) -> bool { return %{ grav_counter_wait_zero((GravCounter*)self->c, ms) %} as bool; }
         // The current count.
@@ -285,6 +322,12 @@ namespace std.concurrency {
         public fn countDown() { %{ grav_counter_add((GravCounter*)self->c, -1); %}; }
         // Waits until the count reaches zero.
         public fn wait() { %{ grav_counter_wait_zero((GravCounter*)self->c, -1); %}; }
+        // Waits until the count reaches zero, unless `ctx` ends first (CancelledError
+        // or TimeoutError).
+        public fn wait(ctx: Context) {
+            let h = ctx.handle();
+            if (!(%{ grav_counter_wait_zero_ctx((GravCounter*)self->c, (GravCtx*)h) %} as bool)) { ctx.check(); }
+        }
         // Waits at most `ms` milliseconds; whether the count reached zero.
         public fn waitFor(ms: int) -> bool { return %{ grav_counter_wait_zero((GravCounter*)self->c, ms) %} as bool; }
     }
@@ -297,6 +340,11 @@ namespace std.concurrency {
         destructor() { %{ grav_counter_free((GravCounter*)self->c); %}; }
         // Takes a permit, waiting while there is none.
         public fn acquire() { %{ grav_counter_take((GravCounter*)self->c, 1); %}; }
+        // Takes a permit, unless `ctx` ends first (CancelledError or TimeoutError).
+        public fn acquire(ctx: Context) {
+            let h = ctx.handle();
+            if (!(%{ grav_counter_take_ctx((GravCounter*)self->c, (GravCtx*)h) %} as bool)) { ctx.check(); }
+        }
         // Takes a permit if one is free right now; whether it did.
         public fn tryAcquire() -> bool { return %{ grav_counter_take((GravCounter*)self->c, 0) %} as bool; }
         // Gives back a permit.
