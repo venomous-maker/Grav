@@ -406,7 +406,11 @@ mkdir -p "$T/co/src/codegen" "$T/co/tests" && cp -r lib "$T/co/lib" && touch "$T
 printf 'import "std"\nclass OnlyInCheckout { constructor() {} }\n' > "$T/co/lib/core/only_here.grav"
 printf '%s\nimport "core/only_here.grav"\n' "$(cat "$T/co/lib/std.grav")" > "$T/co/lib/std.grav.new" && mv "$T/co/lib/std.grav.new" "$T/co/lib/std.grav"
 printf 'import "std"\nfn main() { let x = new OnlyInCheckout() }\n' > "$T/co/tests/uses_new.grav"
-out="$(GRAV_STD="$(pwd)/lib" "$GRAV" check --json "$T/co/tests/uses_new.grav" 2>&1)"
+out="$(env -u GRAV_STD "$GRAV" check --json "$T/co/tests/uses_new.grav" 2>&1)"
+out2="$(GRAV_STD="$T/co/lib" "$GRAV" check --json "$T/co/tests/uses_new.grav" 2>&1)"
+echo "$out2" | grep -q '"errors": 0' || fail "GRAV_STD naming the checkout library: $out2"
+out3="$(GRAV_STD="$(pwd)/lib" "$GRAV" check --json "$T/co/tests/uses_new.grav" 2>&1)"
+echo "$out3" | grep -q OnlyInCheckout || fail "GRAV_STD naming another library is not used for a checkout test: $out3"
 echo "$out" | grep -q '"errors": 0' || fail "a checkout's test is checked against another library: $out"
 r="$(node -e '
 const { Workspace } = require(process.argv[1]);

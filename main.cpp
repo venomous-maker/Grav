@@ -531,9 +531,12 @@ int main(int argc, char **argv) {
 
     // A file of a standard library (an editor checking one in a checkout of Grav, or
     // in another install) is compiled with that library: with another one, each of
-    // its types would be declared twice ("duplicate type 'Thread'").
+    // its types would be declared twice ("duplicate type 'Thread'"). Another file of
+    // a checkout (its tests, examples) goes with the checkout's library too, unless
+    // GRAV_STD names one.
     if (!useStdin) {
-        if (fs::path tree = grav::stdTreeOf(inputPath); !tree.empty()) {
+        const char* given = getenv("GRAV_STD");
+        if (fs::path tree = grav::stdTreeOf(inputPath, !given || !*given); !tree.empty()) {
             std::error_code tec;
             fs::path cur = grav::stdLibDir();
             if (cur.empty() || !fs::equivalent(cur, tree, tec)) setenv("GRAV_STD", tree.string().c_str(), 1);

@@ -80,9 +80,9 @@ ProjectConfig findProject(const std::filesystem::path &start, std::string &err);
 // executable, or the source tree it was built from); empty if none is found.
 std::filesystem::path stdLibDir();
 // The standard library tree a file belongs to (the nearest folder above it holding
-// std.grav and prelude.grav, or the lib folder of the Grav checkout it is in), or ""
-// when it is in none.
-std::filesystem::path stdTreeOf(const std::filesystem::path &file);
+// std.grav and prelude.grav, or, with `checkouts`, the lib folder of the Grav
+// checkout it is in), or "" when it is in none.
+std::filesystem::path stdTreeOf(const std::filesystem::path &file, bool checkouts = true);
 // This program's own file (empty if the system cannot tell).
 std::filesystem::path currentExecutable();
 
