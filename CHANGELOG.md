@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.18.0 (2026-12-14)
+
 ### Features
 
 - `grav build --quick` (also `run` and `test`, or `GRAV_QUICK=1`) compiles the
