@@ -25,14 +25,118 @@ namespace std.types {
     #include <stdlib.h>
     #include <string.h>
     #include <stdio.h>
+    /* The unscaled value is a 128-bit integer. Where the C compiler has one
+       (GCC, Clang) the GI_ macros are its operators; elsewhere (TinyCC, used for
+       quick debug builds) they work on two 64-bit words. GRAV_NO_INT128 forces
+       the second, to test it. */
+    #if defined(__SIZEOF_INT128__) && !defined(GRAV_NO_INT128)
     typedef __int128 grav_i128;
+    #define GI_FROM(x) ((grav_i128)(x))
+    #define GI_ADD(a, b) ((a) + (b))
+    #define GI_SUB(a, b) ((a) - (b))
+    #define GI_MUL(a, b) ((a) * (b))
+    #define GI_NEG(a) (-(a))
+    #define GI_DIV(a, b) ((a) / (b))
+    #define GI_MOD(a, b) ((a) % (b))
+    #define GI_LT(a, b) ((a) < (b))
+    #define GI_EQ(a, b) ((a) == (b))
+    #define GI_NEGATIVE(a) ((a) < 0)
+    #define GI_ZERO(a) ((a) == 0)
+    #define GI_LOW(a) ((long long)(a))
+    #define GI_MULO(a, b, r) __builtin_mul_overflow(a, b, r)
+    #define GI_ADDO(a, b, r) __builtin_add_overflow(a, b, r)
+    #define GI_SUBO(a, b, r) __builtin_sub_overflow(a, b, r)
     static grav_i128 grav_dec_join(long long hi, long long lo) { return (grav_i128)(((unsigned __int128)(unsigned long long)hi << 64) | (unsigned long long)lo); }
     static void grav_dec_split(grav_i128 v, long long* hi, long long* lo) { *hi = (long long)(v >> 64); *lo = (long long)(unsigned long long)v; }
-    static grav_i128 grav_dec_pow10(int n) { grav_i128 r = 1; while (n-- > 0) r *= 10; return r; }
-    static int grav_dec_fits(grav_i128 v) { grav_i128 lim = grav_dec_pow10(38); return v < lim && v > -lim; }
+    #else
+    typedef struct { unsigned long long lo, hi; } grav_i128;          /* two's complement */
+    static grav_i128 grav_dec_join(long long hi, long long lo) { grav_i128 v; v.lo = (unsigned long long)lo; v.hi = (unsigned long long)hi; return v; }
+    static void grav_dec_split(grav_i128 v, long long* hi, long long* lo) { *hi = (long long)v.hi; *lo = (long long)v.lo; }
+    static grav_i128 gi_from(long long x) { return grav_dec_join(x < 0 ? -1 : 0, x); }
+    static int gi_negative(grav_i128 a) { return (long long)a.hi < 0; }
+    static int gi_zero(grav_i128 a) { return (a.lo | a.hi) == 0; }
+    static int gi_eq(grav_i128 a, grav_i128 b) { return a.lo == b.lo && a.hi == b.hi; }
+    static int gi_lt(grav_i128 a, grav_i128 b) { return a.hi != b.hi ? (long long)a.hi < (long long)b.hi : a.lo < b.lo; }
+    static int gi_ult(grav_i128 a, grav_i128 b) { return a.hi != b.hi ? a.hi < b.hi : a.lo < b.lo; }
+    static grav_i128 gi_add(grav_i128 a, grav_i128 b) { grav_i128 r; r.lo = a.lo + b.lo; r.hi = a.hi + b.hi + (r.lo < a.lo); return r; }
+    static grav_i128 gi_neg(grav_i128 a) { grav_i128 r; r.lo = ~a.lo + 1; r.hi = ~a.hi + (r.lo == 0); return r; }
+    static grav_i128 gi_sub(grav_i128 a, grav_i128 b) { return gi_add(a, gi_neg(b)); }
+    static grav_i128 gi_abs(grav_i128 a) { return gi_negative(a) ? gi_neg(a) : a; }
+    static void gi_mul64(unsigned long long x, unsigned long long y, unsigned long long* hi, unsigned long long* lo) {
+        unsigned long long x0 = x & 0xffffffffULL, x1 = x >> 32, y0 = y & 0xffffffffULL, y1 = y >> 32;
+        unsigned long long p00 = x0 * y0, p01 = x0 * y1, p10 = x1 * y0, p11 = x1 * y1;
+        unsigned long long mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+        *lo = (p00 & 0xffffffffULL) | (mid << 32);
+        *hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+    }
+    /* a * b as unsigned: the low 128 bits, and 1 when the product needs more. */
+    static int gi_umul(grav_i128 a, grav_i128 b, grav_i128* r) {
+        unsigned long long h, l, c1h, c1l, c2h, c2l;
+        gi_mul64(a.lo, b.lo, &h, &l);
+        gi_mul64(a.hi, b.lo, &c1h, &c1l);
+        gi_mul64(a.lo, b.hi, &c2h, &c2l);
+        int over = (a.hi != 0 && b.hi != 0) || c1h != 0 || c2h != 0;
+        unsigned long long s = h + c1l; if (s < h) over = 1;
+        unsigned long long t = s + c2l; if (t < s) over = 1;
+        r->lo = l; r->hi = t;
+        return over;
+    }
+    static grav_i128 gi_mul(grav_i128 a, grav_i128 b) { grav_i128 r; gi_umul(a, b, &r); return r; }
+    static int gi_mulo(grav_i128 a, grav_i128 b, grav_i128* r) {
+        int neg = gi_negative(a) != gi_negative(b);
+        grav_i128 u;
+        if (gi_umul(gi_abs(a), gi_abs(b), &u)) return 1;
+        /* (fits when below 2^127, or exactly 2^127 for a negative result) */
+        if ((long long)u.hi < 0 && !(neg && u.hi == 0x8000000000000000ULL && u.lo == 0)) return 1;
+        *r = neg ? gi_neg(u) : u;
+        return 0;
+    }
+    static int gi_addo(grav_i128 a, grav_i128 b, grav_i128* r) { *r = gi_add(a, b); return (int)(((~(a.hi ^ b.hi)) & (a.hi ^ r->hi)) >> 63); }
+    static int gi_subo(grav_i128 a, grav_i128 b, grav_i128* r) { *r = gi_sub(a, b); return (int)(((a.hi ^ b.hi) & (a.hi ^ r->hi)) >> 63); }
+    /* Unsigned n / d and n % d, one bit at a time (d is not 0). */
+    static void gi_udivmod(grav_i128 n, grav_i128 d, grav_i128* q, grav_i128* r) {
+        grav_i128 qq = { 0, 0 }, rr = { 0, 0 };
+        for (int i = 127; i >= 0; i--) {
+            int carry = (int)(rr.hi >> 63);
+            rr.hi = (rr.hi << 1) | (rr.lo >> 63);
+            rr.lo = (rr.lo << 1) | ((i >= 64 ? n.hi >> (i - 64) : n.lo >> i) & 1);
+            if (carry || !gi_ult(rr, d)) {
+                rr = gi_sub(rr, d);
+                if (i >= 64) qq.hi |= 1ULL << (i - 64); else qq.lo |= 1ULL << i;
+            }
+        }
+        *q = qq; *r = rr;
+    }
+    /* As C's / and %: the quotient rounds toward zero, the remainder has a's sign. */
+    static grav_i128 gi_div(grav_i128 a, grav_i128 b) {
+        grav_i128 q, r; gi_udivmod(gi_abs(a), gi_abs(b), &q, &r);
+        return gi_negative(a) != gi_negative(b) ? gi_neg(q) : q;
+    }
+    static grav_i128 gi_mod(grav_i128 a, grav_i128 b) {
+        grav_i128 q, r; gi_udivmod(gi_abs(a), gi_abs(b), &q, &r);
+        return gi_negative(a) ? gi_neg(r) : r;
+    }
+    #define GI_FROM(x) gi_from((long long)(x))
+    #define GI_ADD(a, b) gi_add(a, b)
+    #define GI_SUB(a, b) gi_sub(a, b)
+    #define GI_MUL(a, b) gi_mul(a, b)
+    #define GI_NEG(a) gi_neg(a)
+    #define GI_DIV(a, b) gi_div(a, b)
+    #define GI_MOD(a, b) gi_mod(a, b)
+    #define GI_LT(a, b) gi_lt(a, b)
+    #define GI_EQ(a, b) gi_eq(a, b)
+    #define GI_NEGATIVE(a) gi_negative(a)
+    #define GI_ZERO(a) gi_zero(a)
+    #define GI_LOW(a) ((long long)(a).lo)
+    #define GI_MULO(a, b, r) gi_mulo(a, b, r)
+    #define GI_ADDO(a, b, r) gi_addo(a, b, r)
+    #define GI_SUBO(a, b, r) gi_subo(a, b, r)
+    #endif
+    static grav_i128 grav_dec_pow10(int n) { grav_i128 r = GI_FROM(1); while (n-- > 0) r = GI_MUL(r, GI_FROM(10)); return r; }
+    static int grav_dec_fits(grav_i128 v) { grav_i128 lim = grav_dec_pow10(38); return GI_LT(v, lim) && GI_LT(GI_NEG(lim), v); }
     /* a * 10^k: 1 when it fits in 38 digits. */
     static int grav_dec_up(grav_i128 a, int k, grav_i128* out) {
-        while (k-- > 0) if (__builtin_mul_overflow(a, (grav_i128)10, &a)) return 0;
+        while (k-- > 0) if (GI_MULO(a, GI_FROM(10), &a)) return 0;
         if (!grav_dec_fits(a)) return 0;
         *out = a;
         return 1;
@@ -40,10 +144,10 @@ namespace std.types {
     /* a / 10^k, rounded half away from zero. */
     static grav_i128 grav_dec_down(grav_i128 a, int k) {
         if (k <= 0) return a;
-        if (k > 38) return 0;
-        grav_i128 p = grav_dec_pow10(k), q = a / p, r = a % p;
-        if (r < 0) r = -r;
-        if (2 * r >= p) q += a < 0 ? -1 : 1;
+        if (k > 38) return GI_FROM(0);
+        grav_i128 p = grav_dec_pow10(k), q = GI_DIV(a, p), r = GI_MOD(a, p);
+        if (GI_NEGATIVE(r)) r = GI_NEG(r);
+        if (!GI_LT(GI_ADD(r, r), p)) q = GI_ADD(q, GI_FROM(GI_NEGATIVE(a) ? -1 : 1));
         return q;
     }
     /* The result of an operation: its value and scale, or ok = 0 on overflow. */
@@ -60,14 +164,14 @@ namespace std.types {
     static grav_dec_r grav_dec_arith(int op, long long h1, long long l1, int s1, long long h2, long long l2, int s2) {
         grav_i128 a = grav_dec_join(h1, l1), b = grav_dec_join(h2, l2), v;
         if (op == 2) {
-            if (__builtin_mul_overflow(a, b, &v)) return grav_dec_bad();
+            if (GI_MULO(a, b, &v)) return grav_dec_bad();
             int s = s1 + s2;
             if (s > 38) { v = grav_dec_down(v, s - 38); s = 38; }
             return grav_dec_make(v, s);
         }
         int s = s1 > s2 ? s1 : s2;
         if (!grav_dec_up(a, s - s1, &a) || !grav_dec_up(b, s - s2, &b)) return grav_dec_bad();
-        if (op == 0 ? __builtin_add_overflow(a, b, &v) : __builtin_sub_overflow(a, b, &v)) return grav_dec_bad();
+        if (op == 0 ? GI_ADDO(a, b, &v) : GI_SUBO(a, b, &v)) return grav_dec_bad();
         return grav_dec_make(v, s);
     }
     /* a / b to `scale` digits, rounded half away from zero (b is not 0). */
@@ -76,14 +180,14 @@ namespace std.types {
         int e = scale + s2 - s1;
         if (e >= 0) {
             n = a;
-            for (int i = 0; i < e; i++) if (__builtin_mul_overflow(n, (grav_i128)10, &n)) return grav_dec_bad();
+            for (int i = 0; i < e; i++) if (GI_MULO(n, GI_FROM(10), &n)) return grav_dec_bad();
         } else {
             n = grav_dec_down(a, -e);
         }
-        grav_i128 q = n / b, r = n % b;
-        if (r < 0) r = -r;
-        grav_i128 absb = b < 0 ? -b : b;
-        if (r >= absb - r) q += ((n < 0) != (b < 0)) ? -1 : 1;
+        grav_i128 q = GI_DIV(n, b), r = GI_MOD(n, b);
+        if (GI_NEGATIVE(r)) r = GI_NEG(r);
+        grav_i128 absb = GI_NEGATIVE(b) ? GI_NEG(b) : b;
+        if (!GI_LT(r, GI_SUB(absb, r))) q = GI_ADD(q, GI_FROM(GI_NEGATIVE(n) != GI_NEGATIVE(b) ? -1 : 1));
         return grav_dec_make(q, scale);
     }
     static grav_dec_r grav_dec_round(long long h, long long l, int s, int scale) {
@@ -96,41 +200,41 @@ namespace std.types {
         grav_i128 a = grav_dec_join(h1, l1), b = grav_dec_join(h2, l2);
         int s = s1 > s2 ? s1 : s2;
         if (!grav_dec_up(a, s - s1, &a) || !grav_dec_up(b, s - s2, &b)) return grav_dec_bad();
-        return grav_dec_make(a % b, s);
+        return grav_dec_make(GI_MOD(a, b), s);
     }
     /* The value without trailing zeros after the point, down to `keep` digits. */
     static grav_dec_r grav_dec_strip(long long h, long long l, int s, int keep) {
         grav_i128 a = grav_dec_join(h, l);
-        while (s > keep && a % 10 == 0) { a /= 10; s--; }
+        while (s > keep && GI_ZERO(GI_MOD(a, GI_FROM(10)))) { a = GI_DIV(a, GI_FROM(10)); s--; }
         return grav_dec_make(a, s);
     }
     /* -1, 0 or 1 as a < b, a == b, a > b. */
     static int grav_dec_cmp(long long h1, long long l1, int s1, long long h2, long long l2, int s2) {
         grav_i128 a = grav_dec_join(h1, l1), b = grav_dec_join(h2, l2), x, y;
         int s = s1 > s2 ? s1 : s2;
-        if (grav_dec_up(a, s - s1, &x) && grav_dec_up(b, s - s2, &y)) return x < y ? -1 : x > y;
+        if (grav_dec_up(a, s - s1, &x) && grav_dec_up(b, s - s2, &y)) return GI_LT(x, y) ? -1 : GI_LT(y, x);
         /* (aligning overflowed: compare the whole parts, then the fractions at 38 digits) */
-        grav_i128 p1 = grav_dec_pow10(s1), p2 = grav_dec_pow10(s2), w1 = a / p1, w2 = b / p2;
-        if (w1 != w2) return w1 < w2 ? -1 : 1;
-        grav_i128 f1 = (a % p1) * grav_dec_pow10(38 - s1), f2 = (b % p2) * grav_dec_pow10(38 - s2);
-        return f1 < f2 ? -1 : f1 > f2;
+        grav_i128 p1 = grav_dec_pow10(s1), p2 = grav_dec_pow10(s2), w1 = GI_DIV(a, p1), w2 = GI_DIV(b, p2);
+        if (!GI_EQ(w1, w2)) return GI_LT(w1, w2) ? -1 : 1;
+        grav_i128 f1 = GI_MUL(GI_MOD(a, p1), grav_dec_pow10(38 - s1)), f2 = GI_MUL(GI_MOD(b, p2), grav_dec_pow10(38 - s2));
+        return GI_LT(f1, f2) ? -1 : GI_LT(f2, f1);
     }
     /* Parses "-12.340", "+5", ".5", "1.5e3": 1 and the value, else 0 (also past 38 digits). */
     static int grav_dec_parse(const char* s, grav_dec_r* out) {
         while (*s == ' ') s++;
         int neg = 0, digits = 0, frac = 0, seen = 0, point = 0;
         if (*s == '-' || *s == '+') neg = *s++ == '-';
-        grav_i128 v = 0;
+        grav_i128 v = GI_FROM(0);
         for (; *s; s++) {
             if (*s == '.' && !point) { point = 1; continue; }
             if (*s < '0' || *s > '9') break;
             seen = 1;
-            if (v == 0 && *s == '0' && !point) continue;          /* (leading zeros) */
+            if (GI_ZERO(v) && *s == '0' && !point) continue;          /* (leading zeros) */
             if (point) frac++;
-            if (v != 0 || *s != '0') digits++;
+            if (!GI_ZERO(v) || *s != '0') digits++;
             else if (point) digits++;
             if (digits > 38 || frac > 38) return 0;
-            v = v * 10 + (*s - '0');
+            v = GI_ADD(GI_MUL(v, GI_FROM(10)), GI_FROM(*s - '0'));
         }
         if (!seen) return 0;
         if (*s == 'e' || *s == 'E') {
@@ -145,15 +249,15 @@ namespace std.types {
         if (*s) return 0;
         if (frac < 0) { if (!grav_dec_up(v, -frac, &v)) return 0; frac = 0; }
         if (frac > 38) return 0;
-        *out = grav_dec_make(neg ? -v : v, frac);
+        *out = grav_dec_make(neg ? GI_NEG(v) : v, frac);
         return out->ok;
     }
     static const char* grav_dec_text(long long h, long long l, int scale) {
         grav_i128 v = grav_dec_join(h, l);
         char digits[48];
-        int n = 0, neg = v < 0;
-        unsigned __int128 u = neg ? (unsigned __int128)(-v) : (unsigned __int128)v;
-        do { digits[n++] = (char)('0' + (int)(u % 10)); u /= 10; } while (u);
+        int n = 0, neg = GI_NEGATIVE(v);
+        grav_i128 u = neg ? GI_NEG(v) : v;                             /* (|v| < 10^38: no overflow) */
+        do { digits[n++] = (char)('0' + (int)GI_LOW(GI_MOD(u, GI_FROM(10)))); u = GI_DIV(u, GI_FROM(10)); } while (!GI_ZERO(u));
         while (n <= scale) digits[n++] = '0';                          /* (a 0 before the point) */
         char* out = grav_str_alloc((size_t)n + 3);
         if (!out) abort();
@@ -167,9 +271,9 @@ namespace std.types {
         return out;
     }
     static int grav_dec_long(long long h, long long l, int scale, long long* out) {
-        grav_i128 v = grav_dec_join(h, l) / grav_dec_pow10(scale);
-        if (v > (grav_i128)0x7fffffffffffffffLL || v < -(grav_i128)0x7fffffffffffffffLL - 1) return 0;
-        *out = (long long)v;
+        grav_i128 v = GI_DIV(grav_dec_join(h, l), grav_dec_pow10(scale));
+        if (GI_LT(GI_FROM(0x7fffffffffffffffLL), v) || GI_LT(v, GI_FROM(-0x7fffffffffffffffLL - 1))) return 0;
+        *out = GI_LOW(v);
         return 1;
     }
     %}

@@ -79,6 +79,7 @@ Options:
 | `--from-source` | clones and builds it even when a prebuilt one exists |
 | `--optional` / `--no-optional` | installs the optional libraries / does not ask |
 | `--no-path` | leaves your shell startup files alone |
+| `--with-tcc` | also builds [TinyCC](https://bellard.org/tcc/) into `PREFIX/share/grav/tcc`, for `grav build --quick` (about a second to compile a large program's C); it needs `git`, `make` and `cc`, `grav self-update` keeps it, and if it fails grav is installed without it |
 | `--check` | only checks the system and lists what is missing |
 | `--deps-only` | only installs what using grav needs (used by the Docker image) |
 

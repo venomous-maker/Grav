@@ -145,6 +145,7 @@ gravc -                       # read source from stdin, write C to stdout
 | `--sanitize`                 | Build with AddressSanitizer + UBSan (memory errors, UB).       |
 | `-g`, `-g3`                  | Include debug info.                                            |
 | `--cc <compiler>`            | C compiler to use (default `$CC`, else `cc`).                  |
+| `--quick`                    | Compile the C with TinyCC: a debug build in about a second.    |
 | `-Werror`                    | Treat warnings (unused variables and imports, lints) as fatal. |
 | `-v`, `--verbose`            | Print the C compiler command.                                  |
 | `-h`, `--help`               | Show usage.                                                    |

@@ -51,6 +51,22 @@ namespace {
 
 enum class EmitMode { C, Asm, Bin, Both };
 
+// TinyCC, for --quick: the one install.sh --with-tcc put beside grav, else `tcc` on PATH
+// ("" when there is neither).
+std::string findTcc() {
+    std::error_code ec;
+    fs::path beside = grav::currentExecutable().parent_path() / ".." / "share" / "grav" / "tcc" / "bin" / "tcc";
+    if (fs::exists(beside, ec) && !ec) return fs::weakly_canonical(beside, ec).string();
+    const char *path = std::getenv("PATH");
+    std::stringstream dirs(path ? path : "");
+    for (std::string d; std::getline(dirs, d, ':');) {
+        if (d.empty()) continue;
+        fs::path f = fs::path(d) / "tcc";
+        if (access(f.c_str(), X_OK) == 0) return f.string();
+    }
+    return "";
+}
+
 std::string readStream(std::istream &in) {
     std::ostringstream ss;
     ss << in.rdbuf();
@@ -325,6 +341,9 @@ int usage(const char *prog) {
         "  --sanitize           detect memory errors and undefined behaviour (ASan+UBSan)\n"
         "  -g | -g0..-g3        include debug info (at that level)\n"
         "  --cc <compiler>      C compiler to use (default: $CC or cc)\n"
+        "  --quick              compile the C with TinyCC: a build in about a second, an\n"
+        "                       unoptimized binary (also GRAV_QUICK=1; needs install.sh\n"
+        "                       --with-tcc or tcc on PATH; falls back to cc)\n"
         "\n"
         "diagnostics:\n"
         "  -Werror              treat warnings as errors\n"
@@ -373,6 +392,7 @@ int main(int argc, char **argv) {
     std::string stdinFor; // --stdin-for FILE
     bool runAfter = false, keepC = false, verbose = false;
     bool trace = true, native = false, release = false, race = false, sanitize = false;
+    bool quick = false; // --quick: TinyCC builds the C
     bool lineDirectives = true;
     bool testMode = false;
     bool benchMode = false; // `grav bench`: build optimized, run the bench blocks
@@ -492,6 +512,8 @@ int main(int argc, char **argv) {
             lineDirectives = false;
         } else if (arg == "--race") {
             race = true;
+        } else if (arg == "--quick") {
+            quick = true;
         } else if (arg == "--sanitize") {
             sanitize = true;
         } else if (arg == "--fix" && lintMode) {
@@ -605,7 +627,7 @@ int main(int argc, char **argv) {
             parts.push_back(a);
         }
         // Every setting that changes the C, or how it is compiled.
-        for (const char *v : {"CC", "GRAV_LTO", "GRAV_STD", "GRAV_BIASED", "GRAV_PRUNE", "GRAV_FOLD"})
+        for (const char *v : {"CC", "GRAV_LTO", "GRAV_STD", "GRAV_BIASED", "GRAV_PRUNE", "GRAV_FOLD", "GRAV_QUICK"})
             parts.push_back(std::getenv(v) ? std::getenv(v) : "");
         parts.push_back(source);
         std::string files;
@@ -1011,68 +1033,116 @@ int main(int argc, char **argv) {
         // Invoke the system C compiler with any optimization/debug flags.
         const char *ccEnv = std::getenv("CC");
         std::string cc = !ccOverride.empty() ? ccOverride : (ccEnv ? ccEnv : "cc");
+        // --quick (or GRAV_QUICK=1): TinyCC compiles the C, unoptimized, in about a second.
+        // An explicit compiler (--cc, $CC) wins; if TinyCC is missing, or cannot compile
+        // this C (a package's inline C may use what it lacks), cc builds it as usual.
+        const char *quickEnv = std::getenv("GRAV_QUICK");
+        if (quickEnv && std::string(quickEnv) == "1") quick = true;
+        bool viaTcc = false;
+        if (quick && ccOverride.empty() && !ccEnv && emit != EmitMode::Asm) {
+            if (race || sanitize) {
+                std::cerr << "gravc: --quick is ignored with " << (race ? "--race" : "--sanitize")
+                          << " (TinyCC has no sanitizers)\n";
+            } else {
+                std::string tcc = findTcc();
+                if (!tcc.empty()) { cc = "\"" + tcc + "\""; viaTcc = true; }
+                else std::cerr << "gravc: --quick needs TinyCC (install.sh --with-tcc, or tcc on PATH); building with cc\n";
+            }
+        }
         // _DEFAULT_SOURCE exposes POSIX (getcwd, popen, usleep, …) under -std=c11.
         // -fwrapv: signed overflow wraps (two's complement) instead of being UB.
-        std::string flags = " -std=c11 -D_DEFAULT_SOURCE -fwrapv -pipe";
+        std::string baseFlags = " -std=c11 -D_DEFAULT_SOURCE -fwrapv -pipe";
         // Optimize by default; an explicit -O wins, and plain -g means "debug me".
         // `grav test` builds for a quick run: -Og compiles about three times as fast as -O2.
         if (optFlag.empty()) optFlag = release ? "-O3" : !debugFlag.empty() ? "-O0" : benchMode ? "-O2" : testMode ? "-Og" : "-O2";
-        flags += " " + optFlag;
-        if (release) flags += " -DNDEBUG";
-        if (native) flags += " -march=native";
+        baseFlags += " " + optFlag;
+        if (release) baseFlags += " -DNDEBUG";
+        if (native) baseFlags += " -march=native";
         // Checking builds: instrument the binary (keep frames for readable reports).
-        if (race) flags += " -fsanitize=thread -g -fno-omit-frame-pointer";
+        if (race) baseFlags += " -fsanitize=thread -g -fno-omit-frame-pointer";
         // (A null reference is defined in Grav: the program panics, so UBSan's null check would only
         // report what the runtime handles. ASan still reports every other bad access.)
-        if (sanitize) flags += " -fsanitize=address,undefined -fno-sanitize=null -g -fno-omit-frame-pointer";
+        if (sanitize) baseFlags += " -fsanitize=address,undefined -fno-sanitize=null -g -fno-omit-frame-pointer";
         if (race && sanitize) {
             std::cerr << "gravc: --race and --sanitize cannot be combined\n";
             return 1;
         }
-        if (!debugFlag.empty()) flags += " " + debugFlag;
+        if (!debugFlag.empty()) baseFlags += " " + debugFlag;
         // Link libm so inline-C `<math.h>` users (e.g. lib/mathf.grav) work; on
         // assembly output there is no link step.
         std::string libs = emit == EmitMode::Asm ? "" : " -lm";
-        flags += " -pthread"; // async tasks run on a worker thread pool
-        // A large program is optimized on every core: GCC splits the one C file into
-        // partitions at link time (-flto=auto). Most of a big build is optimizing it.
-        // GRAV_LTO=1 forces it, GRAV_LTO=0 turns it off.
-        const char *ltoEnv = std::getenv("GRAV_LTO");
-        std::string ltoWant = ltoEnv ? ltoEnv : "";
-        // (--sanitize too: ASan and UBSan instrument each partition, and a large program's
-        // checked build would otherwise be one single-threaded compile of all its C.)
-        if (emit != EmitMode::Asm && optFlag != "-O0" && !race && ltoWant != "0") {
-            std::error_code sz;
-            bool large = fs::file_size(cPath, sz) > (16u << 20) && !sz;
-            if ((ltoWant == "1" || large) && grav::ccIsGcc(cc)) {
-                flags += " -flto=auto";
-                // Inlined across the program, GCC can't see grav_shdr's range check and
-                // warns that a literal's (absent) string header is written: it never is.
-                flags += " -Wno-stringop-overflow";
-                // GCC 15+ keeps each partition it optimized: after an edit, only the
-                // partitions holding changed code are optimized again.
-                std::string inc = grav::ltoIncrementalDir(cc);
-                // (and at most so many of them: GCC's default, 2048, can reach several GB)
-                if (!inc.empty())
-                    flags += " -flto-incremental=\"" + inc + "\" -flto-incremental-cache-size=" +
-                             std::to_string(grav::ltoCacheEntries());
+        baseFlags += " -pthread"; // async tasks run on a worker thread pool
+        // The flags that depend on the compiler, and the command: (flags, command).
+        auto commandFor = [&](const std::string &cc, bool tcc) -> std::pair<std::string, std::string> {
+            std::string flags = baseFlags;
+            // (TinyCC warns about patterns the generated C uses on purpose, and optimizes nothing.)
+            if (tcc) {
+                flags += " -w";
+                return {flags, cc + flags + " \"" + cPath + "\" -o \"" + exePath + "\"" + libs};
             }
-        }
-        // With GCC's partition cache, the C goes in on stdin: GCC's cache keys include
-        // the input file's name, and on stdin it is always the same.
-        bool viaStdin = flags.find("-flto-incremental") != std::string::npos;
-        // Clang (macOS's cc) warns about patterns the generated C uses on purpose.
-        if (!grav::ccIsGcc(cc)) flags += " -Wno-parentheses-equality -Wno-unused-value";
-        std::string cmd = cc + flags + (emit == EmitMode::Asm ? " -S" : "") +
-                          (viaStdin ? " -x c -" : " \"" + cPath + "\"") + " -o \"" + exePath + "\"" + libs +
-                          (viaStdin ? " < \"" + cPath + "\"" : "");
+            // A large program is optimized on every core: GCC splits the one C file into
+            // partitions at link time (-flto=auto). Most of a big build is optimizing it.
+            // GRAV_LTO=1 forces it, GRAV_LTO=0 turns it off.
+            const char *ltoEnv = std::getenv("GRAV_LTO");
+            std::string ltoWant = ltoEnv ? ltoEnv : "";
+            // (--sanitize too: ASan and UBSan instrument each partition, and a large program's
+            // checked build would otherwise be one single-threaded compile of all its C.)
+            if (emit != EmitMode::Asm && optFlag != "-O0" && !race && ltoWant != "0") {
+                std::error_code sz;
+                bool large = fs::file_size(cPath, sz) > (16u << 20) && !sz;
+                if ((ltoWant == "1" || large) && grav::ccIsGcc(cc)) {
+                    flags += " -flto=auto";
+                    // Inlined across the program, GCC can't see grav_shdr's range check and
+                    // warns that a literal's (absent) string header is written: it never is.
+                    flags += " -Wno-stringop-overflow";
+                    // GCC 15+ keeps each partition it optimized: after an edit, only the
+                    // partitions holding changed code are optimized again.
+                    std::string inc = grav::ltoIncrementalDir(cc);
+                    // (and at most so many of them: GCC's default, 2048, can reach several GB)
+                    if (!inc.empty())
+                        flags += " -flto-incremental=\"" + inc + "\" -flto-incremental-cache-size=" +
+                                 std::to_string(grav::ltoCacheEntries());
+                }
+            }
+            // With GCC's partition cache, the C goes in on stdin: GCC's cache keys include
+            // the input file's name, and on stdin it is always the same.
+            bool viaStdin = flags.find("-flto-incremental") != std::string::npos;
+            // Clang (macOS's cc) warns about patterns the generated C uses on purpose.
+            if (!grav::ccIsGcc(cc)) flags += " -Wno-parentheses-equality -Wno-unused-value";
+            std::string cmd = cc + flags + (emit == EmitMode::Asm ? " -S" : "") +
+                              (viaStdin ? " -x c -" : " \"" + cPath + "\"") + " -o \"" + exePath + "\"" + libs +
+                              (viaStdin ? " < \"" + cPath + "\"" : "");
+            return {flags, cmd};
+        };
+        auto [flags, cmd] = commandFor(cc, viaTcc);
+        // (TinyCC's errors are kept for the note below, not shown: cc builds it then.)
+        std::string tccErr = (fs::temp_directory_path() / ("gravc-tcc-" + std::to_string(getpid()) + ".err")).string();
+        if (viaTcc) cmd += " 2>\"" + tccErr + "\"";
         if (verbose) std::cerr << "gravc: " << cmd << "\n";
         // The same C built the same way before: its binary is reused.
         grav::BuildCache cache(cPath, cc, flags + libs);
         bool reused = emit != EmitMode::Asm && cache.restore(exePath);
         if (reused && verbose) std::cerr << "gravc: reused the cached build of this program\n";
-        if (!reused) progress.stage("compiling the C with " + cc + " (a large program takes a few minutes)");
+        if (!reused) progress.stage(viaTcc ? std::string("compiling the C with TinyCC")
+                                           : "compiling the C with " + cc + " (a large program takes a few minutes)");
         int rc = reused ? 0 : std::system(cmd.c_str());
+        if (viaTcc && rc != 0 && !reused) {
+            std::string first;
+            std::ifstream err(tccErr);
+            for (std::string line; std::getline(err, line);)
+                if (auto at = line.find("error:"); at != std::string::npos) { first = line.substr(at); break; }
+            progress.stop();
+            std::cerr << "gravc: TinyCC could not compile this program" << (first.empty() ? "" : " (" + first + ")")
+                      << "; building with cc instead\n";
+            cc = ccEnv ? ccEnv : "cc";
+            std::tie(flags, cmd) = commandFor(cc, false);
+            if (verbose) std::cerr << "gravc: " << cmd << "\n";
+            cache = grav::BuildCache(cPath, cc, flags + libs);
+            reused = cache.restore(exePath);
+            if (!reused) progress.stage("compiling the C with " + cc + " (a large program takes a few minutes)");
+            rc = reused ? 0 : std::system(cmd.c_str());
+        }
+        if (viaTcc) { std::error_code ec; fs::remove(tccErr, ec); }
         progress.stop();
         if (rc == 0 && !reused && emit != EmitMode::Asm) cache.store(exePath);
         if (tempC) { std::error_code ec; fs::remove(cPath, ec); }

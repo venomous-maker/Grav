@@ -155,6 +155,24 @@ run_cache() {
     echo "FAIL (cache)   grav cache"; cat "$J/err" "$J/info" "$J/clean" 2>/dev/null | sed 's/^/    /'; res fail
   else echo "ok   grav cache (info, clean)"; res pass; fi
 }
+# `--quick` without TinyCC says so and builds with cc; with TinyCC (on PATH here, if
+# installed) the program builds with it and runs the same.
+run_quick() {
+  local out
+  # (a tcc in /usr/bin would be found: then only the check with TinyCC runs)
+  out="$(PATH=/usr/bin:/bin GRAV_CACHE="$J/qcache" "$GRAV" test --quick tests/unit/decimal.grav 2>&1)"
+  if [ ! -x /usr/bin/tcc ] && { ! grep -q "quick needs TinyCC" <<<"$out" || ! grep -q "passed, 0 failed" <<<"$out"; }; then
+    echo "FAIL (quick)   --quick without TinyCC"; echo "$out" | tail -5 | sed 's/^/    /'; res fail; return
+  fi
+  if command -v tcc >/dev/null 2>&1; then
+    out="$(GRAV_CACHE="$J/qcache2" "$GRAV" test --quick tests/unit/decimal.grav 2>&1)"
+    if grep -q "building with cc" <<<"$out" || ! grep -q "passed, 0 failed" <<<"$out"; then
+      echo "FAIL (quick)   --quick with TinyCC"; echo "$out" | tail -5 | sed 's/^/    /'; res fail; return
+    fi
+    echo "ok   --quick (TinyCC, and the fallback to cc)"
+  else echo "ok   --quick (the fallback to cc; no tcc on PATH)"; fi
+  res pass
+}
 run_docs() {
   if bash tests/docs.sh >"$J/docs.out" 2>&1; then tail -1 "$J/docs.out"; res none
   else cat "$J/docs.out"; res fail; fi
@@ -190,6 +208,7 @@ for f in tests/fmt/*.in; do spawn run_fmt "$f"; done
 for f in tests/lintfix/*.in; do spawn run_lintfix "$f"; done
 for p in examples/apps/bank_server; do spawn run_project "$p"; done
 spawn run_cache
+spawn run_quick
 for f in examples/*.grav examples/apps/*.grav examples/project/main.grav examples/apps/bank_server/src/main.grav; do
   spawn run_release "$f"
 done

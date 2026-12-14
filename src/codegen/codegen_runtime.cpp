@@ -22,6 +22,14 @@ void CodeGen::emitPrelude() {
 #include <pthread.h>
 #include <sys/mman.h>
 
+#ifdef __TINYC__
+/* TinyCC (`grav build --cc tcc`, for quick debug builds) has GCC's __atomic
+   built-ins in its <stdatomic.h>, all but the exchange of a value. */
+#include <stdatomic.h>
+#ifndef __atomic_exchange_n
+#define __atomic_exchange_n(p, v, o) atomic_exchange_explicit((_Atomic __typeof__(*(p)) *)(p), (v), (o))
+#endif
+#endif
 #if defined(__GNUC__) && !defined(__clang__)
 /* Locals at real risk across setjmp/longjmp are declared volatile by the
    compiler; GCC's remaining -Wclobbered reports (loop counters around a `try`

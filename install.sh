@@ -18,7 +18,11 @@ MIN_CMAKE="3.20"
 
 # ── options ────────────────────────────────────────────────────────────────────
 PREFIX="" SRC="" REPO="" REF="" PACKAGES="" JOBS="" OPTIONAL="" EDIT_PATH=""
-YES=0 CHECK_ONLY=0 DEPS_ONLY=0 UPDATE=0 REBUILD=0 FORCE=0 BINARY=""
+YES=0 CHECK_ONLY=0 DEPS_ONLY=0 UPDATE=0 REBUILD=0 FORCE=0 BINARY="" WITH_TCC=0
+# TinyCC for `grav build --quick`: its repository and the commit that is built
+# (the newest release, 0.9.27 of 2017, predates the atomics grav's C uses).
+TCC_REPO="${GRAV_TCC_REPO:-https://repo.or.cz/tinycc.git}"
+TCC_COMMIT=1ee24ceb4be6d75f8056ab3b23564a2250b824ca
 
 usage() {
     cat <<'EOF'
@@ -41,6 +45,8 @@ usage: install.sh [options]
                     PostgreSQL, MySQL/MariaDB clients)
   --no-optional     do not ask about the optional libraries
   --no-path         do not add grav to PATH in your shell's startup file
+  --with-tcc        also build TinyCC into PREFIX/share/grav/tcc, for
+                    `grav build --quick` (a debug build in about a second)
   -y, --yes         take every default, ask nothing
   --check           only check the system; change nothing
   --deps-only       only install the packages needed to use grav (for images)
@@ -64,6 +70,7 @@ while [ $# -gt 0 ]; do
         --optional) OPTIONAL=1 ;;
         --no-optional) OPTIONAL=0 ;;
         --no-path) EDIT_PATH=0 ;;
+        --with-tcc) WITH_TCC=1 ;;
         -y|--yes) YES=1 ;;
         --check) CHECK_ONLY=1 ;;
         --deps-only) DEPS_ONLY=1 ;;
@@ -132,6 +139,7 @@ if [ "$UPDATE" = 1 ]; then
     load_record "$PREFIX" || die "no install record at $PREFIX/share/grav/install.env: this grav was not installed by install.sh"
     SRC="${SRC:-$GRAV_SRC}" REPO="${REPO:-$GRAV_REPO}" REF="${REF:-$GRAV_REF}"
     PACKAGES="${PACKAGES:-$GRAV_PACKAGES}" EDIT_PATH=0 OPTIONAL=0 YES=1 TTY=""
+    [ -z "${GRAV_TCC:-}" ] || WITH_TCC=1         # (an install with TinyCC keeps it)
     # A prebuilt install updates by downloading the next release.
     if [ "${GRAV_KIND:-source}" = binary ]; then
         [ "$BINARY" != 0 ] || die "this grav was installed prebuilt: run install.sh --from-source to build one instead"
@@ -577,6 +585,30 @@ if [ "$FROM_BINARY" = 1 ] && [ -f "$stage/share/grav/install.sh" ]; then
     $SUDO cp "$stage/share/grav/install.sh" "$PREFIX/share/grav/install.sh"
 fi
 
+# TinyCC (--with-tcc): built from source at TCC_COMMIT. A failure leaves grav
+# installed without it (`grav build --quick` then uses cc and says so).
+TCC_DONE="${GRAV_TCC:-}"
+install_tcc() {
+    local t="$PREFIX/share/grav/tcc" src="$tmp/tinycc" tool
+    if [ "${GRAV_TCC:-}" = "$TCC_COMMIT" ] && [ -x "$t/bin/tcc" ] && [ "$FORCE" = 0 ]; then
+        ok "TinyCC is up to date (${TCC_COMMIT:0:7})"; return 0
+    fi
+    for tool in git make cc; do
+        command -v "$tool" >/dev/null 2>&1 || { warn "TinyCC needs $tool: skipped"; return 1; }
+    done
+    git clone -q "$TCC_REPO" "$src" 2>"$tmp/tcc.log" && git -C "$src" checkout -q "$TCC_COMMIT" 2>>"$tmp/tcc.log" \
+        || { warn "cannot fetch TinyCC ${TCC_COMMIT:0:7} from $TCC_REPO: skipped"; return 1; }
+    (cd "$src" && ./configure --prefix="$t" && make -j "$JOBS") >>"$tmp/tcc.log" 2>&1 \
+        || { tail -15 "$tmp/tcc.log" | sed 's/^/    /'; warn "TinyCC did not build: skipped"; return 1; }
+    $SUDO rm -rf "$t"
+    (cd "$src" && $SUDO make install) >>"$tmp/tcc.log" 2>&1 || { warn "TinyCC did not install: skipped"; return 1; }
+    ok "$t (TinyCC ${TCC_COMMIT:0:7})"
+}
+if [ "$WITH_TCC" = 1 ]; then
+    step "Building TinyCC (for grav build --quick)"
+    if install_tcc; then TCC_DONE="$TCC_COMMIT"; fi
+fi
+
 if [ "$FROM_BINARY" = 1 ]; then KIND=binary COMMIT="$BIN_TAG" SRC="" CLONED=0
 else KIND=source COMMIT="$(git -C "$SRC" rev-parse HEAD 2>/dev/null || echo unknown)"; fi
 
@@ -615,6 +647,7 @@ GRAV_REF='$REF'
 GRAV_COMMIT='$COMMIT'
 GRAV_PACKAGES='$PACKAGES'
 GRAV_RC_FILE='$RC_FILE'
+GRAV_TCC='$TCC_DONE'
 GRAV_INSTALLED_AT='$(date -u +%Y-%m-%dT%H:%M:%SZ)'
 EOF
 
@@ -626,6 +659,14 @@ if out="$(cd "$tmp" && GRAV_PACKAGES="$PACKAGES" "$PREFIX/bin/grav" run hello.gr
 else
     echo "$out" | sed 's/^/    /'
     die "grav is installed but could not build a test program"
+fi
+if [ -n "$TCC_DONE" ]; then
+    if out="$(cd "$tmp" && GRAV_PACKAGES="$PACKAGES" "$PREFIX/bin/grav" run --quick hello.grav 2>&1)" && grep -qx "grav 1 works" <<<"$out" \
+        && ! grep -q "building with cc" <<<"$out"; then
+        ok "and builds with TinyCC (grav build --quick)"
+    else
+        echo "$out" | sed 's/^/    /'; warn "grav build --quick did not build the test program with TinyCC"
+    fi
 fi
 std="$("$PREFIX/bin/grav" env | awk '/^GRAV_STD/ {print $2}')"
 [ "$std" = "$PREFIX/share/grav/lib" ] || warn "grav finds its standard library at $std, not $PREFIX/share/grav/lib"

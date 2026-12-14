@@ -12,6 +12,22 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Features
+
+- `grav build --quick` (also `run` and `test`, or `GRAV_QUICK=1`) compiles the
+  generated C with TinyCC: no optimizing, so the C of a framework app with its
+  packages (58 MB) compiles in about a second instead of 40 to 70. After an edit,
+  the Doitrix CRM rebuilds in 34 s instead of 69 to 75; the rest is grav's own
+  front end. The binary is unoptimized (about a third of the speed). Without
+  TinyCC, or when it cannot compile a program, grav says so and uses `cc`.
+- `install.sh --with-tcc` builds TinyCC (a pinned commit) into
+  `PREFIX/share/grav/tcc`, where `--quick` finds it; `grav self-update` keeps it.
+
+### Fixes
+
+- `Decimal` builds with C compilers that have no `__int128` (TinyCC): its 128-bit
+  arithmetic falls back to two 64-bit words. With GCC and Clang it is unchanged.
+
 ## 1.17.1 (2026-12-11)
 
 ### Fixes

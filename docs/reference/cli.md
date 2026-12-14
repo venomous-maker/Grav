@@ -58,6 +58,7 @@ These are passed to the C compiler.
 | `--sanitize` | build with AddressSanitizer and UBSan to find memory errors and undefined behaviour |
 | `-g`, `-g0` … `-g3` | include debug information (at that level) |
 | `--cc <compiler>` | the C compiler to use (default: `$CC`, else `cc`) |
+| `--quick` | compile the C with TinyCC: about a second for the C, an unoptimized binary (see [Build speed](#build-speed)) |
 
 ### Diagnostics
 
@@ -262,6 +263,7 @@ dependency is read from its folder each time and is not pinned.
 | `GRAV_PRUNE` | the compiler | `0` keeps every generated function in the C (by default those nothing calls are left out) |
 | `GRAV_FOLD` | the compiler | `0` writes every generic instance's methods in full (by default those that compile to the same code are written once) |
 | `GRAV_LTO` | the compiler | `1` always optimizes on every core (`-flto=auto`), `0` never; by default GCC does for large programs |
+| `GRAV_QUICK` | the compiler | `1` builds as `--quick` does |
 
 ## The build cache
 
@@ -291,6 +293,16 @@ Two things keep that short:
   (`-flto-incremental`, in the build cache): after an edit, only the code that
   changed is optimized again. `--sanitize` builds are optimized on every core
   too; debug (`-g`, `-O0`) and `--race` builds compile as before.
+- **TinyCC, for a quick build.** `--quick` (or `GRAV_QUICK=1`) hands the C to
+  [TinyCC](https://bellard.org/tcc/), which compiles it without optimizing: the
+  58 MB of C in a framework app with its packages takes about a second instead
+  of half a minute or more. The binary runs about three times slower, which a
+  debug session or a test run seldom notices. TinyCC comes from
+  `install.sh --with-tcc` (built into `share/grav/tcc` beside grav) or from
+  `tcc` on `PATH`. When there is neither, or TinyCC cannot compile a program
+  (inline C that uses what it lacks, such as `__int128`), grav says so and builds
+  with `cc`. `--cc` and `$CC` win over `--quick`, and `--race` and `--sanitize`
+  ignore it.
 - **A build cache.** A program built before is reused: when its source files,
   the compiler and the options are all the same, `build`, `run` and `test` copy
   the earlier binary without compiling anything; when only the compiler's front
