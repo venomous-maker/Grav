@@ -26,6 +26,9 @@
     Take every default and ask nothing.
 .PARAMETER Optional
     Also install the optional libraries in WSL (TLS, zlib, database clients).
+.PARAMETER WithTcc
+    Also build TinyCC in WSL, for `grav build --quick` (the C of a large
+    program compiles in about a second, unoptimized).
 .PARAMETER Check
     Only check the system; change nothing.
 #>
@@ -35,6 +38,7 @@ param(
     [string]$Prefix = "",
     [switch]$Yes,
     [switch]$Optional,
+    [switch]$WithTcc,
     [switch]$Check
 )
 
@@ -143,6 +147,7 @@ Step "Installing grav in $Distro"
 $shArgs = @()
 if ($Yes) { $shArgs += "--yes" }
 if ($Optional) { $shArgs += "--optional" }
+if ($WithTcc) { $shArgs += "--with-tcc" }
 if ($Prefix) { $shArgs += @("--prefix", $Prefix) }
 $here = if ($PSScriptRoot) { $PSScriptRoot } else { "" }
 if ($here -and (Test-Path (Join-Path $here "install.sh")) -and (Test-Path (Join-Path $here "CMakeLists.txt"))) {
@@ -189,7 +194,9 @@ if ($WslCode -ne 0) { Die "could not write $wrapperPath in $Distro" }
 # ── the Windows side ────────────────────────────────────────────────────────────
 Step "Adding grav to the Windows PATH"
 New-Item -ItemType Directory -Force -Path $ShimDir | Out-Null
-$cmd = "@echo off`r`nwsl.exe -d $Distro --cd `"%CD%`" --exec `"$wrapperPath`" %*`r`nexit /b %ERRORLEVEL%`r`n"
+# (GRAV_QUICK=1 set on the Windows side reaches grav in WSL through WSLENV.)
+$cmd = "@echo off`r`nsetlocal`r`nif defined WSLENV (set `"WSLENV=%WSLENV%:GRAV_QUICK`") else (set `"WSLENV=GRAV_QUICK`")`r`n" +
+       "wsl.exe -d $Distro --cd `"%CD%`" --exec `"$wrapperPath`" %*`r`nexit /b %ERRORLEVEL%`r`n"
 Set-Content -Path (Join-Path $ShimDir "grav.cmd") -Value $cmd -NoNewline -Encoding ASCII
 Ok (Join-Path $ShimDir "grav.cmd")
 

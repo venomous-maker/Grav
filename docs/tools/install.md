@@ -167,7 +167,14 @@ or `.\install.ps1` from a checkout. The script:
    (`C:\work\app.grav`) into WSL paths.
 
 Options: `-Yes`, `-Distro <name>`, `-Prefix <dir in WSL>`, `-Optional`,
-`-Check`.
+`-WithTcc`, `-Check`.
+
+`-WithTcc` builds TinyCC inside WSL (`install.sh --with-tcc`), so
+`grav build --quick` works from PowerShell and cmd as on Linux: the C of a
+large program compiles in about a second. `$env:GRAV_QUICK = "1"` (or
+`set GRAV_QUICK=1` in cmd) turns it on for every build; `grav.cmd` passes it
+into WSL. A `grav.cmd` from an older install.ps1 does not pass it: run the
+script again to replace it.
 
 ```powershell
 grav run hello.grav       # builds and runs in WSL

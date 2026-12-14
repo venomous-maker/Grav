@@ -22,6 +22,8 @@ Packages state the compiler versions they need in `grav.toml`
   TinyCC, or when it cannot compile a program, grav says so and uses `cc`.
 - `install.sh --with-tcc` builds TinyCC (a pinned commit) into
   `PREFIX/share/grav/tcc`, where `--quick` finds it; `grav self-update` keeps it.
+  On Windows, `install.ps1 -WithTcc` does the same inside WSL, and `grav.cmd`
+  passes `GRAV_QUICK` from Windows into WSL.
 
 ### Fixes
 

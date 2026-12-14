@@ -287,6 +287,12 @@ fi
 
 [ "$DEPS_ONLY" = 1 ] || [ "$WANT_BINARY" = 1 ] || check_build_tools
 check_use_tools
+# --with-tcc builds TinyCC from source: git and make (cc is checked above).
+if [ "$WITH_TCC" = 1 ]; then
+    for tool in git make; do
+        if command -v "$tool" >/dev/null 2>&1; then ok "$tool (for TinyCC)"; else bad "$tool missing (TinyCC needs it)"; need_pkg "$tool"; fi
+    done
+fi
 check_optional
 
 if [ "$CHECK_ONLY" = 1 ] && [ "$UPDATE" = 0 ]; then
