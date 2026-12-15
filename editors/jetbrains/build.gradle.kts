@@ -12,7 +12,7 @@ plugins {
 }
 
 group = "dev.grav"
-version = "0.13.0"
+version = "0.14.0"
 
 repositories {
     mavenCentral()
@@ -27,6 +27,7 @@ dependencies {
         // `-PlocalIde=/path/to/clion` builds against an installed IDE instead.
         val localIde = providers.gradleProperty("localIde").orNull
         if (localIde != null) local(localIde) else clion("2025.2")
+        bundledPlugin("org.jetbrains.plugins.textmate")
     }
 }
 
@@ -50,6 +51,10 @@ tasks.processResources {
     from("../lsp") {
         include("server.js", "grav-index.js", "grav-template.js")
         into("grav-lsp")
+    }
+    // The TextMate bundle the plugin colors with (GravTextMateBundleProvider).
+    from("textmate") {
+        into("grav-textmate")
     }
 }
 

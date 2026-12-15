@@ -26,6 +26,11 @@ Packages state the compiler versions they need in `grav.toml`
     templates (`editors/grammar/tests/template-errors.txt`), which
     `tests/grammar.sh` runs.
   - The VS Code extension is 1.20.0.
+- The JetBrains plugin (0.14.0) colors `.grav` files with the TextMate grammar
+  VS Code uses, which it now carries and registers itself. It replaces a simpler
+  lexer that had no `${…}`, raw or `"""` strings, `%{ }%`, or function and type
+  names, showed `'a'` as an error, and lost track inside multi-line comments and
+  strings while you edited them.
 - `tests/grammar.sh` now runs the TextMate tests wherever VS Code is installed:
   it reads the engine from VS Code's `node_modules.asar`. Before, these tests
   were skipped there.

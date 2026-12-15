@@ -6,7 +6,8 @@
     <description><![CDATA[
         Language support for <b>Grav</b> (.grav) — a statically typed,
         TypeScript-inspired language that compiles to C.
-        Syntax highlighting, and through the bundled Grav language server (needs
+        Syntax highlighting from the same TextMate grammar as the VS Code extension,
+        and through the bundled Grav language server (needs
         Node.js): go to definition, find usages, rename, hover, completion,
         parameter info, inlay hints, the file structure and compiler diagnostics.
         In Apogee view templates (*.tpl.html): the errors apogee-view would stop at,
@@ -14,20 +15,12 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>org.jetbrains.plugins.textmate</depends>
 
     <extensions defaultExtensionNs="com.intellij">
-        <fileType
-            name="Grav file"
-            implementationClass="dev.grav.GravFileType"
-            fieldName="INSTANCE"
-            language="Grav"
-            extensions="grav"/>
-        <lang.syntaxHighlighterFactory
-            language="Grav"
-            implementationClass="dev.grav.GravSyntaxHighlighterFactory"/>
-        <lang.commenter
-            language="Grav"
-            implementationClass="dev.grav.GravCommenter"/>
+        <!-- Coloring, comments and brackets: the TextMate grammars (editors/jetbrains/textmate),
+             which the plugin carries. -->
+        <textmate.bundleProvider implementation="dev.grav.GravTextMateBundleProvider"/>
         <!-- Navigation / refactoring via the bundled Grav language server (IDEs with
              the LSP API; needs Node.js). -->
         <platform.lsp.serverSupportProvider
