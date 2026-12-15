@@ -246,6 +246,12 @@ if [ $UPDATE = 0 ] && [ -x tests/infer_cache.sh ]; then
   else cat "$TMP/infer.out"; fail=$((fail+1)); fi
 fi
 
+# A program of many files that repeat their `use` lines: what the front end holds.
+if [ $UPDATE = 0 ] && [ -x tests/many_uses.sh ]; then
+  if bash tests/many_uses.sh >"$TMP/uses.out" 2>&1; then tail -1 "$TMP/uses.out"
+  else cat "$TMP/uses.out"; fail=$((fail+1)); fi
+fi
+
 # The whole-build cache: its key, and replacing a running binary.
 if [ $UPDATE = 0 ] && [ -x tests/build_cache.sh ]; then
   if bash tests/build_cache.sh >"$TMP/bcache.out" 2>&1; then tail -1 "$TMP/bcache.out"
