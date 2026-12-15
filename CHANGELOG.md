@@ -12,6 +12,24 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Editors
+
+- Apogee view templates (`*.tpl.html`) in VS Code, Neovim and JetBrains IDEs:
+  - **Highlighting:** the template's syntax over HTML's, also in tags, attribute
+    values, `<script>` and `<style>`. It follows apogee-view's parser, so CSS's
+    `@media`, Alpine's `@click` and `me@example.com` stay as they are.
+  - **Errors as you type:** what rendering would stop at, on the line that
+    causes it. An `@endsection` that meets an unclosed `@if` names the `@if`.
+  - **Go to definition** on the views a template names (`@extends`,
+    `@include`, `@each`, `<x-alert>`), clickable in VS Code, and an outline.
+  - The checker agrees with apogee-view on 31 cases of good and broken
+    templates (`editors/grammar/tests/template-errors.txt`), which
+    `tests/grammar.sh` runs.
+  - The VS Code extension is 1.20.0.
+- `tests/grammar.sh` now runs the TextMate tests wherever VS Code is installed:
+  it reads the engine from VS Code's `node_modules.asar`. Before, these tests
+  were skipped there.
+
 ## 1.18.1 (2026-12-15)
 
 ### Performance

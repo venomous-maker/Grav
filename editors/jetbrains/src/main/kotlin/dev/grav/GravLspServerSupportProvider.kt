@@ -29,7 +29,7 @@ class GravLspServerSupportProvider : LspServerSupportProvider {
         file: VirtualFile,
         serverStarter: LspServerSupportProvider.LspServerStarter
     ) {
-        if (file.extension != "grav") return
+        if (!GravTools.served(file)) return
         if (GravTools.node() == null) {
             GravTools.warnOnce("Grav: Node.js was not found",
                 "Go to definition, rename and the other navigation need Node.js. Install it, or put it on the PATH the IDE starts with, then reopen the project.")
@@ -42,7 +42,7 @@ class GravLspServerSupportProvider : LspServerSupportProvider {
 class GravLspServerDescriptor(project: Project) :
     ProjectWideLspServerDescriptor(project, "Grav") {
 
-    override fun isSupportedFile(file: VirtualFile): Boolean = file.extension == "grav"
+    override fun isSupportedFile(file: VirtualFile): Boolean = GravTools.served(file)
 
     override fun createCommandLine(): GeneralCommandLine {
         val node = GravTools.node() ?: error("Node.js was not found")
@@ -56,6 +56,9 @@ class GravLspServerDescriptor(project: Project) :
 
 internal object GravTools {
     private val warned = AtomicBoolean(false)
+
+    /** Grav sources, and Apogee view templates (users/show.tpl.html), which the server checks. */
+    fun served(file: VirtualFile): Boolean = file.extension == "grav" || file.name.endsWith(".tpl.html")
     private val home = System.getProperty("user.home")
 
     /** The project's own editors/lsp/server.js (working on Grav itself), else the bundled one. */
@@ -68,7 +71,7 @@ internal object GravTools {
     @Synchronized
     private fun bundled(): File {
         val dir = File(PathManager.getSystemPath(), "grav-lsp")
-        for (name in listOf("server.js", "grav-index.js")) {
+        for (name in listOf("server.js", "grav-index.js", "grav-template.js")) {
             val bytes = GravTools::class.java.getResourceAsStream("/grav-lsp/$name")?.use { it.readBytes() }
                 ?: error("the plugin is missing grav-lsp/$name")
             val out = File(dir, name)

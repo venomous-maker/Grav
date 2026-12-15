@@ -1,0 +1,72 @@
+{{-- Apogee view templates (*.tpl.html): what each part of a line should be colored as. --}}
+@extends('layouts.app')
+{{-- <- punctuation.definition.directive --}}
+{{--^^^^ keyword.other.directive --}}
+{{--      ^^^^^^^^^^^ string.quoted.single --}}
+@section('content')
+<li @class({"first": loop.first}) title="{{ user.name }}">{{ loop.iteration }}. {{ user.name | title }}</li>
+{{-- ^^^^^ keyword.other.directive --}}
+{{--                 ^^^^ variable.language.loop --}}
+{{--                      ^^^^^ variable.other.property --}}
+{{--                                     ^^ punctuation.section.embedded.begin --}}
+{{--                                        ^^^^ variable.other --}}
+{{--                                                                                         ^ keyword.operator.filter --}}
+{{--                                                                                           ^^^^^ support.function.filter --}}
+@if(user.admin && count(items) > 0) <b>admin</b> @elseif(x) @else @endif
+{{-- <- punctuation.definition.directive --}}
+{{--              ^^^^^ support.function.helper --}}
+{{--                           ^ keyword.operator.comparison --}}
+{{--                                              ^^^^^^ keyword.control.directive --}}
+{{--                                                         ^^^^ keyword.control.directive --}}
+{{--                                                               ^^^^^ keyword.control.directive --}}
+@forelse(users as key => user) x @empty y @endforelse
+{{--^^^^ keyword.control.directive --}}
+{{--           ^^ keyword.operator.word --}}
+{{--                  ^^ keyword.operator.arrow --}}
+{{--                              ^^^^^ keyword.control.directive --}}
+{{--                                       ^^^^^^^^^^ keyword.control.directive --}}
+<x-alert type="info" :count="n + 1"><x-slot:title>Tip</x-slot:title></x-alert>
+{{--^^^^ entity.name.tag.component --}}
+{{--     ^^^^ entity.other.attribute-name --}}
+{{--                  ^^^^^ entity.other.attribute-name --}}
+{{--                         ^ variable.other --}}
+{{--                           ^ keyword.operator.arithmetic --}}
+{{--                                 ^^^^^^^^^^^^ entity.name.tag.component - invalid --}}
+{{-- a comment @if(x) --}} mail me@example.com, write @@if or @{{ raw }}, {!! html !!}
+{{--           ^^^ comment.block - keyword --}}
+{{--                            ^^^^^^^^^^^^^^ - keyword --}}
+{{--                                                  ^^ constant.character.escape --}}
+{{--                                                    ^^ - keyword --}}
+{{--                                                          ^^^ constant.character.escape --}}
+{{--                                                                      ^^^ punctuation.section.embedded.begin --}}
+{{--                                                                          ^^^^ variable.other --}}
+<style>@media (x) { a { color: red } }</style><button @click="go">go</button>
+{{--   ^^^^^^ keyword.control.at-rule.media - keyword.other.directive --}}
+{{--                                                  ^^^^^^ entity.other.attribute-name - keyword --}}
+<script>let a = {{ data | json }};</script>
+{{--    ^^^ storage.type --}}
+{{--               ^^^^ variable.other --}}
+{{--                      ^^^^ support.function.filter --}}
+@verbatim {{ kept }} @if @endverbatim @endsection @csrf @method('PUT') @include('partials.footer', {"a": 1})
+{{--      ^^^^^^^^^^ meta.verbatim - punctuation.section.embedded --}}
+{{--                 ^^^ meta.verbatim - keyword --}}
+{{--                                   ^^^^^^^^^^ keyword.other.directive --}}
+{{--                                               ^^^^ keyword.other.directive --}}
+{{--                                                            ^^^^^ string.quoted.single --}}
+{{--                                                                    ^^^^^^^ keyword.other.directive --}}
+{{ a ?? 'x' }} {{ not done and x in [1, 2] }} {{ total | number(2) }} {{ "a\"b" ~ 'c' }}
+{{-- ^^ keyword.operator.coalesce --}}
+{{--              ^^^ keyword.operator.word --}}
+{{--                       ^^^ keyword.operator.word --}}
+{{--                            ^^^^ - variable --}}
+{{--                                 ^ constant.numeric --}}
+{{--                                                     ^^^^^^ support.function.filter --}}
+{{--                                                                       ^^ constant.character.escape --}}
+{{--                                                                            ^ keyword.operator.arithmetic --}}
+@set(total = a + b) @json(data) @yield('title', 'Shop') @stack('scripts') @once x @endonce
+{{--       ^ keyword.operator.assignment --}}
+{{--                 ^^^^ keyword.other.directive --}}
+{{--                             ^^^^^ keyword.other.directive --}}
+{{--                                                     ^^^^^ keyword.other.directive --}}
+{{--                                                                       ^^^^ keyword.control.directive --}}
+{{--                                                                               ^^^^^^^ keyword.control.directive --}}

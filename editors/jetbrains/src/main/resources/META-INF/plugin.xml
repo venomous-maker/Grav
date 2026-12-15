@@ -9,6 +9,8 @@
         Syntax highlighting, and through the bundled Grav language server (needs
         Node.js): go to definition, find usages, rename, hover, completion,
         parameter info, inlay hints, the file structure and compiler diagnostics.
+        In Apogee view templates (*.tpl.html): the errors apogee-view would stop at,
+        the structure (sections, stacks, components) and go to the views a template names.
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>

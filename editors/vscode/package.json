@@ -1,8 +1,8 @@
 {
   "name": "grav-lang",
   "displayName": "Grav Language",
-  "description": "Grav language support: syntax highlighting (format specs, labels, named arguments), go to definition across imports, the standard library and packages, completion with snippets and keyword docs, signature help, hover explanations for keywords and types, the types of local variables (hover and inlay hints), outline, rename, grav fmt formatting, grav check diagnostics, and run/test/package commands.",
-  "version": "1.19.0",
+  "description": "Grav language support: syntax highlighting (format specs, labels, named arguments), go to definition across imports, the standard library and packages, completion with snippets and keyword docs, signature help, hover explanations for keywords and types, the types of local variables (hover and inlay hints), outline, rename, grav fmt formatting, grav check diagnostics, run/test/package commands, and Apogee view templates (*.tpl.html): highlighting, the errors apogee-view would stop at, an outline, and go to the views a template names.",
+  "version": "1.20.0",
   "publisher": "grav",
   "license": "MIT",
   "engines": {
@@ -25,7 +25,8 @@
   "main": "./extension.js",
   "activationEvents": [
     "onLanguage:grav",
-    "workspaceContains:**/grav.toml"
+    "workspaceContains:**/grav.toml",
+    "onLanguage:grav-template"
   ],
   "contributes": {
     "languages": [
@@ -39,6 +40,17 @@
           ".grav"
         ],
         "configuration": "./language-configuration.json"
+      },
+      {
+        "id": "grav-template",
+        "aliases": [
+          "Grav Template",
+          "Apogee Template"
+        ],
+        "extensions": [
+          ".tpl.html"
+        ],
+        "configuration": "./template-language-configuration.json"
       }
     ],
     "grammars": [
@@ -48,6 +60,15 @@
         "path": "./syntaxes/grav.tmLanguage.json",
         "embeddedLanguages": {
           "meta.embedded.block.c.grav": "c"
+        }
+      },
+      {
+        "language": "grav-template",
+        "scopeName": "text.html.grav-template",
+        "path": "./syntaxes/grav-template.tmLanguage.json",
+        "embeddedLanguages": {
+          "source.css": "css",
+          "source.js": "javascript"
         }
       }
     ],
@@ -167,6 +188,11 @@
           "default": 400,
           "minimum": 0,
           "description": "How long to wait after the last keystroke before checking (milliseconds)."
+        },
+        "grav.templates.check": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check Apogee view templates (*.tpl.html) as you type, for the errors apogee-view would stop at when rendering them."
         }
       }
     },
@@ -176,6 +202,9 @@
         "editor.formatOnSave": false,
         "editor.tabSize": 4,
         "editor.insertSpaces": true
+      },
+      "emmet.includeLanguages": {
+        "grav-template": "html"
       }
     }
   }

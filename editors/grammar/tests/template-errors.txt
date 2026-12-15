@@ -1,0 +1,163 @@
+# Apogee view templates that apogee-view's parser accepts or rejects, and what
+# editors/lsp/grav-template.js says about each (run by editors/grammar/template-check.js).
+# A case is "=== name", its template, then "--- " and the first error the editor
+# shows (or "ok"). "runtime:" is what apogee-view itself threw, for reference.
+
+=== bad_attr_expr
+<x-alert :count="n +" />
+--- expected a value in {{ n + }}
+runtime: expected a value in {{ n + }}
+
+=== bad_case_outside
+@case(1) x
+--- @case without its opening directive
+runtime: @case without its opening directive
+
+=== bad_component_close
+<x-alert>body</x-badge>
+--- </x-badge> closes <x-alert>
+runtime: </x-badge> closes <x-alert>
+
+=== bad_component_open
+<x-alert>body
+--- <x-alert> is not closed
+runtime: <x-alert> is not closed
+
+=== bad_elseif_wrong
+@unless(a) x @elseif(b) y @endunless
+--- ok
+
+=== bad_expr_dot
+{{ user. }}
+--- expected a name after '.' in {{ user. }}
+runtime: expected a name after '.' in {{ user. }}
+
+=== bad_expr_filter
+{{ x | }}
+--- expected a filter name after '|' in {{ x | }}
+runtime: expected a filter name after '|' in {{ x | }}
+
+=== bad_expr_string
+{{ 'abc }}
+--- unterminated string in {{ 'abc }}
+runtime: unterminated string in {{ 'abc }}
+
+=== bad_expr_ternary
+{{ a ? b }}
+--- expected ':' in a ? b : c in {{ a ? b }}
+runtime: expected ':' in a ? b : c in {{ a ? b }}
+
+=== bad_expr_trailing
+{{ a b }}
+--- unexpected 'b' in {{ a b }}
+runtime: unexpected 'b' in {{ a b }}
+
+=== bad_foreach_as
+@foreach(items) x @endforeach
+--- @foreach needs (items as item) or (items as key => item)
+runtime: @foreach needs (items as item) or (items as key => item)
+
+=== bad_forelse_end
+@forelse(xs as x) a @empty b @endforeach
+--- @endforeach without its opening directive: the @forelse on line 1 is not closed (missing @endforelse)
+runtime: @endforeach without its opening directive
+
+=== bad_map
+{{ {a 1} }}
+--- expected "key": value in a map in {{ {a 1} }}
+runtime: expected "key": value in a map in {{ {a 1} }}
+
+=== bad_missing_endif
+@if(a) yes
+--- @if is not closed: missing @endif
+runtime: missing @endif
+
+=== bad_paren
+@if(a && (b) yes @endif
+--- @if( is not closed
+runtime: @if( is not closed
+
+=== bad_section_open
+@section('content') body
+--- @section is not closed: missing @endsection
+runtime: missing @append
+
+=== bad_set
+@set(total)
+--- @set needs (name = value)
+runtime: @set needs (name = value)
+
+=== bad_stray_endif
+text @endif
+--- @endif without its opening directive
+runtime: @endif without its opening directive
+
+=== bad_unclosed_comment
+{{-- note
+--- unclosed {{-- comment
+runtime: unclosed {{-- comment
+
+=== bad_unclosed_echo
+<p>{{ user.name</p>
+--- unclosed {{
+runtime: unclosed {{
+
+=== bad_unclosed_raw
+{!! html
+--- unclosed {!!
+runtime: unclosed {!!
+
+=== bad_verbatim
+@verbatim no end
+--- @verbatim without @endverbatim
+runtime: @verbatim without @endverbatim
+
+=== ok_auth
+@auth hi @else bye @endauth @env('local', 'dev') dev @endenv @production p @endproduction
+--- ok
+
+=== ok_email
+<p>mail me@example.com or @@handle and @{{ raw }}</p>
+--- ok
+
+=== ok_error
+@error('email') {{ message }} @enderror
+--- ok
+
+=== ok_full
+@extends('layouts.app')
+@section('title', 'Users')
+@section('content')
+@forelse(users as user)
+<li @class({"first": loop.first})>{{ loop.iteration }}. {{ user.name | title }} @if(user.admin) <b>admin</b> @endif</li>
+@empty
+<p>none</p>
+@endforelse
+<x-alert type="info" :count="n + 1"><x-slot:title>Tip</x-slot:title>Invite.</x-alert>
+@endsection
+@push('scripts') <script>let a = {{ x | json }};</script> @endpush
+--- ok
+
+=== ok_inline_after_word
+<input@checked(on)>
+--- ok
+
+=== ok_once
+@once <script></script> @endonce @includeWhen(ok, 'partials.x', {"a": 1})
+--- ok
+
+=== ok_set
+@set(total = a + b * 2) {{ total ?? 0 }} {{ a ? b : c }} {{ x not in [1, 2] }}
+--- ok
+
+=== ok_switch
+@switch(x)
+@case(1) one @break
+@case(2) two @break
+@default other
+@endswitch
+--- ok
+
+=== ok_verbatim
+@verbatim {{ not parsed @if }} @endverbatim
+--- ok

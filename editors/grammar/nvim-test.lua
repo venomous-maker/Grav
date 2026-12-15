@@ -14,10 +14,32 @@ vim.cmd("syntax on")
 
 -- grav* group -> the group it links to, from the syntax file's `hi def link` lines
 local links = {}
-for line in io.lines(root .. "syntax/grav.vim") do
-  local from, to = line:match("^hi def link%s+(%S+)%s+(%S+)")
-  if from then links[from] = to end
+for _, f in ipairs({ "syntax/grav.vim", "syntax/gravtemplate.vim" }) do
+  for line in io.lines(root .. f) do
+    local from, to = line:match("^hi def link%s+(%S+)%s+(%S+)")
+    if from then links[from] = to end
+  end
 end
+
+-- In a template only the template's own scopes are checked: its HTML, CSS and
+-- JavaScript come from Neovim's own syntax files.
+local templateWants = {
+  { "comment", { "Comment" } },
+  { "punctuation.definition.directive", { "Conditional", "PreProc" } },
+  { "keyword.control.directive", { "Conditional" } },
+  { "keyword.other.directive", { "PreProc" } },
+  { "keyword.operator", { "Operator" } },
+  { "punctuation.section.embedded", { "Special" } },
+  { "constant.character.escape", { "SpecialChar" } },
+  { "constant.numeric", { "Number" } },
+  { "constant.language", { "Constant" } },
+  { "variable.language.loop", { "Special" } },
+  { "variable.other.property", { "Identifier" } },
+  { "support.function", { "Function" } },
+  { "entity.name.function", { "Function" } },
+  { "entity.name.tag.component", { "Statement" } },
+  { "string.quoted", { "String" } },
+}
 
 -- A scope (most specific first) and the highlight groups that may show it; nil: anything.
 local wants = {
@@ -57,8 +79,8 @@ local wants = {
   { "string", { "String", "Include", "Title" } },
   { "variable", nil }, { "punctuation", nil }, { "meta", nil }, { "source", nil },
 }
-local function allowed(scope)
-  for _, w in ipairs(wants) do
+local function allowed(scope, list)
+  for _, w in ipairs(list or wants) do
     if scope == w[1] or scope:sub(1, #w[1] + 1) == w[1] .. "." then return w[2], true end
   end
   return nil, false
@@ -77,20 +99,33 @@ local function groupAt(lnum, col) -- the link target of the innermost grav* grou
 end
 
 local total, bad = 0, {}
-for _, file in ipairs(vim.fn.glob(here .. "tests/*.grav", false, true)) do
+local files = vim.fn.glob(here .. "tests/*.grav", false, true)
+vim.list_extend(files, vim.fn.glob(here .. "tests/*.tpl.html", false, true))
+for _, file in ipairs(files) do
+  local template = file:match("%.tpl%.html$") ~= nil
   vim.cmd("edit " .. vim.fn.fnameescape(file))
-  vim.bo.filetype = "grav"
+  vim.bo.filetype = template and "gravtemplate" or "grav"
   vim.cmd("syntax sync fromstart")
   local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
   local src = nil
   for i, line in ipairs(lines) do
-    local carets, rest = line:match("^%s*//%s*(%^+)%s+(.+)$")
-    local back, brest = line:match("^(%s*)//%s*<%-%s+(.+)$")
-    if carets or back then
+    local carets, rest, back, brest, blank
+    if template then
+      carets, rest = line:match("^%s*{{%-%-%s*(%^+)%s+(.-)%s*%-%-}}$")
+      back, brest = line:match("^(%s*){{%-%-%s*<%-%s+(.-)%s*%-%-}}$")
+      blank = line:match("^%s*{{%-%-%s*%-%-}}$")
+    else
+      carets, rest = line:match("^%s*//%s*(%^+)%s+(.+)$")
+      back, brest = line:match("^(%s*)//%s*<%-%s+(.+)$")
+      blank = line:match("^%s*//%s*$")
+    end
+    if (carets or back) and template and not allowed((carets and rest or brest):match("^(%S+)"), templateWants) then
+      -- (a scope of the HTML around the template's syntax)
+    elseif carets or back then
       local from = carets and (line:find("%^") - 1) or #back
       local to = carets and (from + #carets) or (from + 1)
       local scope = (carets and rest or brest):match("^(%S+)")
-      local groups, known = allowed(scope)
+      local groups, known = allowed(scope, template and templateWants or nil)
       total = total + 1
       if groups then
         for col = from, to - 1 do
@@ -104,7 +139,7 @@ for _, file in ipairs(vim.fn.glob(here .. "tests/*.grav", false, true)) do
       elseif not known then
         table.insert(bad, string.format("%s:%d: no Neovim group is known for %s (add it to nvim-test.lua)", vim.fn.fnamemodify(file, ":t"), src, scope))
       end
-    elseif not line:match("^%s*//%s*$") then
+    elseif not blank then
       src = i
     end
   end

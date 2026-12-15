@@ -48,7 +48,7 @@ intellijPlatform {
 // The language server ships inside the plugin (editors/lsp is its source).
 tasks.processResources {
     from("../lsp") {
-        include("server.js", "grav-index.js")
+        include("server.js", "grav-index.js", "grav-template.js")
         into("grav-lsp")
     }
 }

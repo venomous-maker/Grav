@@ -1,6 +1,7 @@
 # Grav — Neovim support
 
 Syntax highlighting, filetype detection, and build/run keymaps for `.grav` files,
+highlighting and the language server for Apogee view templates (`*.tpl.html`),
 plus optional registration of the `gravc` MCP server with
 [mcphub.nvim](https://github.com/ravitemer/mcphub.nvim).
 
@@ -10,8 +11,10 @@ plus optional registration of the `gravc` MCP server with
 editors/nvim/
 ├── syntax/grav.vim      # highlighting: declarations, generics, type annotations, import forms, use, test blocks,
 │                        #   case variants, hex/binary/exponent numbers, ${} interpolation, %{ %} C blocks
-├── ftdetect/grav.lua    # *.grav -> filetype=grav
+├── syntax/gravtemplate.vim # Apogee view templates: HTML, plus {{ }}, {!! !!}, {{-- --}}, @directives, <x-components>
+├── ftdetect/grav.lua    # *.grav -> filetype=grav, *.tpl.html -> filetype=gravtemplate
 ├── ftplugin/grav.{vim,lua} # comments/indent + nav keymaps + LSP autostart
+├── ftplugin/gravtemplate.lua # HTML's settings, {{-- --}} comments, matchit pairs, LSP (gd: the view, gO: outline)
 ├── lua/grav.lua         # LazyVim plugin spec: build/run keymaps + MCP server
 ├── lua/grav/goto.lua    # regex-based go-to-definition fallback
 ├── lua/grav/lsp.lua     # starts the Grav language server for .grav buffers

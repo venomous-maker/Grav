@@ -2,15 +2,18 @@
 // dependency-free index (grav-index.js, a copy of editors/lsp/grav-index.js):
 // it follows imports into the standard library, project paths and installed
 // packages. Diagnostics, and the types inlay hints show, come from
-// `grav check --json --types`; formatting from `grav fmt`.
+// `grav check --json --types`; formatting from `grav fmt`. Apogee view templates
+// (*.tpl.html) are checked by grav-template.js (a copy of editors/lsp/grav-template.js).
 // Plain CommonJS: no build step and no npm dependencies.
 "use strict";
 
 const vscode = require("vscode");
 const path = require("path");
 const idx = require("./grav-index");
+const tpl = require("./grav-template");
 
 const SEL = { language: "grav" };
+const TPL = { language: "grav-template" };
 let ws = null;
 let diagnostics = null;
 let hintsChanged = null; // fired when a check brings new types for the inlay hints
@@ -251,12 +254,73 @@ const providers = {
   },
 };
 
+// ---- Apogee view templates ---------------------------------------------------
+let tplDiagnostics = null;
+const tplTyping = new Map();
+const tplRange = (text, start, end) => toRange(tpl.range(text, start, end));
+function checkTemplate(doc) {
+  if (doc.languageId !== "grav-template") return;
+  if (!vscode.workspace.getConfiguration("grav").get("templates.check", true)) { tplDiagnostics.delete(doc.uri); return; }
+  const text = doc.getText();
+  tplDiagnostics.set(doc.uri, tpl.check(text).errors.map((e) => {
+    const d = new vscode.Diagnostic(tplRange(text, e.start, e.end), e.message, vscode.DiagnosticSeverity.Error);
+    d.source = "apogee-view";
+    return d;
+  }));
+}
+const templateProviders = {
+  symbols: {
+    provideDocumentSymbols(doc) {
+      const text = doc.getText();
+      return tpl.check(text).symbols.map((s) => {
+        const r = tplRange(text, s.start, s.end);
+        return new vscode.DocumentSymbol(s.name, s.detail, Math.max(0, s.kind - 1), r, r);   // (LSP kinds count from 1)
+      });
+    },
+  },
+  links: {
+    provideDocumentLinks(doc) {
+      const text = doc.getText();
+      const out = [];
+      for (const l of tpl.check(text).links) {
+        const file = tpl.findView(doc.fileName, l.view);
+        if (!file) continue;
+        const link = new vscode.DocumentLink(tplRange(text, l.start, l.end), vscode.Uri.file(file));
+        link.tooltip = "Open " + l.view;
+        out.push(link);
+      }
+      return out;
+    },
+  },
+  definition: {
+    provideDefinition(doc, position) {
+      const l = tpl.linkAt(doc.fileName, doc.getText(), doc.offsetAt(position));
+      return l && l.file ? new vscode.Location(vscode.Uri.file(l.file), new vscode.Position(0, 0)) : null;
+    },
+  },
+};
+
 function activate(context) {
   diagnostics = vscode.languages.createDiagnosticCollection("grav");
   hintsChanged = new vscode.EventEmitter();
   providers.inlayHints.onDidChangeInlayHints = hintsChanged.event;
   const subs = context.subscriptions;
-  subs.push(diagnostics, hintsChanged);
+  tplDiagnostics = vscode.languages.createDiagnosticCollection("grav-template");
+  subs.push(diagnostics, hintsChanged, tplDiagnostics);
+  subs.push(
+    vscode.languages.registerDocumentSymbolProvider(TPL, templateProviders.symbols),
+    vscode.languages.registerDocumentLinkProvider(TPL, templateProviders.links),
+    vscode.languages.registerDefinitionProvider(TPL, templateProviders.definition),
+    vscode.workspace.onDidOpenTextDocument(checkTemplate),
+    vscode.workspace.onDidSaveTextDocument(checkTemplate),
+    vscode.workspace.onDidChangeTextDocument((e) => {
+      if (e.document.languageId !== "grav-template") return;
+      clearTimeout(tplTyping.get(e.document.uri.toString()));
+      tplTyping.set(e.document.uri.toString(), setTimeout(() => { tplTyping.delete(e.document.uri.toString()); checkTemplate(e.document); }, 150));
+    }),
+    vscode.workspace.onDidCloseTextDocument((d) => { if (d.languageId === "grav-template") tplDiagnostics.delete(d.uri); }),
+  );
+  for (const d of vscode.workspace.textDocuments) checkTemplate(d);
   for (const [name, fn] of Object.entries(COMMANDS)) subs.push(vscode.commands.registerCommand(name, fn));
   subs.push(
     vscode.languages.registerDefinitionProvider(SEL, providers.definition),
@@ -294,7 +358,11 @@ function activate(context) {
       if (d.languageId === "grav" && vscode.workspace.getConfiguration("grav").get("checkOnSave", true)) checkFile(d.fileName, false);
     }),
     vscode.workspace.onDidCloseTextDocument((d) => { if (d.languageId === "grav") workspace().closeDoc(d.fileName); }),
-    vscode.workspace.onDidChangeConfiguration((e) => { if (e.affectsConfiguration("grav")) ws = null; }),
+    vscode.workspace.onDidChangeConfiguration((e) => {
+      if (!e.affectsConfiguration("grav")) return;
+      ws = null;
+      for (const d of vscode.workspace.textDocuments) checkTemplate(d);
+    }),
   );
   for (const d of vscode.workspace.textDocuments) if (d.languageId === "grav") checkFile(d.fileName, false);
 }

@@ -300,3 +300,141 @@ for dst in ["../vscode/syntaxes/grav.tmLanguage.json", "../jetbrains/textmate/gr
     p = os.path.normpath(os.path.join(HERE, dst))
     open(p, "w").write(text)
     print("wrote", os.path.relpath(p, os.path.join(HERE, "..", "..")))
+
+# ── Apogee view templates (*.tpl.html) ─────────────────────────────────────────
+# HTML with apogee-view's syntax: {{ }}, {!! !!}, {{-- --}}, @directives and
+# <x-component :attr="expr">. The rules follow apogee-view's parser
+# (src/template.grav), as editors/lsp/grav-template.js does: only its
+# directives count (CSS's @media and Alpine's @click stay as they are), after a
+# word only the closing ones do (me@example.com stays text), and {{ ends at the
+# first }}.
+T = "grav-template"
+CONTROL = ["if", "elseif", "else", "endif", "unless", "endunless", "isset", "endisset", "empty", "endempty",
+           "foreach", "endforeach", "forelse", "endforelse", "switch", "case", "default", "break", "endswitch",
+           "auth", "endauth", "guest", "endguest", "env", "endenv", "production", "endproduction", "error", "enderror",
+           "once", "endonce"]
+OTHER = ["include", "includeIf", "includeWhen", "includeFirst", "each", "extends", "section", "endsection", "show",
+         "stop", "overwrite", "append", "yield", "parent", "push", "endpush", "prepend", "endprepend", "stack",
+         "csrf", "method", "json", "checked", "selected", "disabled", "readonly", "required", "class", "set"]
+CLOSING = {"else", "elseif", "empty", "break", "show", "stop", "case", "default", "parent"}
+HELPERS = ["upper", "lower", "ucfirst", "title", "trim", "length", "count", "default", "e", "json", "join", "truncate",
+           "nl2br", "slug", "plural", "number", "round", "abs", "min", "max", "range", "keys", "first", "last", "str",
+           "date", "now", "route", "url", "asset", "old", "session", "csrf_token", "class"]
+
+def directive_re(names):
+    """@name where apogee-view takes it: openers not right after a letter, digit or '.'."""
+    by_len = lambda xs: sorted(xs, key=len, reverse=True)
+    closing = [n for n in names if n.startswith("end") or n in CLOSING]
+    opening = [n for n in names if n not in closing]
+    alts = []
+    if opening: alts.append(r"(?<![A-Za-z0-9.])(@)(" + "|".join(by_len(opening)) + r")")
+    if closing: alts.append(r"(@)(" + "|".join(by_len(closing)) + r")")
+    return "(?:" + "|".join(alts) + r")(?![A-Za-z0-9_])"
+
+def directive_rules(names, scope):
+    """One rule for @name(args) (the arguments are an expression) and one for a bare @name."""
+    rx = directive_re(names)
+    n = rx.count("(@)")
+    caps = {}
+    for k in range(n):
+        caps[str(2 * k + 1)] = {"name": "punctuation.definition.directive." + T}
+        caps[str(2 * k + 2)] = {"name": scope + "." + T}
+    with_args = dict(caps)
+    with_args[str(2 * n + 1)] = {"name": "punctuation.section.arguments.begin." + T}
+    return [
+        {"begin": rx + r"( *\()", "end": r"\)", "name": "meta.directive." + T,
+         "beginCaptures": with_args, "endCaptures": {"0": {"name": "punctuation.section.arguments.end." + T}},
+         "contentName": "meta.embedded.expression." + T, "patterns": [{"include": "#expression"}]},
+        {"match": rx, "name": "meta.directive." + T, "captures": caps},
+    ]
+
+tpl_repo = {
+    "comment": {"name": "comment.block." + T, "begin": r"\{\{--", "end": r"--\}\}",
+                "captures": {"0": {"name": "punctuation.definition.comment." + T}}},
+    "escape": {"patterns": [
+        {"comment": "@@ is @, and @{{ is {{ (the rest stays text)", "match": r"@@|@\{\{", "name": "constant.character.escape." + T},
+    ]},
+    "verbatim": {"comment": "@verbatim ... @endverbatim: printed as it is",
+                 "begin": r"(?<![A-Za-z0-9.])(@)(verbatim)(?![A-Za-z0-9_])", "end": r"(@)(endverbatim)(?![A-Za-z0-9_])",
+                 "name": "meta.verbatim." + T,
+                 "beginCaptures": {"1": {"name": "punctuation.definition.directive." + T}, "2": {"name": "keyword.other.directive." + T}},
+                 "endCaptures": {"1": {"name": "punctuation.definition.directive." + T}, "2": {"name": "keyword.other.directive." + T}},
+                 "patterns": [{"include": "text.html.basic"}]},
+    "raw-echo": {"begin": r"\{!!", "end": r"!!\}", "name": "meta.embedded.expression.raw." + T,
+                 "beginCaptures": {"0": {"name": "punctuation.section.embedded.begin." + T}},
+                 "endCaptures": {"0": {"name": "punctuation.section.embedded.end." + T}},
+                 "patterns": [{"include": "#expression"}]},
+    "echo": {"begin": r"\{\{", "end": r"\}\}", "name": "meta.embedded.expression.echo." + T,
+             "beginCaptures": {"0": {"name": "punctuation.section.embedded.begin." + T}},
+             "endCaptures": {"0": {"name": "punctuation.section.embedded.end." + T}},
+             "patterns": [{"include": "#expression"}]},
+    "directives": {"patterns": directive_rules(CONTROL, "keyword.control.directive") + directive_rules(OTHER, "keyword.other.directive")},
+    "component": {"comment": "<x-alert ...>, </x-alert>, <x-slot:title>: apogee-view's components (any <x-name>)",
+        "begin": r"(</?)(x-[A-Za-z0-9_.:-]+)", "end": r"/?>", "name": "meta.tag.component." + T,
+        "beginCaptures": {"1": {"name": "punctuation.definition.tag.begin." + T}, "2": {"name": "entity.name.tag.component." + T}},
+        "endCaptures": {"0": {"name": "punctuation.definition.tag.end." + T}},
+        "patterns": [{"include": "#component-attribute"}, {"include": "text.html.basic#attribute"}]},
+    "component-attribute": {"comment": "<x-alert :count=\"n + 1\">: a bound attribute's value is an expression",
+        "patterns": [
+            {"begin": r"(?<=\s)(:)([A-Za-z_][\w.:-]*)\s*(=)\s*([\"'])", "end": r"\4", "name": "meta.attribute.bound." + T,
+             "beginCaptures": {"1": {"name": "punctuation.definition.attribute." + T},
+                               "2": {"name": "entity.other.attribute-name." + T},
+                               "3": {"name": "punctuation.separator.key-value." + T},
+                               "4": {"name": "punctuation.definition.string.begin." + T}},
+             "endCaptures": {"0": {"name": "punctuation.definition.string.end." + T}},
+             "contentName": "meta.embedded.expression." + T, "patterns": [{"include": "#expression"}]},
+        ]},
+    "expression": {"patterns": [
+        {"name": "string.quoted.double." + T, "begin": '"', "end": '"',
+         "patterns": [{"match": r"\\.", "name": "constant.character.escape." + T}]},
+        {"name": "string.quoted.single." + T, "begin": "'", "end": "'",
+         "patterns": [{"match": r"\\.", "name": "constant.character.escape." + T}]},
+        {"match": r"\b\d+(?:\.\d+)?\b", "name": "constant.numeric." + T},
+        {"match": r"\b(?:true|false|null)\b", "name": "constant.language." + T},
+        {"match": r"\b(?:and|or|not|in|as)\b", "name": "keyword.operator.word." + T},
+        {"match": r"\bloop\b", "name": "variable.language.loop." + T},
+        {"comment": "x | upper: a filter",
+         "match": r"(?<!\|)(\|)(?!\|)\s*([A-Za-z_]\w*)",
+         "captures": {"1": {"name": "keyword.operator.filter." + T}, "2": {"name": "support.function.filter." + T}}},
+        {"match": r"(\.)\s*([A-Za-z_]\w*)(?=\s*\()",
+         "captures": {"1": {"name": "punctuation.accessor." + T}, "2": {"name": "entity.name.function.member." + T}}},
+        {"match": r"(\.)\s*([A-Za-z_]\w*)",
+         "captures": {"1": {"name": "punctuation.accessor." + T}, "2": {"name": "variable.other.property." + T}}},
+        {"match": r"\b(?:" + "|".join(sorted(HELPERS, key=len, reverse=True)) + r")\b(?=\s*\()", "name": "support.function.helper." + T},
+        {"match": r"\b[A-Za-z_]\w*(?=\s*\()", "name": "entity.name.function." + T},
+        {"match": r"\b[A-Za-z_]\w*\b", "name": "variable.other." + T},
+        {"match": r"=>", "name": "keyword.operator.arrow." + T},
+        {"match": r"\?\?", "name": "keyword.operator.coalesce." + T},
+        {"match": r"==|!=|<=|>=|<|>", "name": "keyword.operator.comparison." + T},
+        {"match": r"&&|\|\||!", "name": "keyword.operator.logical." + T},
+        {"match": r"[-+*/%~]", "name": "keyword.operator.arithmetic." + T},
+        {"match": r"[?:]", "name": "keyword.operator.ternary." + T},
+        {"match": r"=", "name": "keyword.operator.assignment." + T},
+        {"begin": r"\(", "end": r"\)", "beginCaptures": {"0": {"name": "punctuation.section.parens.begin." + T}},
+         "endCaptures": {"0": {"name": "punctuation.section.parens.end." + T}}, "patterns": [{"include": "#expression"}]},
+        {"match": r"[\[\]{}]", "name": "punctuation.section.brackets." + T},
+        {"match": r",", "name": "punctuation.separator." + T},
+    ]},
+}
+TEMPLATE_PARTS = [{"include": "#comment"}, {"include": "#escape"}, {"include": "#verbatim"},
+                  {"include": "#raw-echo"}, {"include": "#echo"}, {"include": "#directives"}, {"include": "#component"}]
+template = {
+    "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+    "name": "Grav Template", "scopeName": "text.html." + T, "fileTypes": ["tpl.html"],
+    "comment": "Generated by editors/grammar/build.py — edit that file, not this one. Apogee view templates (apogee-view).",
+    "patterns": [{"include": "text.html.basic"}],
+    "injections": {
+        # everywhere in the document, HTML's own tags, strings, <script> and <style> included,
+        # except inside the template's own comments, expressions and @verbatim
+        "L:text.html." + T + " - (comment.block." + T + " | meta.embedded.expression." + T + " | meta.verbatim." + T + ")":
+            {"patterns": TEMPLATE_PARTS},
+        "L:text.html." + T + " meta.tag - (comment.block." + T + " | meta.embedded.expression." + T + " | meta.verbatim." + T + ")":
+            {"patterns": [{"include": "#component-attribute"}]},
+    },
+    "repository": tpl_repo,
+}
+text = json.dumps(template, indent=2) + "\n"
+for dst in ["../vscode/syntaxes/grav-template.tmLanguage.json", "../jetbrains/textmate/grav-template.tmLanguage.json"]:
+    p = os.path.normpath(os.path.join(HERE, dst))
+    open(p, "w").write(text)
+    print("wrote", os.path.relpath(p, os.path.join(HERE, "..", "..")))

@@ -87,18 +87,45 @@ dependencies, so they offer the same features.
 - **Formatting** with `grav fmt`: indentation, spacing, and lines over 100
   columns broken (see [`grav fmt`](../reference/cli.md#fmt)).
 
+## Apogee view templates
+
+[apogee-view](https://github.com/venomous-maker/apogee-view) templates
+(`resources/views/users/show.tpl.html`) are HTML with `{{ }}`, `{!! !!}`,
+`{{-- --}}`, `@directives` and `<x-components>`. VS Code, Neovim and the
+JetBrains plugin give them:
+
+- **Highlighting** of the template's syntax over HTML's own, inside tags,
+  attribute values, `<script>` and `<style>` too. It follows apogee-view's parser:
+  only its directives count, so CSS's `@media` and Alpine's `@click` stay as they
+  are; after a letter, digit or `.` only the closing ones do, so
+  `me@example.com` stays text; and `@@`, `@{{` and `@verbatim` are escapes.
+- **The errors rendering would stop at,** as you type, on the line that causes
+  them: an unclosed `{{`, `{!!` or `{{--`, a block without its `@end…` (naming
+  the `@if` that is still open when an outer `@endsection` comes first), a stray
+  `@endif`, `@foreach` without `as`, a component closed by another, and every
+  expression that would not parse (`{{ user. }}`, `{{ x | }}`, `:count="n +"`).
+  The checker (`editors/lsp/grav-template.js`) follows apogee-view's tokenizer,
+  block parser and expression parser.
+- **Go to the views a template names:** `@extends`, `@include` and its variants,
+  `@each` and `<x-alert>` (`components/alert.tpl.html`) open with go to
+  definition, or with a click in VS Code. A view is looked up under the folders
+  above the template, and their `resources/views` and `views`.
+- **An outline:** the layout extended, sections, stacks, pushes and components.
+- **Comments** (`{{-- --}}`), and folding and indentation by block (VS Code).
+
 ## VS Code
 
 Install the extension from `editors/vscode/` (it is packaged as a `.vsix`):
 
 ```bash
-code --install-extension editors/vscode/grav-lang-1.19.0.vsix
+code --install-extension editors/vscode/grav-lang-1.20.0.vsix
 ```
 
 Commands (Ctrl+Shift+P, then "Grav"): Run (Ctrl+Alt+R), Build, Run Tests
 (Ctrl+Alt+T), Check, Format, Show Generated C, Run/Test Project, New Project, Add
 Package, Install Packages. Settings: `grav.compilerPath`, `grav.checkOnSave`,
-`grav.checkWhileTyping`, `grav.checkDelay`, `grav.inlayHints.parameterNames`.
+`grav.checkWhileTyping`, `grav.checkDelay`, `grav.inlayHints.parameterNames`,
+`grav.templates.check` (check templates as you type). Emmet works in templates.
 Other LSP clients pass `checkWhileTyping` and `checkDelay` as initialisation
 options.
 
@@ -106,6 +133,9 @@ options.
 
 Add `editors/nvim` to the runtime path. `.grav` files get highlighting,
 indentation and the language server automatically (Node.js must be on `PATH`).
+`*.tpl.html` files are `gravtemplate`: HTML's highlighting and indentation with
+the template's on top, and the same server, so `gd` goes to a named view and
+`gO` lists the outline.
 Inlay hints are on in Neovim 0.10 and later; set `vim.g.grav_inlay_hints = false`
 to turn them off, or toggle them with `vim.lsp.inlay_hint.enable(false)`.
 See [`editors/nvim/README.md`](../../editors/nvim/README.md).
@@ -113,7 +143,9 @@ See [`editors/nvim/README.md`](../../editors/nvim/README.md).
 ## JetBrains IDEs
 
 `editors/jetbrains/` builds a plugin that adds the TextMate grammar and starts
-the language server through the IDE's LSP support (available in the paid IDEs).
+the language server through the IDE's LSP support (available in the paid IDEs),
+for `.grav` files and Apogee view templates. The TextMate bundle in
+`editors/jetbrains/textmate/` also colors templates.
 See [`editors/jetbrains/README.md`](../../editors/jetbrains/README.md).
 
 ## Other editors
@@ -126,8 +158,11 @@ node editors/lsp/server.js
 ```
 
 The compiler is found through the `GRAV_COMPILER` environment variable or the
-`compilerPath` initialisation option (default: `grav`). The TextMate grammar in
-`editors/vscode/syntaxes/` works in editors that read TextMate grammars.
+`compilerPath` initialisation option (default: `grav`). It also answers for
+Apogee view templates (`*.tpl.html`): diagnostics, document symbols, document
+links and go to definition. The TextMate grammars in `editors/vscode/syntaxes/`
+(`grav.tmLanguage.json`, and `grav-template.tmLanguage.json` with the scope
+`text.html.grav-template`) work in editors that read TextMate grammars.
 
 ## Writing documentation comments
 

@@ -26,6 +26,7 @@
 const fs = require("fs");
 const path = require("path");
 const idx = require("./grav-index");
+const tpl = require("./grav-template");   // Apogee view templates (*.tpl.html)
 
 // ---- transport ------------------------------------------------------------
 let buffer = Buffer.alloc(0);
@@ -74,9 +75,67 @@ function pathToUri(p) { return "file://" + path.resolve(p).split(path.sep).map(e
 const loc = (d) => ({ uri: pathToUri(d.file), range: d.range });
 
 // ---- dispatch -------------------------------------------------------------
+// ---- Apogee view templates (*.tpl.html): checked here, as they change ------------
+const templates = new Map(); // path -> text of the open templates
+function templateRequest(id, method, params) {
+  const file = params && params.textDocument ? uriToPath(params.textDocument.uri) : "";
+  if (!tpl.isTemplate(file)) return false;
+  const uri = params.textDocument.uri;
+  const text = () => templates.get(file) || (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
+  const publish = () => {
+    const src = text();
+    notify("textDocument/publishDiagnostics", { uri, diagnostics: tpl.check(src).errors.map((e) => ({
+      range: tpl.range(src, e.start, e.end), severity: 1, source: "apogee-view", message: e.message })) });
+  };
+  const offset = (src, p) => {
+    let line = 0, i = 0;
+    while (line < p.line && i < src.length) { if (src.charCodeAt(i) === 10) line++; i++; }
+    return i + p.character;
+  };
+  switch (method) {
+    case "textDocument/didOpen": templates.set(file, params.textDocument.text); publish(); return true;
+    case "textDocument/didChange": {
+      const change = params.contentChanges[params.contentChanges.length - 1];
+      if (change) templates.set(file, change.text);
+      publish();
+      return true;
+    }
+    case "textDocument/didSave": publish(); return true;
+    case "textDocument/didClose":
+      templates.delete(file);
+      notify("textDocument/publishDiagnostics", { uri, diagnostics: [] });
+      return true;
+    case "textDocument/definition":
+    case "textDocument/declaration": {
+      const src = text();
+      const l = tpl.linkAt(file, src, offset(src, params.position));
+      reply(id, l && l.file ? [{ uri: pathToUri(l.file), range: { start: { line: 0, character: 0 }, end: { line: 0, character: 0 } } }] : []);
+      return true;
+    }
+    case "textDocument/documentLink": {
+      const src = text();
+      reply(id, tpl.check(src).links.map((l) => ({ l, file: tpl.findView(file, l.view) })).filter((x) => x.file)
+        .map(({ l, file: f }) => ({ range: tpl.range(src, l.start, l.end), target: pathToUri(f), tooltip: "Open " + l.view })));
+      return true;
+    }
+    case "textDocument/documentSymbol": {
+      const src = text();
+      reply(id, tpl.check(src).symbols.map((s) => {
+        const r = tpl.range(src, s.start, s.end);
+        return { name: s.name, detail: s.detail, kind: s.kind, range: r, selectionRange: r };
+      }));
+      return true;
+    }
+    default:
+      if (id !== undefined) reply(id, null);   // (nothing else applies to a template)
+      return true;
+  }
+}
+
 function handle(msg) {
   const { id, method, params } = msg;
   if (!method) return; // a response to one of our requests
+  if (method.startsWith("textDocument/") && templateRequest(id, method, params)) return;
   switch (method) {
     case "initialize": return onInitialize(id, params);
     case "initialized": return warm();
@@ -202,6 +261,7 @@ function onInitialize(id, params) {
     capabilities: {
       textDocumentSync: { openClose: true, change: 1, save: { includeText: false } },
       definitionProvider: true,
+      documentLinkProvider: { resolveProvider: false },
       declarationProvider: true,
       referencesProvider: true,
       documentSymbolProvider: true,

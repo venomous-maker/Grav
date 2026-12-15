@@ -43,7 +43,16 @@ Syntax highlighting, snippets, and build/run commands for the
   `enum`, `enumdata`, `match`, `matchexpr`, `for`, `fori`, `forkv`, `label`, `letd`,
   `fmt`, `try`, `test`, `lambda`, `defer`, `async`, `importstd`, `inlinec`.
 
-Settings: `grav.compilerPath` (default `grav`), `grav.checkOnSave` (default on).
+- **Apogee view templates** (`*.tpl.html`): the template's syntax highlighted over
+  HTML's (in tags, attributes, `<script>` and `<style>` too); the errors
+  apogee-view would stop at, as you type (an unclosed `{{` or block, a stray
+  `@endif`, an expression that would not parse); clickable view names in
+  `@extends`, `@include` and `<x-alert>`, with go to definition; an outline of
+  sections, stacks and components; `{{-- --}}` comments, folding by block, and
+  Emmet.
+
+Settings: `grav.compilerPath` (default `grav`), `grav.checkOnSave` (default on),
+`grav.templates.check` (default on).
 
 ## Install locally
 
@@ -54,7 +63,7 @@ Settings: `grav.compilerPath` (default `grav`), `grav.checkOnSave` (default on).
 ```bash
 cd editors/vscode
 npx --yes @vscode/vsce package --no-dependencies   # -> grav-lang-<version>.vsix
-code --install-extension grav-lang-1.19.0.vsix
+code --install-extension grav-lang-1.20.0.vsix
 # then reload VS Code  (Cmd/Ctrl+Shift+P -> "Developer: Reload Window")
 ```
 
