@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.19.1 (2026-12-15)
+
 - Compiling a program of many files takes a fraction of the memory and time. Every
   file's `use` lines were kept, repeats too, and each name lookup tried all of
   them: a web app of 740 files held 11 GB and spent 27 s in a checking pass. It
