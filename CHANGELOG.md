@@ -35,6 +35,22 @@ Packages state the compiler versions they need in `grav.toml`
   it reads the engine from VS Code's `node_modules.asar`. Before, these tests
   were skipped there.
 
+### Fixes
+
+- `HttpClient` could send a request up to three times: when a kept connection
+  failed before an answer, it tried again on another, and a timeout counted as
+  such a failure. A slow payment API was then paid twice. Now a POST or PATCH is
+  sent once, and a timeout is never tried again. GET, HEAD, OPTIONS, TRACE, PUT
+  and DELETE are still repeated when the server had closed the connection.
+- `HttpClient` looks whether a kept connection is still open before using it, so a
+  server that closes idle ones does not make the next POST fail.
+- `HttpClient.timeoutMs`, changed between requests, holds for kept connections
+  too. They had kept the timeout they were opened with.
+
+### Standard library
+
+- `TcpStream.isIdle()`: whether a connection is open with nothing to read.
+
 ## 1.18.1 (2026-12-15)
 
 ### Performance
