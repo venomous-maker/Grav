@@ -497,7 +497,7 @@ elif [ "$UPDATE" = 1 ] && [ "$REBUILD" = 0 ]; then
         if [ "$inst" != unknown ] && git -C "$SRC" cat-file -e "$inst^{commit}" 2>/dev/null \
             && git -C "$SRC" merge-base --is-ancestor "$inst" "$old"; then
             echo "  the installed grav (${inst:0:7}) is older than its checkout (${old:0:7}, $(git -C "$SRC" rev-list --count "$inst..$old") commits)"
-            git -C "$SRC" log --oneline "$inst..$old" | head -15 | sed 's/^/    /'
+            git -C "$SRC" log --oneline -15 "$inst..$old" | sed 's/^/    /'
         else
             echo "  the installed grav (${inst:0:7}) was not built from the checkout's commit (${old:0:7})"
         fi
@@ -509,7 +509,7 @@ elif [ "$UPDATE" = 1 ] && [ "$REBUILD" = 0 ]; then
     if [ "$CHECK_ONLY" = 1 ]; then
         if [ "$old" != "$new" ]; then
             echo "  an update is available: $TARGET_NAME (${old:0:7} -> ${new:0:7}, $(git -C "$SRC" rev-list --count "$old..$new") commits)"
-            git -C "$SRC" log --oneline "$old..$new" | head -15 | sed 's/^/    /'
+            git -C "$SRC" log --oneline -15 "$old..$new" | sed 's/^/    /'
         elif [ "$ahead" = 0 ]; then
             ok "the checkout is up to date ($TARGET_NAME, ${old:0:7})"
         fi
@@ -527,7 +527,7 @@ elif [ "$UPDATE" = 1 ] && [ "$REBUILD" = 0 ]; then
             die "$SRC has uncommitted changes; commit or stash them, then run grav self-update again"
         fi
         echo "  $TARGET_NAME: ${old:0:7} -> ${new:0:7}"
-        git -C "$SRC" log --oneline "$old..$new" | head -15 | sed 's/^/    /'
+        git -C "$SRC" log --oneline -15 "$old..$new" | sed 's/^/    /'
         if [ "$TARGET_IS_TAG" = 1 ]; then
             git -C "$SRC" checkout -q --detach "$new"
         else
