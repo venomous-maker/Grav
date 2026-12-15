@@ -6,6 +6,7 @@ running 15 tests
   ok    multipart uploads and form fields
   ok    cookies, credentials, redirects and request details
   ok    keep-alive reuses connections across requests and threads
+  ok    a request is never sent twice unless it may be
   ok    connections: idle ones, pipelining, idle timeouts, streams and upgrades
   ok    slow clients never hold up a loop
   ok    event loops: long handlers, slow readers and floods of pipelined requests
@@ -14,4 +15,4 @@ running 15 tests
   ok    HTTPS and wss with a self-signed certificate
   ok    gzip responses for clients that ask, decoded by the client
   ok    URLs: parts, building and resolving links
-result: 15 passed, 0 failed
+result: 16 passed, 0 failed
