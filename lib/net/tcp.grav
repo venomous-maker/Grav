@@ -213,6 +213,13 @@ namespace std.net {
         if (c >= 0) *peer = grav_addr_text((struct sockaddr*)&ss);
         return c;
     }
+    /* Neither input, nor its end, nor an error is waiting. */
+    static int grav_sock_quiet(int fd) {
+        struct pollfd p; p.fd = fd; p.events = POLLIN; p.revents = 0;
+        int r;
+        do { r = poll(&p, 1, 0); } while (r < 0 && errno == EINTR);
+        return r == 0;
+    }
     static void grav_sock_timeout(int fd, int ms) {
         struct timeval tv;
         tv.tv_sec = ms > 0 ? ms / 1000 : 0;
@@ -624,6 +631,12 @@ namespace std.net {
         public fn hasBufferedInput() -> bool {
             return %{ ((GravSock*)self->s)->len > ((GravSock*)self->s)->pos ||
                       (((GravSock*)self->s)->tls && ((GravSock*)self->s)->tlsPending((GravSock*)self->s) > 0) %} as bool;
+        }
+        // Whether the connection is open with nothing to read: one kept for later that
+        // the other side has closed (or written to unasked) is not. Does not wait.
+        public fn isIdle() -> bool {
+            if (self.closed || self.hasBufferedInput()) { return false; }
+            return %{ !((GravSock*)self->s)->eof && grav_sock_quiet(((GravSock*)self->s)->fd) %} as bool;
         }
         // Reads whatever has already arrived, without waiting, into the buffer the
         // read methods take from (until `limit` bytes are buffered): 1 while the
