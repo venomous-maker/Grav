@@ -12,6 +12,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+- Compiling a program of many files takes a fraction of the memory and time. Every
+  file's `use` lines were kept, repeats too, and each name lookup tried all of
+  them: a web app of 740 files held 11 GB and spent 27 s in a checking pass. It
+  now holds 1.6 GB and spends 4 s. The C it compiles to is the same.
+- `GRAV_TIMES=1` also prints the memory held after each phase (on Linux).
+
 ## 1.19.0 (2026-12-15)
 
 ### Editors
