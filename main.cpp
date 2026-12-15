@@ -386,6 +386,14 @@ std::string stem(const std::string &input) {
 
 } // namespace
 
+// The memory this process holds now, in MB (0 where /proc does not say): for GRAV_TIMES.
+static long residentMb() {
+    std::ifstream f("/proc/self/status");
+    for (std::string line; std::getline(f, line);)
+        if (line.rfind("VmRSS:", 0) == 0) return std::atol(line.c_str() + 6) / 1024; // "VmRSS:   1234 kB"
+    return 0;
+}
+
 int main(int argc, char **argv) {
     std::string inputPath, outputPath, ccOverride, optFlag, debugFlag;
     bool useStdin = false, toStdout = false, werror = false;
@@ -666,14 +674,15 @@ int main(int argc, char **argv) {
         std::unique_ptr<grav::Registry> registryPtr;
         std::unique_ptr<grav::TypeChecker> checkerPtr;
         std::vector<grav::GravError> errors;
-        // GRAV_TIMES=1: how long each phase of each pass takes (stderr).
+        // GRAV_TIMES=1: how long each phase of each pass takes, and the memory held after it (stderr).
         static const bool timesOn = std::getenv("GRAV_TIMES") != nullptr;
         auto clock0 = std::chrono::steady_clock::now();
         auto lap = [&](const char *what, int pass) {
             if (!timesOn) return;
             auto now = std::chrono::steady_clock::now();
             std::cerr << "gravc: " << (pass >= 0 ? "pass " + std::to_string(pass) + " " : std::string()) << what << " "
-                      << std::chrono::duration_cast<std::chrono::milliseconds>(now - clock0).count() << " ms\n";
+                      << std::chrono::duration_cast<std::chrono::milliseconds>(now - clock0).count() << " ms, "
+                      << residentMb() << " MB held\n";
             clock0 = now;
         };
         // The last build's inferences that still hold seed the first pass (see
