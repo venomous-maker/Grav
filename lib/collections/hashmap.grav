@@ -6,7 +6,9 @@
 // Layout: a byte per slot (0 = empty, else 7 hash bits for string keys), and the
 // keys and values side by side in one buffer when both sizes are powers of two,
 // so a lookup reads one tag and one entry. String keys also keep each slot's
-// hash, so growing the table and removing never re-read the key strings.
+// hash, so growing the table and removing never re-read the key strings. A new
+// map allocates nothing: it looks at a shared empty table (one zeroed slot that
+// is never written) until its first put, so empty maps cost only the object.
 //
 //   let ages = new HashMap<string, int>()
 //   ages["ada"] = 36              // operator[]= is put
@@ -51,6 +53,15 @@ namespace std.collections {
     #define GRAV_HM_M(m) (sizeof(*(m)->ks) > sizeof(*(m)->vs) ? sizeof(*(m)->ks) : sizeof(*(m)->vs))
     #define GRAV_HM_KST(m) (GRAV_HM_INTER(m) ? (int)(2 * GRAV_HM_M(m) / sizeof(*(m)->ks)) : 1)
     #define GRAV_HM_VST(m) (GRAV_HM_INTER(m) ? (int)(2 * GRAV_HM_M(m) / sizeof(*(m)->vs)) : 1)
+    /* The shared empty table a new map starts on: one slot, all zero, never
+       written (put grows off it first; clear and remove leave it alone). Big
+       enough for one entry of any interleaved map, or of two arrays of keys and
+       values up to 64 bytes each; a map with larger types allocates at once. */
+    static _Alignas(16) const unsigned char grav_hm_zero[64];
+    static const unsigned char grav_hm_zero_used[1];
+    static const int grav_hm_zero_hs[1];
+    #define GRAV_HM_FITS_ZERO(m) (GRAV_HM_INTER(m) ? 2 * GRAV_HM_M(m) <= sizeof grav_hm_zero : (sizeof(*(m)->ks) <= sizeof grav_hm_zero && sizeof(*(m)->vs) <= sizeof grav_hm_zero))
+    #define GRAV_HM_SHARED(m) ((const unsigned char*)(m)->used == grav_hm_zero_used)
     static void* grav_hm_calloc(int n, size_t elem) {
         void* p = calloc((size_t)n, elem ? elem : 1);
         if (!p) { abort(); }
@@ -86,7 +97,20 @@ namespace std.collections {
         private cap: int          // always a power of two
         private count: int
 
-        constructor() { self.count = 0; self.alloc(16); }
+        constructor() { self.count = 0; self.startEmpty(); }
+        // (no table yet: the shared empty one, or a small one when the types do not fit it)
+        private fn startEmpty() {
+            if (!(%{ GRAV_HM_FITS_ZERO(self) %} as bool)) { self.alloc(8); return; }
+            self.cap = 1;
+            %{
+                self->ks = (__typeof__(self->ks))(void*)grav_hm_zero;
+                self->vs = (__typeof__(self->vs))(void*)(GRAV_HM_INTER(self) ? grav_hm_zero + GRAV_HM_M(self) : grav_hm_zero);
+                self->used = (unsigned char*)(void*)grav_hm_zero_used;
+                self->hs = __builtin_types_compatible_p(__typeof__(*self->ks), const char*) ? (int*)(void*)grav_hm_zero_hs : (int*)0;
+            %};
+        }
+        // Whether it still looks at the shared empty table.
+        private fn shared() -> bool { return %{ GRAV_HM_SHARED(self) %} as bool; }
         // One reference per key and value (reference types).
         // For the cycle collector: the keys and values this map holds.
         private fn __visitRefs() {
@@ -97,6 +121,7 @@ namespace std.collections {
             }
         }
         destructor() {
+            if (self.shared()) { return; }
             let kst = %{ GRAV_HM_KST(self) %} as int;
             let vst = %{ GRAV_HM_VST(self) %} as int;
             for (i in 0..self.cap) {
@@ -122,6 +147,14 @@ namespace std.collections {
             self.used = %{ grav_hm_calloc(n, 1) %} as byte*;
             // Other keys hash as cheaply as reading a stored hash: no array for them.
             self.hs = %{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) ? (int*)grav_hm_calloc(n, sizeof(int)) : (int*)0 %} as int*;
+        }
+        // Zeroes slot i's key and value: an empty slot reads as the zero value
+        // (get of a missing key lands on one), never as what was removed from it.
+        private fn wipe(i: int) {
+            %{
+                if (GRAV_HM_INTER(self)) memset((unsigned char*)(void*)self->ks + (size_t)i * 2 * GRAV_HM_M(self), 0, 2 * GRAV_HM_M(self));
+                else { memset((void*)&self->ks[i], 0, sizeof(*self->ks)); memset((void*)&self->vs[i], 0, sizeof(*self->vs)); }
+            %};
         }
         // Frees a key/value buffer pair made by alloc.
         private fn freeSlots(k: K*, v: V*) {
@@ -157,6 +190,7 @@ namespace std.collections {
         // Doubles the table, placing each entry by its stored hash (keys are unique:
         // nothing to compare, nothing to read).
         private fn grow() {
+            if (self.shared()) { self.alloc(8); return; }   // (the first put: a real table, empty)
             let kst = %{ GRAV_HM_KST(self) %} as int;
             let vst = %{ GRAV_HM_VST(self) %} as int;
             let oldK = self.ks;
@@ -240,6 +274,7 @@ namespace std.collections {
             __release(self.ks[i * kst]);
             __release(self.vs[i * vst]);
             self.used[i] = 0;
+            self.wipe(i);
             self.count -= 1;
             let mask = self.cap - 1;
             let j = (i + 1) & mask;
@@ -248,6 +283,7 @@ namespace std.collections {
                 let v = self.vs[j * vst];
                 let h = %{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) %} as bool ? self.hs[j] : (hashOf(k) & 2147483647) as int;
                 self.used[j] = 0;
+                self.wipe(j);
                 self.count -= 1;
                 self.place(h, k, v);
                 j = (j + 1) & mask;
@@ -263,17 +299,23 @@ namespace std.collections {
         public fn isEmpty() -> bool { return self.count == 0; }
         // Removes every key and value.
         public fn clear() {
+            if (self.count == 0) { return; }   // (nothing to do, and the shared empty table is never written)
             let kst = %{ GRAV_HM_KST(self) %} as int;
             let vst = %{ GRAV_HM_VST(self) %} as int;
             for (i in 0..self.cap) {
                 if (self.used[i] != 0) { __release(self.ks[i * kst]); __release(self.vs[i * vst]); }
             }
             let n = self.cap;
-            %{ memset(self->used, 0, (size_t)n); %};
+            %{
+                memset(self->used, 0, (size_t)n);
+                if (GRAV_HM_INTER(self)) memset((void*)self->ks, 0, (size_t)n * 2 * GRAV_HM_M(self));
+                else { memset((void*)self->ks, 0, (size_t)n * sizeof(*self->ks)); memset((void*)self->vs, 0, (size_t)n * sizeof(*self->vs)); }
+            %};
             self.count = 0;
         }
         // (Mem.sizeOf) the slot buffers (one, when keys and values share it), and the strings in used slots
         private fn __bytesExtra() -> long {
+            if (self.shared()) { return 0 }
             let n = %{ grav_mem_block(self->ks) + (GRAV_HM_INTER(self) ? 0 : grav_mem_block(self->vs)) + grav_mem_block(self->used) + grav_mem_block(self->hs) %} as long
             let kst = %{ GRAV_HM_KST(self) %} as int
             let vst = %{ GRAV_HM_VST(self) %} as int

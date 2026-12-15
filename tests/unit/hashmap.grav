@@ -1,0 +1,59 @@
+// HashMap: a new map allocates no table (it starts on a shared empty one and
+// gets its own at the first put), every read and walk works on an empty map,
+// and a missing key reads as the zero value, also after remove and clear.
+import "std"
+
+class Box { public n: int  constructor(n: int) { self.n = n } }
+
+test "an empty map: reads, walks, remove, clear, then the first put" {
+    let m = new HashMap<string, int>()
+    assertEq("${m.size()} ${m.isEmpty()} ${m.get("a")} ${m.getOr("a", 7)} ${m.containsKey("a")} ${m.remove("a")}", "0 true 0 7 false false")
+    assertEq("${m.keys().size()} ${m.values().size()} ${m.entries().size()} ${m.toString()}", "0 0 0 {}")
+    let walked = 0
+    for ((k, v) in m) { walked += Str.length(k) + v + 1 }
+    m.forEach(fn(_k: string, _v: int) { walked += 1 })
+    m.clear()
+    assertEq(walked, 0)
+    m.put("a", 1)
+    assertEq("${m.size()} ${m.get("a")}", "1 1")
+    let other = new HashMap<string, int>()
+    other.putAll(m)
+    assertEq(other.get("a"), 1)
+}
+
+test "a missing key reads as zero after remove and clear, never as what was there" {
+    let m = new HashMap<int, int>()
+    for (i in 0..6) { m.put(i, 100 + i) }
+    for (i in 0..6) { m.remove(i) }
+    let stale = 0
+    for (i in 0..64) { if (m.get(i) != 0) { stale += 1 } }
+    assertEq(stale, 0)
+    let boxes = new HashMap<string, Box>()
+    for (i in 0..5) { boxes.put("b${i}", new Box(i)) }
+    boxes.clear()
+    let found = 0
+    for (i in 0..5) { if (boxes.get("b${i}") != null) { found += 1 } }
+    assertEq("${found} ${boxes.size()}", "0 0")
+    boxes.put("again", new Box(9))
+    assertEq(boxes.get("again").n, 9)
+}
+
+test "sets and other key and value types start empty too" {
+    let s = new HashSet<long>()
+    assertEq("${s.size()} ${s.contains(3)}", "0 false")
+    s.add(3)
+    assertEq("${s.size()} ${s.contains(3)}", "1 true")
+    let anyMap = new HashMap<string, any>()
+    assertEq(anyMap.get("x") == null, true)
+    anyMap.put("x", 1 as any)
+    assertEq(anyMap.get("x") as int, 1)
+}
+
+test "growing from empty to many keys, and removing them all" {
+    let m = new HashMap<string, long>()
+    for (i in 0..10000) { m.put("k${i}", i as long) }
+    let sum = 0 as long
+    for (i in 0..10000) { sum += m.get("k${i}") }
+    for (i in 0..10000) { m.remove("k${i}") }
+    assertEq("${sum} ${m.size()} ${m.get("k5")}", "49995000 0 0")
+}

@@ -1,0 +1,6 @@
+running 4 tests
+  ok    an empty map: reads, walks, remove, clear, then the first put
+  ok    a missing key reads as zero after remove and clear, never as what was there
+  ok    sets and other key and value types start empty too
+  ok    growing from empty to many keys, and removing them all
+result: 4 passed, 0 failed

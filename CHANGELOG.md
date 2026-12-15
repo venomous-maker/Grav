@@ -12,7 +12,25 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Performance
+
+- A new `HashMap` (and so `HashSet`, JSON objects, map literals) allocates no
+  table until its first `put`: it reads from a shared, empty, read-only one.
+  The first table has 8 slots (not 16). An empty `HashMap<string, any>` takes
+  75 bytes instead of 987, an empty `HashSet<long>` 107 instead of 411, and maps
+  of 1 to 6 entries about 40% less (613 instead of 1,029 bytes for one);
+  larger ones are unchanged. Making and dropping empty maps is 2.2 times as
+  fast; putting, getting and removing in a big map, small maps, and JSON
+  parsing take the same time as in 1.18.0 (within 1%). In an app keeping 200k
+  notifications with a small map each, RSS falls from 325 MB to 225 MB.
+
 ### Fixes
+
+- `HashMap.get` (and `map[key]`) of a missing key could return a value that had
+  been removed, when its probe landed on the slot that value had held
+  (`missing int=1`), and after `clear()` it could return an object already
+  released. Emptied slots are now zeroed, so a missing key always reads as the
+  zero value.
 
 - Reflection can set a field typed as an interface (`public sink: Sink`):
   `FieldInfo.set` takes an object whose class implements it, or null, and
