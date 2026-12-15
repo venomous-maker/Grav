@@ -10,7 +10,8 @@
 //   api.close()                                        // drops pooled connections
 //
 // Connections are kept alive and reused for later requests to the same server
-// (one client can be shared by many threads). https:// verifies the server's
+// (one client can be shared by many threads). A request is sent again only when a
+// kept connection turns out closed, and never a POST or PATCH. https:// verifies the server's
 // certificate against the system's trusted authorities; set `tls` to a
 // TlsContext to trust others. Redirects are followed (up to maxRedirects), and
 // credentials are not sent on to a different server.
@@ -292,11 +293,20 @@ namespace std.net {
                 } catch (e: Exception) {
                     conn.close();
                     if (ctx != null && ctx.isCancelled()) { ctx.check(); }   // (whatever the read saw)
-                    // A pooled connection the server had already closed: try once more on a new one.
-                    if (reused && !gotStatus && attempt < 3) { continue; }
+                    // A pooled connection the server closed just now: try once more on a new one. Only
+                    // what may happen twice: the server may have acted on the request before closing.
+                    // (A timeout is no closed connection, and is never tried again.)
+                    if (reused && !gotStatus && attempt < 3 && !(e is TimeoutError) && HttpClient.repeatable(method)) { continue; }
                     throw e;
                 }
             }
+        }
+        // Methods that do no more the second time than the first (RFC 9110, 9.2.2).
+        private static fn repeatable(method: string) -> bool {
+            switch (Str.upper(method)) {
+                case "GET", "HEAD", "OPTIONS", "TRACE", "PUT", "DELETE": { return true; }
+            }
+            return false;
         }
         private fn requestHeaders(method: string, url: Url, body: Bytes, contentType: string, extra: Headers,
                                   sameOrigin: bool) -> Headers {
@@ -362,13 +372,19 @@ namespace std.net {
             conn.setNoDelay(true);
             return conn;
         }
+        // A kept connection that is still open, with this client's timeout as it is now.
         private fn takeIdle(key: string) -> TcpStream {
-            self.poolLock.lock();
-            let list = self.pool.getOr(key, null);
-            let c: TcpStream = null;
-            if (list != null && list.size() > 0) { c = list.pop(); }
-            self.poolLock.unlock();
-            return c;
+            while (true) {
+                self.poolLock.lock();
+                let list = self.pool.getOr(key, null);
+                let c: TcpStream = null;
+                if (list != null && list.size() > 0) { c = list.pop(); }
+                self.poolLock.unlock();
+                if (c == null) { return null; }
+                if (c.isIdle()) { c.setTimeoutMs(self.timeoutMs); return c; }
+                c.close();
+            }
+            return null;
         }
         private fn giveBack(key: string, conn: TcpStream) {
             self.poolLock.lock();
