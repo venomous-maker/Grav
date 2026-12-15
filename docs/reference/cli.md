@@ -255,7 +255,7 @@ dependency is read from its folder each time and is not pinned.
 | `GRAV_MAXPROCS` | programs | the number of worker threads for `async` tasks (default: CPU cores) |
 | `GRAV_PANIC_RECOVERY` | programs | `off` disables panic recovery points |
 | `GRAV_TEST_FILTER` | test runs | the same as `--filter` |
-| `GRAV_TIMES` | the compiler | `1` prints how long each front-end phase takes, per generic-inference pass (stderr) |
+| `GRAV_TIMES` | the compiler | `1` prints how long each front-end phase takes and, on Linux, the memory held after it, per generic-inference pass (stderr) |
 | `GRAV_CACHE` | the compiler | the build cache folder (default `$XDG_CACHE_HOME/grav/builds`, else `~/.cache/grav/builds`) |
 | `GRAV_BUILD_CACHE` | the compiler | `0` turns the build cache off |
 | `GRAV_CACHE_MAX` | the compiler | how many built programs the cache keeps (default 40, the most recently used) |
