@@ -291,7 +291,13 @@ void Parser::parseUse(Program &program) {
     matchToken(TokenType::Semicolon);
     std::string ns;
     for (size_t i = 0; i < nsStack_.size(); ++i) ns += (i ? "." : "") + nsStack_[i];
-    program.uses.byNamespace[ns].push_back(std::move(u));
+    // Every file of a program may write the same `use`; one entry does for them all. A name
+    // lookup tries (and keeps) a candidate per entry, so repeats would cost a large program
+    // gigabytes. The first stays: the order entries are tried in does not change.
+    auto &entries = program.uses.byNamespace[ns];
+    for (const auto &e : entries)
+        if (e.glob == u.glob && e.target == u.target && e.alias == u.alias) return;
+    entries.push_back(std::move(u));
     program.uses.candidates.clear();
 }
 
