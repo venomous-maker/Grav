@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.18.1 (2026-12-15)
+
 ### Performance
 
 - A new `HashMap` (and so `HashSet`, JSON objects, map literals) allocates no
