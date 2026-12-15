@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.19.0 (2026-12-15)
+
 ### Editors
 
 - Apogee view templates (`*.tpl.html`) in VS Code, Neovim and JetBrains IDEs:
