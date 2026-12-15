@@ -77,11 +77,12 @@ true
   - a bool field takes a bool, `0` or `1`, or `"true"`/`"false"`, `"t"`/`"f"`,
     `"yes"`/`"no"`, `"1"`/`"0"`;
   - a string field takes a string; a class field an object of the class (or
+    `null`); an interface field an object whose class implements it (or
     `null`); a `T?` field `null` or what a `T` field takes; an enum field the
     enum or its number.
 
   Anything else is a `ValueError` naming the field, its type and the value
-  (`field 'age' of User (int) cannot hold "4x"`). Interface and function fields
+  (`field 'age' of User (int) cannot hold "4x"`). Function fields
   can be read but not written, and value structs and fixed arrays neither
   (`canGet()`, `canSet()`).
 - **Nullability as written**: `isNullable()` is true for a field written with
@@ -199,7 +200,7 @@ write it on any object of that class.
 - `fn has(name: string) -> bool` — Whether it has a decorator called `name`.
 - `fn decorator(name: string) -> Decorator` — Its first decorator called `name`, or null.
 - `fn get(obj: any) -> any` — The field's value in `obj`, an object of the declaring class or a subclass (ValueError otherwise).
-- `fn set(obj: any, value: any)` — Stores `value` in the field of `obj`. ValueError when the value does not fit its type, converted as the top of this file says (an int field takes 42, 42.0, true or "42" when in range; a float field any number or numeric string; a bool field true, 1 or "t"), a class field an object of that class or null, a T? field a T or null. Readonly and private fields are written too.
+- `fn set(obj: any, value: any)` — Stores `value` in the field of `obj`. ValueError when the value does not fit its type, converted as the top of this file says (an int field takes 42, 42.0, true or "42" when in range; a float field any number or numeric string; a bool field true, 1 or "t"), a class field an object of that class or null, an interface field an object that implements it or null, a T? field a T or null. Readonly and private fields are written too.
 - `fn toString() -> string`
 
 ### class MethodInfo

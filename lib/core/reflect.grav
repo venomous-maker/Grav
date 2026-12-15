@@ -219,8 +219,8 @@ namespace std.core {
         // fit its type, converted as the top of this file says (an int field takes
         // 42, 42.0, true or "42" when in range; a float field any number or numeric
         // string; a bool field true, 1 or "t"), a class field an object of that
-        // class or null, a T? field a T or null. Readonly and private fields are
-        // written too.
+        // class or null, an interface field an object that implements it or null,
+        // a T? field a T or null. Readonly and private fields are written too.
         fn set(obj: any, value: any) {
             let m = self.meta;
             let t = self.owner;

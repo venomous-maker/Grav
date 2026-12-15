@@ -978,6 +978,13 @@ std::string CodeGen::emitReflection(const std::string &fq) {
             body = "if (v.tag != GRAV_ANY_NULL && (v.tag != GRAV_ANY_OBJ || !grav_is_instance(v.v.p, &" + mangle(t.name) +
                    "_typeinfo))) return 0; { void* old_ = (void*)" + slot + "; void* new_ = v.tag == GRAV_ANY_OBJ ? v.v.p : 0; " +
                    ret + "(new_); " + slot + " = (" + cTy(t) + ")new_; " + rel + "(old_); }";
+        } else if (!f.isWeak && t.isNamed() && reg_->isInterface(t.name)) {
+            // An interface: an object whose class implements it (its table found by the marker), or null.
+            const std::string mk = "&" + mangle(t.name) + "__iface";
+            body = "{ const void* tab_ = v.tag == GRAV_ANY_OBJ ? grav_itab_find(v.v.p, " + mk + ") : 0; " +
+                   "if (v.tag != GRAV_ANY_NULL && !tab_) return 0; " +
+                   "struct GravIface new_ = { tab_ ? v.v.p : 0, tab_ }; grav_retain(new_.obj); " +
+                   "{ struct GravIface old_ = " + slot + "; " + slot + " = new_; grav_iface_release(old_); } }";
         } else if (!f.isWeak) {
             body = rfConvert(t, slot, "return 0;", true);
         }

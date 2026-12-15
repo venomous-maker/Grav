@@ -12,6 +12,14 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixes
+
+- Reflection can set a field typed as an interface (`public sink: Sink`):
+  `FieldInfo.set` takes an object whose class implements it, or null, and
+  refuses anything else with a ValueError. Before, such a field had no setter,
+  so a job or a queued event that held one came back from the queue with it
+  null, and code had to type it `any` instead.
+
 ## 1.18.0 (2026-12-14)
 
 ### Features

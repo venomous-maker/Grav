@@ -195,6 +195,19 @@ test "reflection passes interface arguments to constructors and methods" {
     assertEq(msg != "", true)
 }
 
+test "a field typed as an interface is set from an any (an object that implements it, or null)" {
+    let p = reflect(Pipe).create([null]) as Pipe
+    let f = reflect(Pipe).field("sink")
+    f.set(p, new Upper() as any)
+    assertEq(p.sink.write("ef"), "EF")
+    assertEq((f.get(p) as Sink).write("gh"), "GH")
+    f.set(p, null)
+    assertEq(p.sink == null, true)
+    let msg = ""
+    try { f.set(p, new NotASink() as any) } catch (e: ValueError) { msg = e.message() }
+    assertEq(Str.contains(msg, "cannot hold"), true)
+}
+
 @Made class Defaults {
     public who: string  public n: int  public neg: long  public on: bool  public f: double  public next: Defaults
     constructor(who: string = "ada", n: int = 3, neg: long = -2, on: bool = true, f: double = 1.5, next: Defaults = null) {
