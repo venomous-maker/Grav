@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.19.2 (2026-12-15)
+
 - `grav self-update` and `install.sh` no longer stop, saying nothing, when the update
   has more than 15 commits to list.
 
