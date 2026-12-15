@@ -203,6 +203,83 @@ test "keep-alive reuses connections across requests and threads" {
     s.stop()
 }
 
+// A server of raw connections: answers GETs, counts POSTs and then does as told.
+fn counting(posts: AtomicInt, gets: AtomicInt, onPost: fn(TcpStream)) -> TcpListener {
+    let l = TcpListener.bind("127.0.0.1", 0)
+    Thread.spawn(fn() {
+        while (true) {
+            let c: TcpStream = null
+            try { c = l.accept() } catch (e: Exception) { return }
+            let conn = c
+            Thread.spawn(fn() {
+                try {
+                    while (true) {
+                        let first = conn.readLine(1000)
+                        if (first == "") { break }
+                        let size = 0
+                        while (true) {
+                            let h = Str.trim(conn.readLine(1000))
+                            if (h == "") { break }
+                            if (Str.startsWith(Str.lower(h), "content-length:")) { size = Format.toIntOr(Str.trim(h[15..]), 0) }
+                        }
+                        while (size > 0) { size -= conn.readBytes(size).size() }
+                        if (Str.startsWith(first, "POST")) { posts.increment(); onPost(conn); break }
+                        gets.increment()
+                        if (Str.contains(first, "/hang")) { Time.sleepMs(400) }
+                        conn.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        if (Str.contains(first, "/bye")) { break }
+                    }
+                } catch (e: Exception) { }
+                conn.close()
+            })
+        }
+    })
+    return l
+}
+
+test "a request is never sent twice unless it may be" {
+    let posts = new AtomicInt(0)
+    let gets = new AtomicInt(0)
+    let l = counting(posts, gets, fn(c: TcpStream) { Time.sleepMs(400) })
+    let base = "http://127.0.0.1:${l.port()}"
+    let c = new HttpClient()
+    let kind = fn(f: fn()) -> string { try { f() } catch (e: TimeoutError) { return "timeout" } catch (e: Exception) { return "failed" } return "ok" }
+    // A POST times out on a kept connection, by the timeout it was given: sent once.
+    assertEq(c.get(base + "/").body(), "ok")
+    assertEq(c.idleConnections(), 1)
+    c.timeoutMs = 100
+    let started = Time.monotonicMs()
+    assertEq(kind(fn() { c.post(base + "/pay", "x", "text/plain") }), "timeout")
+    assert(Time.monotonicMs() - started < 350)
+    Time.sleepMs(500)
+    assertEq(posts.get(), 1)
+    // Nor is a GET that timed out.
+    c.timeoutMs = 2000
+    c.get(base + "/")
+    c.timeoutMs = 100
+    let before = gets.get()
+    assertEq(kind(fn() { c.get(base + "/hang") }), "timeout")
+    Time.sleepMs(500)
+    assertEq(gets.get() - before, 1)
+    // The server closes kept connections: the next request, a POST too, opens a new one.
+    c.timeoutMs = 2000
+    c.get(base + "/bye")
+    assertEq(c.idleConnections(), 1)
+    Time.sleepMs(50)
+    posts.set(0)
+    assertEq(c.get(base + "/").body(), "ok")
+    // The server takes a POST on a kept connection and closes without a word: not repeated.
+    let gone = counting(posts, gets, fn(c: TcpStream) { })
+    let other = "http://127.0.0.1:${gone.port()}"
+    c.get(other + "/")
+    assertEq(kind(fn() { c.post(other + "/pay", "x", "text/plain") }), "failed")
+    Time.sleepMs(50)
+    assertEq(posts.get(), 1)
+    c.close()
+    l.close()
+    gone.close()
+}
+
 test "connections: idle ones, pipelining, idle timeouts, streams and upgrades" {
     let s = app()
     s.workers = 2
