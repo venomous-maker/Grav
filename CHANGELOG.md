@@ -31,6 +31,14 @@ Packages state the compiler versions they need in `grav.toml`
   `join`, and `List` `findIndex` and `join`.
 - `Str.chars` (the UTF-8 characters of a string) and `Str.endsWithIgnoreCase`.
 
+### Editors
+
+- Completion and hover offer an extension method only for receivers it fits:
+  `fn Array<int>.sum()` on an `Array<int>`, not an `Array<string>`; a generic one
+  (`fn Array<T>.groupBy<T, K>`) on any `Array`, with `T` filled in. A local set
+  from a call with a lambda argument (`let g = words.groupBy(fn(w) { ... })`) is
+  typed for completion before the first `grav check`.
+
 ### Language
 
 - Extension methods can be generic: `fn Array<T>.second<T>() -> T` adds a method to

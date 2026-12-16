@@ -718,6 +718,26 @@ function stripComment(s) {
 function shortType(t) { return String(t).replace(/\b(?:[a-z_]\w*\.)+(?=[A-Za-z_])/g, ""); }
 
 // The type of `new T<...>(...)`, `T.of(...)`-style or literal initializers.
+// `a.f(x, g(y)).h({ ... })` as `a.f().h()`: every top-level argument list emptied
+// (strings, lambdas and nested brackets skipped whole); the text as it is when
+// the brackets do not balance.
+function emptyArgs(text) {
+  let out = "", depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === '"') {                                   // a string: skip it whole
+      let j = i + 1;
+      while (j < text.length && text[j] !== '"') j += text[j] === "\\" ? 2 : 1;
+      if (depth === 0) out += text.slice(i, j + 1);
+      i = j;
+      continue;
+    }
+    if ("({[".includes(c)) { if (depth === 0) out += c; depth++; continue; }
+    if (")}]".includes(c)) { depth--; if (depth < 0) return text; if (depth === 0) out += c; continue; }
+    if (depth === 0) out += c;
+  }
+  return depth === 0 ? out : text;
+}
 function inferType(init) {
   let m;
   init = stripComment(init || "").trim().replace(/;\s*$/, "").trim();
@@ -767,6 +787,23 @@ function wordAtPosition(text, position) {
 // ---------------------------------------------------------------------------
 // Workspace
 // ---------------------------------------------------------------------------
+// The type arguments written in a type (`HashMap<string, Array<int>>` -> two).
+function typeArgsOf(type) {
+  const m = /^[\w.]+\s*<(.*)>\??$/.exec(String(type || "").trim());
+  return m ? splitParams(m[1]).map((a) => a.trim()) : [];
+}
+// An extension method's own type parameters (`T`, `K` of `fn Array<T>.groupBy<T, K>`).
+function extensionTypeParams(sym) {
+  return splitParams(String(sym.typeParams || "").replace(/^<|>$/g, "")).map((p) => p.split(":")[0].trim()).filter(Boolean);
+}
+// Whether an extension's receiver (`Array<int>`, `Array<T>`) takes a value of a type
+// with these arguments; unknown arguments fit anything.
+function extensionFits(sym, recvArgs) {
+  const own = extensionTypeParams(sym);
+  const short = (t) => t.replace(/\s+/g, "").replace(/(^|<|,)[\w.]*\./g, "$1");
+  return typeArgsOf(sym.extends).every((x, k) => own.includes(x) || !recvArgs[k] || short(x) === short(recvArgs[k]));
+}
+
 class Workspace {
   // The entry points editors call; each runs in a snapshot (see snapshot()).
   static QUERIES = ["definition", "references", "hover", "completion", "signature", "outline", "workspaceSymbols",
@@ -1272,11 +1309,14 @@ class Workspace {
       // a data enum variant's fields live on Shape$Circle: none in source; its methods on the base
       break;
     }
-    // Extension methods (`fn Point.norm()`) of this type, from every file in reach.
+    // Extension methods (`fn Point.norm()`) of this type, from every file in reach;
+    // `fn Array<int>.sum()` only for an Array<int>, `fn Array<T>.groupBy<T, K>()` for any.
+    const recvArgs = typeArgsOf(typeName);
     for (const f of this.searchOrder(file)) {
       const info = this.info(f);
       for (const s of (info && info.symbols) || [])
-        if (s.extends && s.extends.replace(/<.*$/, "").split(".").pop() === short && !out.some((o) => o.sym.name === s.name))
+        if (s.extends && s.extends.replace(/<.*$/, "").split(".").pop() === short && extensionFits(s, recvArgs) &&
+            !out.some((o) => o.sym.name === s.name))
           out.push({ file: f, sym: s });
     }
     return out;
@@ -1294,6 +1334,7 @@ class Workspace {
       type = lit[1] === '""' ? "string" : /^(true|false)$/.test(lit[1]) ? "bool" : lit[1].includes(".") ? "float" : "int";
       e = "_" + e.slice(lit[0].length);
     }
+    e = emptyArgs(e);                                             // f(fn(x) { ... }) is f()
     for (let prev = ""; prev !== e;) { prev = e; e = e.replace(/\([^()]*\)/g, "()").replace(/\[[^\[\]]*\]/g, "[]"); }
     const parts = e.split(".");
     // xs[0], m["k"], f()[1]: the element type, once per index
@@ -1352,6 +1393,13 @@ class Workspace {
     if (!m) return t;
     const base = m[1], args = m[2] ? splitParams(m[2]).map((a) => a.trim()) : [];
     let out = t.replace(/\bSelf\b/g, base.split(".").pop() + (m[2] ? `<${m[2]}>` : ""));
+    if (sym.extends) {                                  // fn Array<T>.groupBy<T, K>: T from the receiver
+      const own = extensionTypeParams(sym);
+      typeArgsOf(sym.extends).forEach((x, k) => {
+        if (own.includes(x) && args[k]) out = out.replace(new RegExp(`\\b${x}\\b`, "g"), args[k]);
+      });
+      return out;
+    }
     if (args.length && sym.container) {
       const cls = this.symbolsNamed(file, sym.container).find((x) => [KIND.Class, KIND.Struct, KIND.Interface].includes(x.sym.kind) && x.sym.typeParams);
       const names = cls ? splitParams(cls.sym.typeParams.replace(/^<|>$/g, "")).map((p) => p.split(":")[0].trim()) : [];

@@ -418,4 +418,26 @@ const ws = new Workspace(process.argv[2], { compiler: process.argv[3] });
 console.log(ws.stdFor(process.argv[2] + "/co/tests/uses_new.grav"));
 ' "$INDEX" "$T" "$GRAV" 2>&1)"
 [ "$r" = "$T/co/lib" ] || fail "the index gives a checkout's test another library: $r"
+# Extension methods: `fn Array<int>.sum()` only on an Array<int>, a generic one
+# (`fn Array<T>.groupBy<T, K>`) on any Array with T bound, and a local set from a
+# call with a lambda argument typed for completion before any check.
+cat > "$T/ext.grav" <<'EOF'
+import "std"
+fn main() {
+    let words: Array<string> = ["pear", "fig"]
+    let groups = words.groupBy(fn(w: string) -> int { return w.length })
+    print(groups.size())
+}
+EOF
+r="$(node -e 'const [index, file] = process.argv.slice(1);
+  const ws = new (require(index).Workspace)({ compiler: "/nonexistent/grav" });
+  const text = require("fs").readFileSync(file, "utf8"), lines = text.split("\n");
+  const complete = (expr) => { const end = lines.lastIndexOf("}");
+    ws.setDoc(file, [...lines.slice(0, end), "    " + expr, ...lines.slice(end)].join("\n"));
+    const r = ws.completion(file, { line: end, character: 4 + expr.length }); ws.setDoc(file, text); return r; };
+  const item = (expr, label) => (complete(expr).find((c) => c.label === label) || {}).detail || "-";
+  console.log([item("words.", "sum"), item("words.", "min"), item("words.", "groupBy"), item("groups.", "containsValue")].join("|"));
+' "$INDEX" "$T/ext.grav" 2>&1)"
+[ "$r" = "-|fn Array<string>.min() -> string|fn Array<string>.groupBy<string, K>(key: fn(string) -> K) -> HashMap<K, Array<string>>|public fn containsValue(value: Array<string>) -> bool" ] \
+  || fail "extension methods in completion: $r"
 echo "editors: ok"
