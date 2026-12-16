@@ -185,3 +185,30 @@ test "SMTP refuses to log in without TLS, and reports server errors" {
     try { new SmtpClient("127.0.0.1", 1).send(new EmailMessage().to("b@x.test")) } catch (e: ValueError) { missing = true }
     assert(missing)                                         // no From address
 }
+
+test "SMTP: an address that would add commands to the envelope is refused (issue #3)" {
+    let bad = ["victim@example.com>\r\nRCPT TO:<attacker@evil.test", "a@x.test\r\nDATA", "a@x.test\nRSET",
+               "a b@x.test", "Name <a@x.test>\r\nRCPT TO:<b@evil.test>", "<>", "", "a@x.test\u{7f}", "a<b@x.test"]
+    for (a in bad) {
+        let refused = 0
+        try { new EmailMessage().to(a) } catch (e: ValueError) { refused += 1 }
+        try { new EmailMessage().cc(a) } catch (e: ValueError) { refused += 1 }
+        try { new EmailMessage().bcc(a) } catch (e: ValueError) { refused += 1 }
+        try { new EmailMessage().from(a) } catch (e: ValueError) { refused += 1 }
+        assertEq(refused, 4, a)
+    }
+    // Set straight into the public fields, they are still refused, before connecting.
+    let m = new EmailMessage().from("a@x.test").to("b@x.test")
+    m.recipients.push("c@x.test>\r\nRCPT TO:<evil@x.test")
+    let msg = ""
+    try { new SmtpClient("127.0.0.1", 1).withSecurity("none").send(m) } catch (e: ValueError) { msg = e.message() }
+    assert(Str.contains(msg, "not a valid email address") && Str.contains(msg, "\\r\\n"), msg)
+    let m2 = new EmailMessage().to("b@x.test")
+    m2.sender = "a@x.test>\r\nRSET\r\nMAIL FROM:<z@x.test"
+    msg = ""
+    try { new SmtpClient("127.0.0.1", 1).withSecurity("none").send(m2) } catch (e: ValueError) { msg = e.message() }
+    assert(Str.contains(msg, "not a valid email address"), msg)
+    // Ordinary addresses, with and without a display name, still go through.
+    let ok = new EmailMessage().from("Ada Lovelace <ada+news@example.co.uk>").to("o'brien@x.test").cc("\"Q\" <q.r_s-t@sub.x.test>")
+    assertEq(ok.allRecipients().join(","), "o'brien@x.test,q.r_s-t@sub.x.test")
+}

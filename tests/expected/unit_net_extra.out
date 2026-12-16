@@ -1,8 +1,9 @@
-running 6 tests
+running 7 tests
   ok    IP addresses: parsing, kinds and canonical text
   ok    CIDR ranges
   ok    Unix sockets carry lines
   ok    DNS and reachability helpers
   ok    SMTP: STARTTLS, login and a multipart message
   ok    SMTP refuses to log in without TLS, and reports server errors
-result: 6 passed, 0 failed
+  ok    SMTP: an address that would add commands to the envelope is refused (issue #3)
+result: 7 passed, 0 failed

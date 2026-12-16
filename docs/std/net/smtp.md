@@ -45,6 +45,11 @@ true
   (and refuses to go on without it), port 465 uses TLS from the start; other ports
   use STARTTLS when offered. `withSecurity("none")` is for local test servers,
   `withTls(ctx)` changes which certificates are trusted.
+- **Addresses** are checked as they are added (`from`, `to`, `cc`, `bcc`) and again
+  by `send`: one holding a control character such as CR or LF, text after
+  `Name <addr>`, or a space, `<` or `>` in the address is a `ValueError`. Those
+  would otherwise be written into the SMTP commands, so an address taken from a
+  form cannot add recipients or a message of its own.
 - Logging in tries AUTH PLAIN, then LOGIN. A refusal at any step throws
   `NetError` with the server's reply (credentials are never included in it).
 
@@ -63,6 +68,7 @@ An email: addresses, subject, a text and/or HTML body, and attachments.
 **Static members**
 
 - `static fn address(text: string) -> string` — "addr@host" from "Name <addr@host>".
+- `static fn envelope(text: string) -> string` — The bare address for the SMTP envelope (MAIL FROM, RCPT TO), which is written to the server as a command line: a ValueError when the text holds a control character or DEL anywhere (CR and LF would start commands of their own), has anything after "Name <addr>", or when the address is empty or holds a space, '<' or '>'.
 - `static fn encodeHeader(value: string) -> string` — A header value safe for any text: non-ASCII is written as a MIME encoded word (=?UTF-8?B?...?=).
 - `static fn base64Lines(data: Bytes) -> string` — Base64 in lines of 76 characters (as MIME bodies are sent).
 
@@ -81,7 +87,7 @@ An email: addresses, subject, a text and/or HTML body, and attachments.
 
 **Methods**
 
-- `fn from(address: string) -> EmailMessage` — The sender, "Name <addr@host>" or "addr@host"; returns this message.
+- `fn from(address: string) -> EmailMessage` — The sender, "Name <addr@host>" or "addr@host"; returns this message. (Each address is checked as it is added: ValueError for one that could not be sent, see envelope.)
 - `fn to(address: string) -> EmailMessage` — Adds a recipient; returns this message.
 - `fn cc(address: string) -> EmailMessage` — Adds a copy recipient (listed in the Cc header).
 - `fn bcc(address: string) -> EmailMessage` — Adds a hidden recipient (not listed in the message).

@@ -71,13 +71,15 @@ namespace std.net {
             self.replyAddress = ""; self.headers = new Headers(); self.attachments = new Array<FormPart>();
         }
         // The sender, "Name <addr@host>" or "addr@host"; returns this message.
-        public fn from(address: string) -> EmailMessage { self.sender = address; return self; }
+        // (Each address is checked as it is added: ValueError for one that could not
+        // be sent, see envelope.)
+        public fn from(address: string) -> EmailMessage { EmailMessage.envelope(address); self.sender = address; return self; }
         // Adds a recipient; returns this message.
-        public fn to(address: string) -> EmailMessage { self.recipients.push(address); return self; }
+        public fn to(address: string) -> EmailMessage { EmailMessage.envelope(address); self.recipients.push(address); return self; }
         // Adds a copy recipient (listed in the Cc header).
-        public fn cc(address: string) -> EmailMessage { self.ccList.push(address); return self; }
+        public fn cc(address: string) -> EmailMessage { EmailMessage.envelope(address); self.ccList.push(address); return self; }
         // Adds a hidden recipient (not listed in the message).
-        public fn bcc(address: string) -> EmailMessage { self.bccList.push(address); return self; }
+        public fn bcc(address: string) -> EmailMessage { EmailMessage.envelope(address); self.bccList.push(address); return self; }
         // The subject; returns this message.
         public fn subject(text: string) -> EmailMessage { self.subjectLine = text; return self; }
         // The plain-text body; returns this message.
@@ -97,7 +99,7 @@ namespace std.net {
         public fn allRecipients() -> Array<string> {
             let out = new Array<string>();
             for (list in [self.recipients, self.ccList, self.bccList]) {
-                for (a in list) { out.push(EmailMessage.address(a)); }
+                for (a in list) { out.push(EmailMessage.envelope(a)); }
             }
             return out;
         }
@@ -106,6 +108,30 @@ namespace std.net {
             let lt = Str.lastIndexOf(text, "<");
             let gt = Str.lastIndexOf(text, ">");
             return lt >= 0 && gt > lt ? Str.trim(text[lt + 1..gt]) : Str.trim(text);
+        }
+        // The bare address for the SMTP envelope (MAIL FROM, RCPT TO), which is
+        // written to the server as a command line: a ValueError when the text holds a
+        // control character or DEL anywhere (CR and LF would start commands of their
+        // own), has anything after "Name <addr>", or when the address is empty or
+        // holds a space, '<' or '>'.
+        static fn envelope(text: string) -> string {
+            let bad = false;
+            for (i in 0..text.length) {
+                let c = Str.charAt(text, i);
+                if (c < 32 || c == 127) { bad = true; }
+            }
+            let t = Str.trim(text);
+            if (Str.contains(t, "<") && !Str.endsWith(t, ">")) { bad = true; }
+            let a = EmailMessage.address(text);
+            if (a == "") { throw new ValueError("an empty email address"); }
+            for (i in 0..a.length) {
+                let c = Str.charAt(a, i);
+                if (c <= 32 || c == 127 || c == 60 || c == 62) { bad = true; }
+            }
+            if (bad) {
+                throw new ValueError("not a valid email address: " + Str.replace(Str.replace(Str.replace(text, "\r", "\\r"), "\n", "\\n"), "\t", "\\t"));
+            }
+            return a;
         }
         // A header value safe for any text: non-ASCII is written as a MIME
         // encoded word (=?UTF-8?B?...?=).
@@ -225,6 +251,7 @@ namespace std.net {
         // Sends `message` to all its recipients in one session.
         public fn send(message: EmailMessage) {
             if (message.sender == "") { throw new ValueError("an email needs a From address"); }
+            EmailMessage.envelope(message.sender);                    // (checked before connecting)
             let rcpts = message.allRecipients();
             if (rcpts.isEmpty()) { throw new ValueError("an email needs at least one recipient"); }
             let conn = self.security == "tls" ? Tls.connect(self.host, self.port, self.tls, self.timeoutMs)
@@ -243,7 +270,7 @@ namespace std.net {
                     }
                 }
                 if (self.user != "") { self.authenticate(conn, ehlo); }
-                self.command(conn, "MAIL FROM:<" + EmailMessage.address(message.sender) + ">", 250);
+                self.command(conn, "MAIL FROM:<" + EmailMessage.envelope(message.sender) + ">", 250);
                 for (r in rcpts) {
                     let rep = self.send(conn, "RCPT TO:<" + r + ">");
                     if (rep.code != 250 && rep.code != 251) { self.fail("RCPT TO:<" + r + ">", rep); }
