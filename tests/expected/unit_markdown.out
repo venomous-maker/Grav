@@ -1,4 +1,5 @@
-running 2 tests
+running 3 tests
   ok    blocks and inline
   ok    safe: raw HTML escaped, script links dropped
-result: 2 passed, 0 failed
+  ok    safe: only relative, http, https and mailto links (issue #1)
+result: 3 passed, 0 failed

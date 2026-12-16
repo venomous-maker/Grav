@@ -28,3 +28,17 @@ test "safe: raw HTML escaped, script links dropped" {
     assert(Str.contains(safe, "<img src=\"data:image/png;base64,AA\" alt=\"q\">"))
     assertEq(Markdown.escape("<a href=\"x\">&"), "&lt;a href=&quot;x&quot;&gt;&amp;")                   // (attributes are always double-quoted)
 }
+
+test "safe: only relative, http, https and mailto links (issue #1)" {
+    let ok = ["https://x.io", "http://x.io/a?b#c", "mailto:a@b.io", "/p", "p/q", "?q=1", "#top", "../x", "HTTPS://X.IO"]
+    for (u in ok) { assertEq(Markdown.toHtml("[a](" + u + ")", true), "<p><a href=\"" + u + "\">a</a></p>") }
+    let bad = ["\u{1}javascript:alert(1)", "\u{0}javascript:alert(1)", "\u{1f}javascript:x", "java\tscript:alert(1)",
+               "JaVaScRiPt:alert(1)", "\u{b}javascript:x", "java\u{7f}script:x", "vbscript:x", "data:text/html,x",
+               "file:///etc/passwd", "ftp://x.io", "javascript\u{1}:x"]
+    for (u in bad) {
+        let html = Markdown.toHtml("[a](" + u + ")", true)
+        assert(!Str.contains(html, "script:") && !Str.contains(html, "data:text") && !Str.contains(html, "file:") && !Str.contains(html, "ftp:"), html)
+    }
+    assertEq(Markdown.toHtml("![q](da\u{1}ta:image/png;base64,AA)", true), "<p><img src=\"da\u{1}ta:image/png;base64,AA\" alt=\"q\"></p>")
+    assertEq(Markdown.toHtml("[a](tel:123)"), "<p><a href=\"tel:123\">a</a></p>")   // (trusted text: as written)
+}

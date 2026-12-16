@@ -407,14 +407,37 @@ namespace std.text {
             if (Str.startsWith(target, "<") && Str.endsWith(target, ">")) { target = target[1..target.length - 1]; }
             return [label, target, title];
         }
-        // A link's address, or "#" in safe mode for one that would run script
-        // (javascript:, vbscript:, data: other than images).
+        // A link's address; in safe mode "#" unless it is relative or uses http, https
+        // or mailto (or is a data: image). The scheme is read as browsers read it:
+        // control characters, spaces and DEL anywhere in it are skipped, so
+        // "\u{1}java\tscript:" is javascript: too.
         private fn url(u: string) -> string {
             if (!self.safe) { return u; }
-            let l = Str.lower(Str.replace(Str.replace(Str.trim(u), " ", ""), "\t", ""));
-            if (Str.startsWith(l, "javascript:") || Str.startsWith(l, "vbscript:") ||
-                (Str.startsWith(l, "data:") && !Str.startsWith(l, "data:image/"))) { return "#"; }
-            return u;
+            let scheme = "";
+            let i = 0;
+            let n = Str.length(u);
+            let colon = false;
+            while (i < n) {
+                let c = Str.charAt(u, i);
+                i += 1;
+                if (c <= 32 || c == 127) { continue; }
+                if (c == 58) { colon = true; break; }                     // ':' ends the scheme
+                if (c == 47 || c == 63 || c == 35) { return u; }          // '/', '?', '#' first: relative
+                if (scheme.length >= 16) { return "#"; }
+                scheme += Str.lower(Str.fromChar(c));
+            }
+            if (!colon) { return u; }                                     // no scheme: relative
+            if (scheme == "http" || scheme == "https" || scheme == "mailto") { return u; }
+            if (scheme == "data") {
+                let rest = "";
+                while (i < n && rest.length < 6) {
+                    let c = Str.charAt(u, i);
+                    i += 1;
+                    if (c > 32 && c != 127) { rest += Str.lower(Str.fromChar(c)); }
+                }
+                if (rest == "image/") { return u; }
+            }
+            return "#";
         }
         static fn escape(s: string) -> string {
             if (!Str.contains(s, "&") && !Str.contains(s, "<") && !Str.contains(s, ">") && !Str.contains(s, "\"")) { return s; }

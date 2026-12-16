@@ -35,8 +35,11 @@ Thanks for joining. See the docs (https://x.io).
   `[links](url "title")`, `![images](src)`, `<https://autolinks>`, line breaks
   (two trailing spaces or `\`), and `\` escapes. Text is HTML-escaped.
 - **Safe mode** (`toHtml(source, true)`, for anything users write): raw HTML is
-  escaped instead of passed through, and links or images to `javascript:`,
-  `vbscript:` or `data:` (other than `data:image/`) point to `#`.
+  escaped instead of passed through, and a link or image keeps its address only
+  when it is relative or uses `http:`, `https:` or `mailto:` (or is a
+  `data:image/`); any other points to `#`. The scheme is read the way browsers
+  read it, ignoring control characters and spaces in it, so `\u{1}javascript:`
+  and `java\tscript:` are caught too.
 - `toText` gives the same text readable without markup (a plain-text mail),
   links written as `text (url)`.
 
