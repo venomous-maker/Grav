@@ -1,0 +1,79 @@
+// lib/collections/array_more.grav — Array methods that need other collections or
+// an order: groupBy, associateBy, distinctBy and shuffle for any element type, and
+// sum/min/max/sort/sorted/binarySearch in natural order for arrays of numbers and
+// strings. They are extension methods (`fn Array<int>.sum()`), so they are only
+// there for the element types that have that order.
+import "array.grav"
+import "hashmap.grav"
+import "hashset.grav"
+import "../core/sort.grav"
+import "../core/random.grav"
+import "../core/exception.grav"
+
+namespace std.collections {
+    use std.core
+
+    // The elements in groups by key(element), each group in array order:
+    // `words.groupBy(fn(w) => w.length)`.
+    fn Array<T>.groupBy<T, K>(key: fn(T) -> K) -> HashMap<K, Array<T>> {
+        let out = new HashMap<K, Array<T>>()
+        for (x in self) { out.getOrPut(key(x), new Array<T>()).push(x) }
+        return out
+    }
+    // A map from key(element) to the element (a later element replaces an earlier
+    // one with the same key): `users.associateBy(fn(u) => u.id)`.
+    fn Array<T>.associateBy<T, K>(key: fn(T) -> K) -> HashMap<K, T> {
+        let out = new HashMap<K, T>()
+        for (x in self) { out.put(key(x), x) }
+        return out
+    }
+    // A map from key(element) to value(element).
+    fn Array<T>.associate<T, K, V>(key: fn(T) -> K, value: fn(T) -> V) -> HashMap<K, V> {
+        let out = new HashMap<K, V>()
+        for (x in self) { out.put(key(x), value(x)) }
+        return out
+    }
+    // The first element for each distinct key(element), in array order.
+    fn Array<T>.distinctBy<T, K>(key: fn(T) -> K) -> Array<T> {
+        let seen = new HashSet<K>()
+        let out = new Array<T>()
+        for (x in self) { if (seen.add(key(x))) { out.push(x) } }
+        return out
+    }
+    // Puts the elements in a random order, in place.
+    fn Array<T>.shuffle<T>() { Random.shuffle(self) }
+
+    // The total.
+    fn Array<int>.sum() -> long { let t: long = 0; for (x in self) { t += x } return t }
+    fn Array<long>.sum() -> long { let t: long = 0; for (x in self) { t += x } return t }
+    fn Array<float>.sum() -> float { let t = 0.0; for (x in self) { t += x } return t }
+
+    // The smallest element (StateError when empty).
+    fn Array<int>.min() -> int { __nonEmpty(self.size(), "min"); let m = self[0]; for (x in self) { if (x < m) { m = x } } return m }
+    fn Array<long>.min() -> long { __nonEmpty(self.size(), "min"); let m = self[0]; for (x in self) { if (x < m) { m = x } } return m }
+    fn Array<float>.min() -> float { __nonEmpty(self.size(), "min"); let m = self[0]; for (x in self) { if (x < m) { m = x } } return m }
+    fn Array<string>.min() -> string { __nonEmpty(self.size(), "min"); let m = self[0]; for (x in self) { if (x < m) { m = x } } return m }
+    // The largest element (StateError when empty).
+    fn Array<int>.max() -> int { __nonEmpty(self.size(), "max"); let m = self[0]; for (x in self) { if (x > m) { m = x } } return m }
+    fn Array<long>.max() -> long { __nonEmpty(self.size(), "max"); let m = self[0]; for (x in self) { if (x > m) { m = x } } return m }
+    fn Array<float>.max() -> float { __nonEmpty(self.size(), "max"); let m = self[0]; for (x in self) { if (x > m) { m = x } } return m }
+    fn Array<string>.max() -> string { __nonEmpty(self.size(), "max"); let m = self[0]; for (x in self) { if (x > m) { m = x } } return m }
+
+    // Sorts in place, smallest first (strings by byte order).
+    fn Array<int>.sort() { Sort.sort(self) }
+    fn Array<long>.sort() { Sort.sort(self) }
+    fn Array<float>.sort() { Sort.sort(self) }
+    fn Array<string>.sort() { Sort.sort(self) }
+    // Sorts in place, largest first.
+    fn Array<int>.sortDescending() { Sort.sortDescending(self) }
+    fn Array<long>.sortDescending() { Sort.sortDescending(self) }
+    fn Array<float>.sortDescending() { Sort.sortDescending(self) }
+    fn Array<string>.sortDescending() { Sort.sortDescending(self) }
+    // In a sorted array: the position of `key`, or -(insertion point) - 1.
+    fn Array<int>.binarySearch(key: int) -> int { return Sort.binarySearch(self, key) }
+    fn Array<long>.binarySearch(key: long) -> int { return Sort.binarySearch(self, key) }
+    fn Array<float>.binarySearch(key: float) -> int { return Sort.binarySearch(self, key) }
+    fn Array<string>.binarySearch(key: string) -> int { return Sort.binarySearch(self, key) }
+
+    fn __nonEmpty(n: int, what: string) { if (n == 0) { throw new StateError(what + " of an empty array") } }
+}

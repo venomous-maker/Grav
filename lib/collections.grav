@@ -1,5 +1,6 @@
 // lib/collections.grav — `import "std/collections"`: Array, List, Stack/Queue, Set, Map, HashMap, HashSet, Deque, PriorityQueue, LinkedList, SortedMap, BitSet, BloomFilter, Pair/Triple.
 import "collections/array.grav"
+import "collections/array_more.grav"
 import "collections/list.grav"
 import "collections/stack.grav"
 import "collections/set.grav"

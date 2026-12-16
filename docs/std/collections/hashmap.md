@@ -112,6 +112,14 @@ kiwi: 5
 - `fn entries() -> Array<Pair<K, V>>` — Every key with its value, as pairs (in no particular order).
 - `fn putAll(other: HashMap<K, V>)` — Copies every entry of `other` into this map (replacing values of shared keys).
 - `fn removeWhere(f: fn(K, V) -> bool) -> int` — Removes the entries for which f(key, value) holds; returns how many.
+- `fn set(key: K, value: V)` — `set(key, value)`: the same as put (the name other languages use).
+- `fn containsValue(value: V) -> bool` — Whether some key holds `value` (compared with ==).
+- `fn putIfAbsent(key: K, value: V) -> bool` — Sets `key` to `value` only when the key is absent; whether it was added.
+- `fn update(key: K, fallback: V, f: fn(V) -> V) -> V` — Sets `key` to f(its value, or `fallback` when absent) and returns the new value: `counts.update(word, 0, fn(n) { return n + 1 })`.
+- `fn any(f: fn(K, V) -> bool) -> bool` — Whether f(key, value) holds for some entry.
+- `fn all(f: fn(K, V) -> bool) -> bool` — Whether f(key, value) holds for every entry (true when empty).
+- `fn countWhere(f: fn(K, V) -> bool) -> int` — How many entries f(key, value) holds for.
+- `fn mapValues<U>(f: fn(K, V) -> U) -> HashMap<K, U>` — A new map with the same keys and f(key, value) as each value.
 - `fn filter(f: fn(K, V) -> bool) -> HashMap<K, V>` — A new map with the entries for which f(key, value) holds.
 
 ### class HashMapIterator<K, V> implements Iterator<Entry<K, V>>

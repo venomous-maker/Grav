@@ -86,6 +86,61 @@ namespace std.collections {
         }
         // Copies every entry of `other` into this map.
         public fn putAll(other: Map<K, V>) { other.forEach(fn(k, v) { self.put(k, v) }) }
+        // `set(key, value)`: the same as put (the name other languages use).
+        public fn set(key: K, value: V) { self.put(key, value); }
+        // Whether some key holds `value` (compared with ==).
+        public fn containsValue(value: V) -> bool {
+            for ((_, v) in self) { if (v == value) { return true; } }
+            return false;
+        }
+        // Sets `key` to `value` only when the key is absent; whether it was added.
+        public fn putIfAbsent(key: K, value: V) -> bool {
+            if (self.containsKey(key)) { return false; }
+            self.put(key, value);
+            return true;
+        }
+        // Sets `key` to f(its value, or `fallback` when absent) and returns the new
+        // value: `counts.update(word, 0, fn(n) { return n + 1 })`.
+        public fn update(key: K, fallback: V, f: fn(V) -> V) -> V {
+            let v = f(self.getOr(key, fallback));
+            self.put(key, v);
+            return v;
+        }
+        // Whether f(key, value) holds for some entry.
+        public fn any(f: fn(K, V) -> bool) -> bool {
+            for ((k, v) in self) { if (f(k, v)) { return true; } }
+            return false;
+        }
+        // Whether f(key, value) holds for every entry (true when empty).
+        public fn all(f: fn(K, V) -> bool) -> bool {
+            for ((k, v) in self) { if (!f(k, v)) { return false; } }
+            return true;
+        }
+        // How many entries f(key, value) holds for.
+        public fn countWhere(f: fn(K, V) -> bool) -> int {
+            let n = 0;
+            for ((k, v) in self) { if (f(k, v)) { n += 1; } }
+            return n;
+        }
+        // A new map with the same keys and f(key, value) as each value.
+        public fn mapValues<U>(f: fn(K, V) -> U) -> Map<K, U> {
+            let out = new Map<K, U>();
+            for ((k, v) in self) { out.put(k, f(k, v)); }
+            return out;
+        }
+        // A new map with the entries for which f(key, value) holds.
+        public fn filter(f: fn(K, V) -> bool) -> Map<K, V> {
+            let out = new Map<K, V>();
+            for ((k, v) in self) { if (f(k, v)) { out.put(k, v); } }
+            return out;
+        }
+        // Removes the entries for which f(key, value) holds; returns how many.
+        public fn removeWhere(f: fn(K, V) -> bool) -> int {
+            let gone = new Array<K>();
+            for ((k, v) in self) { if (f(k, v)) { gone.push(k); } }
+            for (k in gone) { self.remove(k); }
+            return gone.size();
+        }
     }
 
     // Walks keys and values kept side by side in two arrays (Map, SortedMap), as pairs.

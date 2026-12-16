@@ -394,6 +394,32 @@ namespace std.collections {
         }
         // Whether no element passes `pred`.
         public fn none(pred: fn(T) -> bool) -> bool { return !self.any(pred); }
+        // The last element f holds for, or `fallback` when there is none.
+        public fn findLast(pred: fn(T) -> bool, fallback: T) -> T {
+            for (i in self.len - 1..-1 step -1) { if (pred(self.data[i])) { return self.data[i]; } }
+            return fallback;
+        }
+        // The position of the last element f holds for, or -1.
+        public fn findLastIndex(pred: fn(T) -> bool) -> int {
+            for (i in self.len - 1..-1 step -1) { if (pred(self.data[i])) { return i; } }
+            return -1;
+        }
+        // The elements in arrays of `size` (the last may be shorter): [1,2,3,4,5]
+        // chunked(2) is [[1,2],[3,4],[5]]. `size` must be at least 1.
+        public fn chunked(size: int) -> Array<Array<T>> {
+            if (size < 1) { throw new ValueError("chunked: size must be at least 1, got " + str(size)); }
+            let out = new Array<Array<T>>();
+            for (i in 0..self.len step size) { out.push(self.slice(i, i + size > self.len ? self.len : i + size)); }
+            return out;
+        }
+        // Every run of `size` neighbours, moving one at a time: [1,2,3,4]
+        // windowed(3) is [[1,2,3],[2,3,4]]. `size` must be at least 1.
+        public fn windowed(size: int) -> Array<Array<T>> {
+            if (size < 1) { throw new ValueError("windowed: size must be at least 1, got " + str(size)); }
+            let out = new Array<Array<T>>();
+            for (i in 0..self.len - size + 1) { out.push(self.slice(i, i + size)); }
+            return out;
+        }
         // The positions 0..size() as an array.
         public fn indices() -> Array<int> {
             let out = new Array<int>(self.len);

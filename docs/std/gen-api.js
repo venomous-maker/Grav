@@ -54,6 +54,13 @@ function render(file) {
       out.push("");
     }
   }
+  // Extension methods (`fn Array<int>.sum() -> long`): top-level methods.
+  const exts = symbols.filter((s) => !s.container && s.kind === 6 && /^\s*fn\s+[^\s(]+\./.test(s.detail || "") && !hidden(s.name));
+  if (exts.length) {
+    out.push("### Extension methods", "");
+    for (const f of exts) out.push(memberLine(f));
+    out.push("");
+  }
   if (fns.length) {
     out.push("### Functions", "");
     for (const f of fns) out.push(memberLine(f));

@@ -12,6 +12,30 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Standard library
+
+- `HashMap`, `Map` and `SortedMap`: `set(key, value)` (the same as `put`),
+  `containsValue`, `putIfAbsent`, `update(key, fallback, f)`, `mapValues`, `any`,
+  `all` and `countWhere`; `Map` and `SortedMap` also get `filter` and
+  `removeWhere`, and `SortedMap` gets `getOrPut`, `putAll`, `floorKey`,
+  `ceilingKey`, `lowerKey`, `higherKey`, `pollFirst` and `pollLast`.
+- `HashSet` and `Set`: `filter`, `map`, `any`, `all`, `removeWhere`,
+  `isSupersetOf`, `isDisjoint` and `symmetricDifference`.
+- `Array`: `findLast`, `findLastIndex`, `chunked` and `windowed`; and, as extension
+  methods ([array_more](docs/std/collections/array_more.md)), `groupBy`,
+  `associateBy`, `associate`, `distinctBy` and `shuffle` for any array, and `sum`,
+  `min`, `max`, `sort()`, `sortDescending()` and `binarySearch` for arrays of
+  numbers and strings.
+- `List`, `LinkedList` and `Deque`: `map`, `mapTo`, `fold`, `findFirst`, `none` and
+  `sumBy`; `LinkedList` and `Deque` also `filter`, `any`, `all`, `countWhere` and
+  `join`, and `List` `findIndex` and `join`.
+- `Str.chars` (the UTF-8 characters of a string) and `Str.endsWithIgnoreCase`.
+
+### Language
+
+- Extension methods can be generic: `fn Array<T>.second<T>() -> T` adds a method to
+  every `Array`, with `T` inferred from the receiver.
+
 ### Compiler
 
 - A rebuild copies, checks and generates only the methods of library generic

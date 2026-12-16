@@ -202,6 +202,8 @@ Output:
 - `static fn levenshtein(a: string, b: string) -> int` — The number of single-character edits (insert, delete, replace) that turn a into b, counted in bytes: levenshtein("kitten", "sitting") == 3.
 - `static fn commonPrefix(a: string, b: string) -> string` — The longest start that a and b share.
 - `static fn startsWithIgnoreCase(s: string, prefix: string) -> bool` — Whether `s` starts with `prefix`, ignoring case.
+- `static fn endsWithIgnoreCase(s: string, suffix: string) -> bool` — Whether `s` ends with `suffix`, ignoring case.
+- `static fn chars(s: string) -> Array<string>` — The characters of `s`, each a string of one UTF-8 character ("héllo" has 5). A malformed byte is a character of its own.
 - `static fn containsIgnoreCase(s: string, sub: string) -> bool` — Whether `s` contains `sub`, ignoring case.
 
 <!-- api:end -->

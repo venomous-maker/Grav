@@ -147,6 +147,61 @@ namespace std.collections {
             while (n != null) { out.push(n.value); n = n.next; }
             return out;
         }
+        // A new LinkedList of the elements f holds for.
+        public fn filter(keep: fn(T) -> bool) -> LinkedList<T> {
+            let out = new LinkedList<T>();
+            for (x in self) { if (keep(x)) { out.addLast(x); } }
+            return out;
+        }
+        // Whether f holds for some element.
+        public fn any(pred: fn(T) -> bool) -> bool {
+            for (x in self) { if (pred(x)) { return true; } }
+            return false;
+        }
+        // Whether f holds for every element (true when empty).
+        public fn all(pred: fn(T) -> bool) -> bool {
+            for (x in self) { if (!pred(x)) { return false; } }
+            return true;
+        }
+        // How many elements f holds for.
+        public fn countWhere(pred: fn(T) -> bool) -> int {
+            let n = 0;
+            for (x in self) { if (pred(x)) { n += 1; } }
+            return n;
+        }
+        // The elements as text joined by `sep`.
+        public fn join(sep: string) -> string { return self.toArray().join(sep); }
+        // A new LinkedList of f(element) for each element.
+        public fn map(f: fn(T) -> T) -> LinkedList<T> {
+            let out = new LinkedList<T>();
+            for (x in self) { out.addLast(f(x)); }
+            return out;
+        }
+        // A new LinkedList of f(element), of another element type.
+        public fn mapTo<U>(f: fn(T) -> U) -> LinkedList<U> {
+            let out = new LinkedList<U>();
+            for (x in self) { out.addLast(f(x)); }
+            return out;
+        }
+        // Combines the elements in order: f(f(init, first), second), ...
+        public fn fold<A>(init: A, f: fn(A, T) -> A) -> A {
+            let acc = init;
+            for (x in self) { acc = f(acc, x); }
+            return acc;
+        }
+        // The first element f holds for, or `fallback`.
+        public fn findFirst(pred: fn(T) -> bool, fallback: T) -> T {
+            for (x in self) { if (pred(x)) { return x; } }
+            return fallback;
+        }
+        // Whether f holds for no element.
+        public fn none(pred: fn(T) -> bool) -> bool { return !self.any(pred); }
+        // The sum of f(element).
+        public fn sumBy(f: fn(T) -> float) -> float {
+            let t = 0.0;
+            for (x in self) { t += f(x); }
+            return t;
+        }
     }
 
     // Walks a LinkedList from a node to the back.

@@ -481,6 +481,26 @@ namespace std.text {
         static fn startsWithIgnoreCase(s: string, prefix: string) -> bool {
             return Str.startsWith(Str.lower(s), Str.lower(prefix));
         }
+        // Whether `s` ends with `suffix`, ignoring case.
+        static fn endsWithIgnoreCase(s: string, suffix: string) -> bool {
+            return Str.endsWith(Str.lower(s), Str.lower(suffix));
+        }
+        // The characters of `s`, each a string of one UTF-8 character ("héllo" has 5).
+        // A malformed byte is a character of its own.
+        static fn chars(s: string) -> Array<string> {
+            let out = new Array<string>();
+            let n = s.length;
+            let i = 0;
+            while (i < n) {
+                let b = Str.charAt(s, i);
+                let w = b < 0x80 ? 1 : (b >= 0xF0 ? 4 : (b >= 0xE0 ? 3 : (b >= 0xC0 ? 2 : 1)));
+                if (i + w > n) { w = 1; }
+                for (k in 1..w) { if ((Str.charAt(s, i + k) & 0xC0) != 0x80) { w = 1; break; } }
+                out.push(Str.substring(s, i, w));
+                i += w;
+            }
+            return out;
+        }
         // Whether `s` contains `sub`, ignoring case.
         static fn containsIgnoreCase(s: string, sub: string) -> bool {
             return Str.contains(Str.lower(s), Str.lower(sub));

@@ -304,6 +304,20 @@ void applyInferences(Program &program, const InferenceTable &table) {
                 else if (auto *m = as<MemberExpr>(c->callee.get())) name = m->member;
                 auto it = table.entries.find(siteKey(scope, c->line, c->col, name));
                 if (it != table.entries.end()) c->typeArgs = it->second;
+                // `xs.groupBy(f)` through a generic extension: the call to it
+                // (`__ext_groupBy<Args>(xs, f)`, see TypeChecker::useExtension).
+                else if (auto *m = as<MemberExpr>(c->callee.get())) {
+                    auto ext = table.entries.find(siteKey(scope, c->line, c->col, "__ext_" + m->member));
+                    if (ext != table.entries.end()) {
+                        auto callee = std::make_unique<NameExpr>();
+                        callee->name = "__ext_" + m->member;
+                        callee->line = m->line;
+                        callee->col = m->col;
+                        c->args.insert(c->args.begin(), std::move(m->object));
+                        c->callee = std::move(callee);
+                        c->typeArgs = ext->second;
+                    }
+                }
             } else if (auto *n = as<NewExpr>(&e)) {
                 auto it = table.entries.find(siteKey(scope, n->line, n->col, n->className));
                 if (it != table.entries.end()) n->typeArgs = it->second;

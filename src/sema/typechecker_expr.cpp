@@ -948,6 +948,32 @@ TypeRef TypeChecker::checkIndex(IndexExpr &e) {
 bool TypeChecker::useExtension(CallExpr &e, MemberExpr &mem, const TypeRef &objType) {
     std::string fn = "__ext_" + mem.member;
     std::string fq = reg_->resolveFunc(fn, currentNs_);
+    // A generic extension (`fn Array<T>.groupBy<T, K>(...)`): a generic function,
+    // whose type arguments the call infers, receiver first.
+    if (fq.empty() && program_) {
+        for (const auto &cand : nameCandidates(fn, currentNs_, program_->uses)) {
+            auto g = program_->generics.functions.find(cand);
+            if (g == program_->generics.functions.end()) continue;
+            std::string base = objType.isNamed() ? objType.name : "";
+            if (auto inst = program_->generics.instances.find(base); inst != program_->generics.instances.end())
+                base = inst->second.first;
+            auto simple = [](const std::string &n) { return n.substr(n.rfind('.') + 1); };
+            bool fits = false;
+            for (const auto &sig : g->second)
+                if (!sig.params.empty() && sig.params[0].isNamed() && !base.empty() &&
+                    simple(sig.params[0].name) == simple(base))
+                    fits = true;
+            if (!fits) continue;
+            auto callee = std::make_unique<NameExpr>();
+            callee->name = fn;
+            callee->line = mem.line;
+            callee->col = mem.col;
+            e.args.insert(e.args.begin(), std::move(mem.object));
+            e.callee = std::move(callee);
+            return true;
+        }
+        return false;
+    }
     if (fq.empty()) return false;
     // Only one for this receiver (a generic one is checked at the call).
     const auto &overloads = reg_->funcOverloads(fq);

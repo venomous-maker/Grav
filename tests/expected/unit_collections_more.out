@@ -1,0 +1,8 @@
+running 6 tests
+  ok    HashMap, Map and SortedMap: the new map methods
+  ok    HashSet and Set: the new set methods
+  ok    Array: grouping, chunks, windows and natural order
+  ok    List, LinkedList and Deque: map, filter and fold
+  ok    Str.chars and endsWithIgnoreCase
+  ok    a generic extension method infers T from the receiver
+result: 6 passed, 0 failed

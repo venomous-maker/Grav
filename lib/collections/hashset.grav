@@ -85,6 +85,48 @@ namespace std.collections {
             let ok = mine.all(fn(x) => other.contains(x));
             free(mine);
             return ok;
+        }        // Whether every element of `other` is in this set.
+        public fn isSupersetOf(other: HashSet<T>) -> bool { return other.isSubsetOf(self); }
+        // Whether the two sets share no element.
+        public fn isDisjoint(other: HashSet<T>) -> bool {
+            for (x in self.toArray()) { if (other.contains(x)) { return false; } }
+            return true;
+        }
+        // The elements in exactly one of the two sets.
+        public fn symmetricDifference(other: HashSet<T>) -> HashSet<T> {
+            let r = self.difference(other);
+            let theirs = other.difference(self);
+            for (x in theirs.toArray()) { r.add(x); }
+            return r;
+        }
+        // A new set of the elements f holds for.
+        public fn filter(f: fn(T) -> bool) -> HashSet<T> {
+            let r = new HashSet<T>();
+            for (x in self.toArray()) { if (f(x)) { r.add(x); } }
+            return r;
+        }
+        // A new set of f(element) for each element (equal results kept once).
+        public fn map<U>(f: fn(T) -> U) -> HashSet<U> {
+            let r = new HashSet<U>();
+            for (x in self.toArray()) { r.add(f(x)); }
+            return r;
+        }
+        // Whether f holds for some element.
+        public fn any(f: fn(T) -> bool) -> bool {
+            for (x in self.toArray()) { if (f(x)) { return true; } }
+            return false;
+        }
+        // Whether f holds for every element (true when empty).
+        public fn all(f: fn(T) -> bool) -> bool {
+            for (x in self.toArray()) { if (!f(x)) { return false; } }
+            return true;
+        }
+        // Removes the elements f holds for; returns how many.
+        public fn removeWhere(f: fn(T) -> bool) -> int {
+            let gone = new Array<T>();
+            for (x in self.toArray()) { if (f(x)) { gone.push(x); } }
+            for (x in gone) { self.remove(x); }
+            return gone.size();
         }
     }
 

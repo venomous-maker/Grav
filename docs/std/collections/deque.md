@@ -74,5 +74,16 @@ Output:
 - `fn forEach(f: fn(T))` — Calls f on each element, front to back.
 - `fn toString() -> string` — As text: [1, 2, 3] (strings in quotes).
 - `fn toArray() -> Array<T>` — The elements as a new Array, front to back.
+- `fn filter(keep: fn(T) -> bool) -> Deque<T>` — A new Deque of the elements f holds for.
+- `fn any(pred: fn(T) -> bool) -> bool` — Whether f holds for some element.
+- `fn all(pred: fn(T) -> bool) -> bool` — Whether f holds for every element (true when empty).
+- `fn countWhere(pred: fn(T) -> bool) -> int` — How many elements f holds for.
+- `fn join(sep: string) -> string` — The elements as text joined by `sep`.
+- `fn map(f: fn(T) -> T) -> Deque<T>` — A new Deque of f(element) for each element.
+- `fn mapTo<U>(f: fn(T) -> U) -> Deque<U>` — A new Deque of f(element), of another element type.
+- `fn fold<A>(init: A, f: fn(A, T) -> A) -> A` — Combines the elements in order: f(f(init, first), second), ...
+- `fn findFirst(pred: fn(T) -> bool, fallback: T) -> T` — The first element f holds for, or `fallback`.
+- `fn none(pred: fn(T) -> bool) -> bool` — Whether f holds for no element.
+- `fn sumBy(f: fn(T) -> float) -> float` — The sum of f(element).
 
 <!-- api:end -->

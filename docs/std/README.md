@@ -62,6 +62,7 @@ them too: `"42" as int`, `price as float`, `19.99 as Decimal`.
 | Module | Contents |
 |--------|----------|
 | [array](collections/array.md) | `Array<T>`: the growable list |
+| [array_more](collections/array_more.md) | `groupBy`, `associateBy`, `sum`, `min`, `max`, `sort()` and more on arrays |
 | [list](collections/list.md) | `List<T>`: a list with collection-style names |
 | [deque](collections/deque.md) | `Deque<T>`: add and remove at both ends |
 | [stack](collections/stack.md) | `Stack<T>` (last in, first out) and `Queue<T>` (first in, first out) |

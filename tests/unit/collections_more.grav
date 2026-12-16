@@ -1,0 +1,170 @@
+// Collection methods added in 1.20: maps' set/containsValue/putIfAbsent/update/
+// mapValues/any/all/countWhere (and filter/removeWhere on Map and SortedMap),
+// SortedMap's neighbour keys and polls, sets' filter/map/any/all/removeWhere and
+// set relations, Array's grouping, chunks, windows and natural-order helpers, the
+// list types' map/filter/reduce family, and Str.chars / endsWithIgnoreCase.
+import "std"
+
+fn byInt(a: int, b: int) -> int { return a - b }
+
+test "HashMap, Map and SortedMap: the new map methods" {
+    let h = new HashMap<string, int>()
+    h.set("a", 1)
+    h["b"] = 2
+    assert(h.containsValue(2) && !h.containsValue(9))
+    assert(h.putIfAbsent("c", 3) && !h.putIfAbsent("c", 30))
+    assertEq(h.get("c"), 3)
+    assertEq(h.update("a", 0, fn(n: int) -> int { return n + 10 }), 11)
+    assertEq(h.update("z", 0, fn(n: int) -> int { return n + 1 }), 1)
+    assert(h.any(fn(k: string, v: int) -> bool { return v > 10 }))
+    assert(h.all(fn(k: string, v: int) -> bool { return v > 0 }))
+    assertEq(h.countWhere(fn(k: string, v: int) -> bool { return v < 5 }), 3)
+    let names = h.mapValues(fn(k: string, v: int) -> string { return k + str(v) })
+    assertEq(names.get("a"), "a11")
+
+    let m = new Map<string, int>()
+    m.set("x", 1)
+    m.set("y", 2)
+    m.set("z", 3)
+    assertEq(m.filter(fn(k: string, v: int) -> bool { return v != 2 }).keys().join(","), "x,z")
+    assertEq(m.removeWhere(fn(k: string, v: int) -> bool { return v > 2 }), 1)
+    assertEq(m.keys().join(","), "x,y")
+    assertEq(m.mapValues(fn(k: string, v: int) -> int { return v * 10 }).values().join(","), "10,20")
+    assert(m.containsValue(2) && m.any(fn(k: string, v: int) -> bool { return k == "y" }))
+
+    let s = new SortedMap<int, string>(byInt)
+    for (k in [10, 20, 30, 40]) { s.set(k, "v" + str(k)) }
+    assertEq(s.floorKey(25, -1), 20)
+    assertEq(s.floorKey(20, -1), 20)
+    assertEq(s.floorKey(5, -1), -1)
+    assertEq(s.ceilingKey(25, -1), 30)
+    assertEq(s.ceilingKey(45, -1), -1)
+    assertEq(s.lowerKey(20, -1), 10)
+    assertEq(s.higherKey(20, -1), 30)
+    assertEq(s.higherKey(40, -1), -1)
+    assertEq(s.getOrPut(15, "new"), "new")
+    let first = s.pollFirst()
+    assertEq(first.first, 10)
+    let last = s.pollLast()
+    assertEq(last.second, "v40")
+    assertEq(s.keys().join(","), "15,20,30")
+    assertEq(s.filter(fn(k: int, v: string) -> bool { return k > 15 }).keys().join(","), "20,30")
+    assertEq(s.mapValues(fn(k: int, v: string) -> int { return k * 2 }).values().join(","), "30,40,60")
+    let other = new SortedMap<int, string>(byInt)
+    other.set(1, "one")
+    s.putAll(other)
+    assertEq(s.firstKey(), 1)
+}
+
+test "HashSet and Set: the new set methods" {
+    let a = new HashSet<int>()
+    a.addAll([1, 2, 3, 4])
+    let b = new HashSet<int>()
+    b.addAll([3, 4, 5])
+    let sorted = fn(xs: Array<int>) -> string { xs.sortBy(byInt); return xs.join(",") }
+    assertEq(sorted(a.symmetricDifference(b).toArray()), "1,2,5")
+    assert(!a.isDisjoint(b))
+    let c = new HashSet<int>()
+    c.add(9)
+    assert(a.isDisjoint(c) && a.isSupersetOf(a.filter(fn(x: int) -> bool { return x > 2 })))
+    assertEq(sorted(a.map(fn(x: int) -> int { return x % 2 }).toArray()), "0,1")
+    assert(a.any(fn(x: int) -> bool { return x == 4 }) && a.all(fn(x: int) -> bool { return x > 0 }))
+    assertEq(a.removeWhere(fn(x: int) -> bool { return x % 2 == 0 }), 2)
+    assertEq(sorted(a.toArray()), "1,3")
+
+    let s = new Set<string>()
+    s.add("a")
+    s.add("bb")
+    s.add("ccc")
+    let t = new Set<string>()
+    t.add("bb")
+    assert(s.isSupersetOf(t) && !s.isDisjoint(t))
+    assertEq(s.symmetricDifference(t).toArray().join(","), "a,ccc")
+    assertEq(s.map(fn(x: string) -> int { return x.length }).toArray().join(","), "1,2,3")
+    assertEq(s.filter(fn(x: string) -> bool { return x.length > 1 }).size(), 2)
+    assertEq(s.removeWhere(fn(x: string) -> bool { return x == "a" }), 1)
+    assert(s.all(fn(x: string) -> bool { return x.length > 1 }) && !s.any(fn(x: string) -> bool { return x == "a" }))
+}
+
+test "Array: grouping, chunks, windows and natural order" {
+    let xs: Array<int> = [5, 3, 9, 1]
+    xs.sort()
+    assertEq(xs.join(","), "1,3,5,9")
+    assertEq(xs.sum(), 18)
+    assertEq(xs.min(), 1)
+    assertEq(xs.max(), 9)
+    assertEq(xs.binarySearch(5), 2)
+    assert(xs.binarySearch(4) < 0)
+    xs.sortDescending()
+    assertEq(xs.join(","), "9,5,3,1")
+    let fs: Array<float> = [1.5, 2.5]
+    assertEq(fs.sum(), 4.0)
+    let ws: Array<string> = ["pear", "fig", "plum", "kiwi"]
+    assertEq(ws.min(), "fig")
+    assertEq(ws.groupBy(fn(w: string) -> int { return w.length }).get(4).join(","), "pear,plum,kiwi")
+    assertEq(ws.distinctBy(fn(w: string) -> int { return w.length }).join(","), "pear,fig")
+    assertEq(ws.associateBy(fn(w: string) -> string { return w[0..1] }).get("p"), "plum")
+    assertEq(ws.associate(fn(w: string) -> string { return w }, fn(w: string) -> int { return w.length }).get("fig"), 3)
+    assertEq(ws.chunked(3).size(), 2)
+    assertEq(ws.chunked(3).get(1).join(","), "kiwi")
+    assertEq(ws.windowed(2).get(2).join(","), "plum,kiwi")
+    assertEq(ws.windowed(9).size(), 0)
+    assertEq(ws.findLast(fn(w: string) -> bool { return w.length == 4 }, ""), "kiwi")
+    assertEq(ws.findLastIndex(fn(w: string) -> bool { return w == "fig" }), 1)
+    let shuffled = ws.copy()
+    shuffled.shuffle()
+    shuffled.sort()
+    assertEq(shuffled.join(","), "fig,kiwi,pear,plum")
+    let empty = new Array<int>()
+    let threw = 0
+    try { empty.max() } catch (e: StateError) { threw += 1 }
+    try { ws.chunked(0) } catch (e: ValueError) { threw += 1 }
+    assertEq(threw, 2)
+}
+
+test "List, LinkedList and Deque: map, filter and fold" {
+    let l = new List<int>()
+    l.add(1)
+    l.add(2)
+    l.add(3)
+    assertEq(l.map(fn(x: int) -> int { return x * 2 }).join(","), "2,4,6")
+    assertEq(l.mapTo(fn(x: int) -> string { return "n" + str(x) }).join(","), "n1,n2,n3")
+    assertEq(l.fold(0, fn(a: int, x: int) -> int { return a + x }), 6)
+    assertEq(l.findFirst(fn(x: int) -> bool { return x > 1 }, -1), 2)
+    assertEq(l.findIndex(fn(x: int) -> bool { return x == 3 }), 2)
+    assert(l.none(fn(x: int) -> bool { return x > 5 }))
+    assertEq(l.sumBy(fn(x: int) -> float { return x * 1.0 }), 6.0)
+
+    let k = new LinkedList<int>()
+    for (x in [1, 2, 3, 4]) { k.addLast(x) }
+    assertEq(k.filter(fn(x: int) -> bool { return x % 2 == 0 }).join(","), "2,4")
+    assertEq(k.map(fn(x: int) -> int { return x + 1 }).join(","), "2,3,4,5")
+    assert(k.any(fn(x: int) -> bool { return x == 4 }) && k.all(fn(x: int) -> bool { return x > 0 }))
+    assertEq(k.countWhere(fn(x: int) -> bool { return x > 2 }), 2)
+    assertEq(k.fold("", fn(a: string, x: int) -> string { return a + str(x) }), "1234")
+
+    let d = new Deque<int>()
+    d.pushBack(2)
+    d.pushFront(1)
+    d.pushBack(3)
+    assertEq(d.mapTo(fn(x: int) -> string { return str(x * x) }).join(" "), "1 4 9")
+    assertEq(d.filter(fn(x: int) -> bool { return x != 2 }).join(","), "1,3")
+    assertEq(d.findFirst(fn(x: int) -> bool { return x > 1 }, 0), 2)
+    assert(d.none(fn(x: int) -> bool { return x > 3 }))
+}
+
+test "Str.chars and endsWithIgnoreCase" {
+    assertEq(Str.chars("héllo").size(), 5)
+    assertEq(Str.chars("héllo").get(1), "é")
+    assertEq(Str.chars("").size(), 0)
+    assert(Str.endsWithIgnoreCase("Report.PDF", ".pdf") && !Str.endsWithIgnoreCase("a.txt", ".pdf"))
+}
+
+fn Array<T>.second<T>() -> T { return self[1] }
+
+test "a generic extension method infers T from the receiver" {
+    let xs: Array<string> = ["a", "b"]
+    let ns: Array<int> = [7, 8]
+    assertEq(xs.second(), "b")
+    assertEq(ns.second(), 8)
+}

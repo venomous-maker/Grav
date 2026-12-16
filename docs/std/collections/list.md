@@ -71,5 +71,13 @@ false
 - `fn sortBy(cmp: fn(T, T) -> int)` — Sorts in place (stable): cmp(a, b) < 0 puts a first.
 - `fn toString() -> string` — As text: [1, 2, 3] (strings in quotes).
 - `fn toArray() -> Array<T>` — The elements as a new Array.
+- `fn map(f: fn(T) -> T) -> List<T>` — A new List of f(element) for each element.
+- `fn mapTo<U>(f: fn(T) -> U) -> List<U>` — A new List of f(element), of another element type.
+- `fn fold<A>(init: A, f: fn(A, T) -> A) -> A` — Combines the elements in order: f(f(init, first), second), ...
+- `fn findFirst(pred: fn(T) -> bool, fallback: T) -> T` — The first element f holds for, or `fallback`.
+- `fn none(pred: fn(T) -> bool) -> bool` — Whether f holds for no element.
+- `fn sumBy(f: fn(T) -> float) -> float` — The sum of f(element).
+- `fn findIndex(pred: fn(T) -> bool) -> int` — The position of the first element f holds for, or -1.
+- `fn join(sep: string) -> string` — The elements as text joined by `sep`.
 
 <!-- api:end -->

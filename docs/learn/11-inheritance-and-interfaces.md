@@ -540,7 +540,9 @@ Output:
 ```
 
 Extensions work on classes, structs, interfaces, the built-in types, and
-generic types with their type arguments (`Array<int>`). They are ordinary
+generic types with their type arguments (`Array<int>`). An extension can be
+generic too: `fn Array<T>.second<T>() -> T { return self[1] }` adds `second` to
+every array, and the call infers `T` from the receiver. They are ordinary
 functions underneath, so:
 
 - they see only what any outside code sees (public members), and cannot be

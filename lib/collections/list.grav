@@ -66,6 +66,41 @@ namespace std.collections {
         public fn toString() -> string { return self.items.toString() }
         // The elements as a new Array.
         public fn toArray() -> Array<T> { return self.items.copy(); }
+        // A new List of f(element) for each element.
+        public fn map(f: fn(T) -> T) -> List<T> {
+            let out = new List<T>();
+            for (x in self.items) { out.add(f(x)); }
+            return out;
+        }
+        // A new List of f(element), of another element type.
+        public fn mapTo<U>(f: fn(T) -> U) -> List<U> {
+            let out = new List<U>();
+            for (x in self.items) { out.add(f(x)); }
+            return out;
+        }
+        // Combines the elements in order: f(f(init, first), second), ...
+        public fn fold<A>(init: A, f: fn(A, T) -> A) -> A {
+            let acc = init;
+            for (x in self.items) { acc = f(acc, x); }
+            return acc;
+        }
+        // The first element f holds for, or `fallback`.
+        public fn findFirst(pred: fn(T) -> bool, fallback: T) -> T {
+            for (x in self.items) { if (pred(x)) { return x; } }
+            return fallback;
+        }
+        // Whether f holds for no element.
+        public fn none(pred: fn(T) -> bool) -> bool { return !self.any(pred); }
+        // The sum of f(element).
+        public fn sumBy(f: fn(T) -> float) -> float {
+            let t = 0.0;
+            for (x in self.items) { t += f(x); }
+            return t;
+        }
+        // The position of the first element f holds for, or -1.
+        public fn findIndex(pred: fn(T) -> bool) -> int { return self.items.findIndex(pred); }
+        // The elements as text joined by `sep`.
+        public fn join(sep: string) -> string { return self.items.join(sep); }
     }
 
 }

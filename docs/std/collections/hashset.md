@@ -68,5 +68,13 @@ false
 - `fn intersect(other: HashSet<T>) -> HashSet<T>` — A new set with the elements in both sets.
 - `fn difference(other: HashSet<T>) -> HashSet<T>` — A new set with the elements of this set that are not in `other`.
 - `fn isSubsetOf(other: HashSet<T>) -> bool` — Whether every element of this set is in `other`.
+- `fn isSupersetOf(other: HashSet<T>) -> bool`
+- `fn isDisjoint(other: HashSet<T>) -> bool` — Whether the two sets share no element.
+- `fn symmetricDifference(other: HashSet<T>) -> HashSet<T>` — The elements in exactly one of the two sets.
+- `fn filter(f: fn(T) -> bool) -> HashSet<T>` — A new set of the elements f holds for.
+- `fn map<U>(f: fn(T) -> U) -> HashSet<U>` — A new set of f(element) for each element (equal results kept once).
+- `fn any(f: fn(T) -> bool) -> bool` — Whether f holds for some element.
+- `fn all(f: fn(T) -> bool) -> bool` — Whether f holds for every element (true when empty).
+- `fn removeWhere(f: fn(T) -> bool) -> int` — Removes the elements f holds for; returns how many.
 
 <!-- api:end -->

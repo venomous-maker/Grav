@@ -74,5 +74,23 @@ map throw `IndexError`.
 - `fn forEach(f: fn(K, V))` — Calls f with each key and value, in key order.
 - `fn iterator() -> EntryIterator<K, V>` — Every key with its value, one at a time, in key order: what `for ((k, v) in map)` uses.
 - `fn entries() -> Array<Pair<K, V>>` — Every key with its value, as pairs, in key order.
+- `fn getOrPut(key: K, fallback: V) -> V` — The value for `key`, inserting `fallback` first when absent.
+- `fn putAll(other: SortedMap<K, V>)` — Copies every entry of `other` into this map (replacing values of shared keys).
+- `fn floorKey(key: K, fallback: K) -> K` — The largest key at or below `key` (`fallback` when there is none).
+- `fn ceilingKey(key: K, fallback: K) -> K` — The smallest key at or above `key` (`fallback` when there is none).
+- `fn lowerKey(key: K, fallback: K) -> K` — The largest key strictly below `key` (`fallback` when there is none).
+- `fn higherKey(key: K, fallback: K) -> K` — The smallest key strictly above `key` (`fallback` when there is none).
+- `fn pollFirst() -> Pair<K, V>` — Removes and returns the entry with the smallest key (IndexError when empty).
+- `fn pollLast() -> Pair<K, V>` — Removes and returns the entry with the largest key (IndexError when empty).
+- `fn set(key: K, value: V)` — `set(key, value)`: the same as put (the name other languages use).
+- `fn containsValue(value: V) -> bool` — Whether some key holds `value` (compared with ==).
+- `fn putIfAbsent(key: K, value: V) -> bool` — Sets `key` to `value` only when the key is absent; whether it was added.
+- `fn update(key: K, fallback: V, f: fn(V) -> V) -> V` — Sets `key` to f(its value, or `fallback` when absent) and returns the new value: `counts.update(word, 0, fn(n) { return n + 1 })`.
+- `fn any(f: fn(K, V) -> bool) -> bool` — Whether f(key, value) holds for some entry.
+- `fn all(f: fn(K, V) -> bool) -> bool` — Whether f(key, value) holds for every entry (true when empty).
+- `fn countWhere(f: fn(K, V) -> bool) -> int` — How many entries f(key, value) holds for.
+- `fn mapValues<U>(f: fn(K, V) -> U) -> SortedMap<K, U>` — A new map with the same keys and f(key, value) as each value.
+- `fn filter(f: fn(K, V) -> bool) -> SortedMap<K, V>` — A new map with the entries for which f(key, value) holds.
+- `fn removeWhere(f: fn(K, V) -> bool) -> int` — Removes the entries for which f(key, value) holds; returns how many.
 
 <!-- api:end -->
