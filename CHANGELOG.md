@@ -12,6 +12,32 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Security
+
+- Markdown safe mode (`Markdown.toHtml(text, true)`) kept a link such as
+  `[x](\u{1}javascript:...)`: browsers skip the control character and run the
+  script. Safe mode now keeps a link or image address only when it is relative or
+  uses `http:`, `https:` or `mailto:` (or is a `data:image/`), reading the scheme
+  as browsers do. ([#1](https://github.com/venomous-maker/Grav/issues/1))
+- `Xml.parse`, `Yaml.parse` and `Toml.parse` refuse nesting deeper than 512 levels
+  with a `ValueError`, as `Json.parse` does: a small deeply nested body ran the
+  stack out. A stack overflow on any thread other than the main one (an
+  `HttpServer` request, a `Thread`, an async worker) now panics that thread, which
+  its recovery point catches as it always did on the main thread, instead of
+  killing the process with SIGSEGV. ([#2](https://github.com/venomous-maker/Grav/issues/2))
+- `EmailMessage.from`, `to`, `cc` and `bcc`, and `SmtpClient.send`, throw
+  `ValueError` for an address holding a control character (CR or LF wrote SMTP
+  commands of their own: extra recipients, a whole message), text after
+  `Name <addr>`, or a space, `<` or `>` in the address.
+  ([#3](https://github.com/venomous-maker/Grav/issues/3))
+
+### Compiler
+
+- A build lets go of the syntax tree, the checker and the generated C before the C
+  compiler runs, instead of holding them until it ends: the CRM web app's build
+  peaked at 4.4 GB across `grav` and `cc` and now peaks at 3.2 GB (`grav` holds
+  57 MB while `cc` runs, from 1.3 GB). The C is the same.
+
 ## 1.19.2 (2026-12-15)
 
 - `grav self-update` and `install.sh` no longer stop, saying nothing, when the update
