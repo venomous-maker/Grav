@@ -28,6 +28,7 @@ static std::string byteStringTable() {
 void CodeGen::emitFaultSupport() {
     typedefs_ += R"C(#include <signal.h>
 #include <sys/resource.h>
+#include <sys/mman.h>
 static GRAV_COLD GRAV_NORETURN void grav_fault_index_of(const char* what, long long i, long long n);
 #define grav_fault_index(i, n) grav_fault_index_of("array", (i), (n))
 static GRAV_COLD GRAV_NORETURN void grav_fault_div(void);
@@ -216,6 +217,12 @@ void CodeGen::emitFaultRaisers() {
    its more detailed report. */
 static char* grav_stack_top = 0;
 static size_t grav_stack_size = 0;
+/* Every other thread: its own stack's bounds, and the signal stack the handler
+   runs on there (a thread starts without one, and an overflow on it would
+   otherwise kill the whole process instead of panicking that thread). */
+static _Thread_local char* grav_tstack_lo = 0;
+static _Thread_local char* grav_tstack_hi = 0;
+static _Thread_local void* grav_taltstack = 0;
 #ifdef GRAV_SANITIZED
 static struct sigaction grav_prev_fault[3];   /* SIGSEGV, SIGBUS, SIGFPE */
 static int grav_fault_slot(int sig) { return sig == SIGSEGV ? 0 : sig == SIGBUS ? 1 : 2; }
@@ -227,6 +234,8 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     if (sig == SIGFPE) what = "arithmetic fault";
     else if ((uintptr_t)addr < 65536) what = "null reference: a field or method was used through a null value";
     else if (grav_stack_top && addr < grav_stack_top && addr + grav_stack_size + (1 << 20) > grav_stack_top)
+        what = "stack overflow (is a recursion missing its base case?)";
+    else if (grav_tstack_lo && addr < grav_tstack_hi && addr + (1 << 20) > grav_tstack_lo)
         what = "stack overflow (is a recursion missing its base case?)";
     else what = "invalid memory access";
 #ifdef GRAV_SANITIZED
@@ -259,6 +268,46 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     if (grav_nframes > 24) fprintf(stderr, "    ... %d calls deep\n", grav_nframes);
 #endif
     _exit(1);
+}
+#if defined(__linux__) && !defined(__APPLE__)
+extern int pthread_getattr_np(pthread_t, pthread_attr_t*);
+#endif
+#define GRAV_ALTSTACK (1 << 16)
+/* Called as a thread starts running Grav code (grav_mutator_begin). The signal
+   stack is mapped on its own (malloc on a new thread would make glibc reserve a
+   64 MB arena for it), and its pages are only touched when a fault arrives. */
+static void grav_thread_faults(void) {
+    if (grav_taltstack) return;
+    stack_t cur;
+    if (sigaltstack(0, &cur) == 0 && !(cur.ss_flags & SS_DISABLE)) return; /* (a sanitizer's own) */
+    void* p = mmap(0, GRAV_ALTSTACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return;
+    stack_t ss;
+    ss.ss_sp = p; ss.ss_size = GRAV_ALTSTACK; ss.ss_flags = 0;
+    if (sigaltstack(&ss, 0) != 0) { munmap(p, GRAV_ALTSTACK); return; }
+    grav_taltstack = p;
+#if defined(__APPLE__)
+    grav_tstack_hi = (char*)pthread_get_stackaddr_np(pthread_self());
+    grav_tstack_lo = grav_tstack_hi - pthread_get_stacksize_np(pthread_self());
+#elif defined(__linux__)
+    pthread_attr_t a;
+    if (pthread_getattr_np(pthread_self(), &a) == 0) {
+        void* lo; size_t n;
+        if (pthread_attr_getstack(&a, &lo, &n) == 0) { grav_tstack_lo = (char*)lo; grav_tstack_hi = (char*)lo + n; }
+        pthread_attr_destroy(&a);
+    }
+#endif
+}
+/* A thread ending: its signal stack goes. */
+static void grav_thread_faults_end(void) {
+    if (!grav_taltstack) return;
+    stack_t ss;
+    memset(&ss, 0, sizeof ss);
+    ss.ss_flags = SS_DISABLE;
+    ss.ss_size = GRAV_ALTSTACK;
+    sigaltstack(&ss, 0);
+    munmap(grav_taltstack, GRAV_ALTSTACK);
+    grav_taltstack = 0;
 }
 static void grav_install_faults(void) {
     /* (A sanitizer may already run its handlers on a stack of its own: keep it.) */

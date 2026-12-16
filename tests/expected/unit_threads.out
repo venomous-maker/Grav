@@ -1,4 +1,4 @@
-running 11 tests
+running 12 tests
   ok    join waits for the body
   ok    a body that throws is reported by join
   ok    several threads can join the same thread
@@ -10,4 +10,5 @@ running 11 tests
   ok    receiving from a channel is a safe point
   ok    cycles are collected while other threads wait
   ok    a busy thread's cycles are collected before it ends
-result: 11 passed, 0 failed
+  ok    a stack overflow on a thread is that thread's panic, not the process's (issue #2)
+result: 12 passed, 0 failed

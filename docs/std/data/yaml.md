@@ -54,7 +54,8 @@ limits:
   the number 777 (write `0o777` for octal). Keys that are not text become their
   text.
 - **Errors** are `ValueError`s with the line and column; `Yaml.tryParse` returns
-  null instead.
+  null instead. Collections nested more than 512 deep are an error too, so
+  untrusted input cannot overflow the stack.
 - **Writing.** `Yaml.stringify(value, indent)` writes block style, quoting text
   only when it would otherwise read back as something else (`"yes"` stays text
   in YAML 1.1 readers too), and writing multi-line text as a literal block.

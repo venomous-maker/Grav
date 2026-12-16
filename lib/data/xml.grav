@@ -136,6 +136,7 @@ namespace std.data {
         private n: int
         private i: int = 0
         private line: int = 1
+        private depth: int = 0
         constructor(text: string) { self.s = text; self.n = text.length; }
 
         fn document() -> XmlNode {
@@ -187,7 +188,16 @@ namespace std.data {
             if (self.i == start) { self.fail("expected a name"); }
             return self.s[start..self.i];
         }
+        // Nesting deeper than this is refused (as JSON does): each level is a call,
+        // and untrusted input must not be able to run the stack out.
         private fn element() -> XmlNode {
+            self.depth += 1;
+            if (self.depth > 512) { self.fail("elements are nested too deeply"); }
+            let el = self.elementHere();
+            self.depth -= 1;
+            return el;
+        }
+        private fn elementHere() -> XmlNode {
             self.advance(1);                                         // <
             let el = XmlNode.element(self.name());
             while (true) {

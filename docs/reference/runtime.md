@@ -59,6 +59,10 @@ to it, running `finally` blocks on the way:
 - each `HttpServer` request answers 500 and logs the panic;
 - each `Thread` body reports the panic through `join()`.
 
+That holds for a stack overflow on any thread: each runs the fault handler on a
+signal stack of its own, so a runaway recursion in one request or thread does not
+end the whole process.
+
 Recovery is controlled by `Panic.setRecovery`, `Panic.setThreadRecovery` and the
 `GRAV_PANIC_RECOVERY` environment variable. See [`Panic`](../std/core/panic.md).
 

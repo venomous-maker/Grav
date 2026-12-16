@@ -1,0 +1,34 @@
+// Untrusted XML, YAML and TOML nested without end: a ValueError past 512 levels,
+// never a stack overflow (issue #2). Nesting up to the limit still parses.
+import "std"
+
+fn deepError(parse: fn(string) -> string, text: string) -> string {
+    try { return "parsed: " + parse(text) } catch (e: ValueError) { return e.message() }
+}
+
+test "XML: nesting is capped" {
+    let ok = Str.repeat("<a>", 512) + Str.repeat("</a>", 512)
+    assertEq(Xml.parse(ok).name, "a")
+    let msg = deepError(fn(t: string) -> string { return Xml.parse(t).name }, Str.repeat("<a>", 300000))
+    assert(Str.contains(msg, "nested too deeply"), msg)
+}
+
+test "TOML: nesting is capped" {
+    let ok = "x = " + Str.repeat("[", 511) + Str.repeat("]", 511)
+    assert(Toml.parse(ok).has("x"))
+    let fn1 = fn(t: string) -> string { return Toml.parse(t).toJson() }
+    assert(Str.contains(deepError(fn1, "x = " + Str.repeat("[", 300000)), "nested too deeply"))
+    assert(Str.contains(deepError(fn1, "x = " + Str.repeat("{a = ", 300000)), "nested too deeply"))
+}
+
+test "YAML: flow and block nesting are capped" {
+    let ok = Str.repeat("[", 500) + Str.repeat("]", 500)
+    assert(Yaml.parse(ok).isArray())
+    let fn1 = fn(t: string) -> string { return Yaml.parse(t).toJson() }
+    assert(Str.contains(deepError(fn1, Str.repeat("[", 300000)), "nested too deeply"))
+    assert(Str.contains(deepError(fn1, Str.repeat("{a: ", 300000)), "nested too deeply"))
+    assert(Str.contains(deepError(fn1, Str.repeat("- ", 300000) + "x"), "nested too deeply"))
+    let block = new StringBuilder()
+    for (k in 0..2000) { block.append(Str.repeat(" ", k)).append("k:\n") }
+    assert(Str.contains(deepError(fn1, block.toString()), "nested too deeply"))
+}

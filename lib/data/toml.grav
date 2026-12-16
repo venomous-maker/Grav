@@ -98,6 +98,7 @@ namespace std.data {
         private root: JsonValue = Json.object()
         // tables named by a header, and objects made by dotted keys or arrays (by identity)
         private defined: HashSet<string> = new HashSet<string>()
+        private depth: int = 0
         constructor(text: string) { self.s = text; self.n = text.length; }
 
         fn document() -> JsonValue {
@@ -217,7 +218,16 @@ namespace std.data {
         }
 
         // ── values ───────────────────────────────────────────────────────────
+        // Nesting deeper than this is refused (as JSON does): each level is a call,
+        // and untrusted input must not be able to run the stack out.
         private fn value() -> JsonValue {
+            self.depth += 1;
+            if (self.depth > 512) { self.fail("arrays and inline tables are nested too deeply"); }
+            let v = self.valueHere();
+            self.depth -= 1;
+            return v;
+        }
+        private fn valueHere() -> JsonValue {
             if (self.i >= self.n) { self.fail("expected a value"); }
             let c = self.s[self.i];
             if (c == 34) {

@@ -846,13 +846,18 @@ static void grav_stw_end(void) {
 /* Candidates of threads that ended before a collector took them (under reglock). */
 static void** grav_gc_orphans = 0;
 static size_t grav_gc_norphans = 0, grav_gc_corphans = 0;
+/* A thread's own signal stack and stack bounds (codegen_faults.cpp). */
+static GRAV_UNUSED void grav_thread_faults(void);
+static GRAV_UNUSED void grav_thread_faults_end(void);
 /* A thread starting to run Grav code: registered before it touches any object,
    so a collector stops it too. */
-static GRAV_UNUSED void grav_mutator_begin(void) { (void)grav_my_tid(); }
+static GRAV_UNUSED void grav_mutator_begin(void) { (void)grav_my_tid(); grav_thread_faults(); }
 #else
 static GRAV_UNUSED void grav_blocking_enter(void) {}
 static GRAV_UNUSED void grav_blocking_leave(void) {}
-static GRAV_UNUSED void grav_mutator_begin(void) {}
+static GRAV_UNUSED void grav_thread_faults(void);
+static GRAV_UNUSED void grav_thread_faults_end(void);
+static GRAV_UNUSED void grav_mutator_begin(void) { grav_thread_faults(); }
 #endif /* GRAV_BIASED */
 /* A contended lock or a condition wait, as a blocking region (above). */
 static GRAV_UNUSED void grav_mutex_lock(pthread_mutex_t* m) {
@@ -1647,6 +1652,7 @@ static void grav_thread_end(void) {
 #else
     grav_pool_drain(0);
 #endif /* GRAV_BIASED */
+    grav_thread_faults_end();
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);  /* counted in Thread.start */
     free(grav_pool); grav_pool = 0; grav_pool_cap = 0;
     free(grav_dead); grav_dead = 0; grav_dead_cap = 0; grav_dead_n = 0;

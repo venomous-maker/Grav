@@ -1,0 +1,5 @@
+running 3 tests
+  ok    XML: nesting is capped
+  ok    TOML: nesting is capped
+  ok    YAML: flow and block nesting are capped
+result: 3 passed, 0 failed

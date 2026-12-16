@@ -196,3 +196,17 @@ test "a busy thread's cycles are collected before it ends" {
     idle.join()
     assert(seen.get() >= 50000, "freed ${seen.get()} of 100000")
 }
+
+fn runaway(n: int) -> int { return runaway(n + 1) + 1 }
+
+test "a stack overflow on a thread is that thread's panic, not the process's (issue #2)" {
+    for (k in 0..3) {
+        let t = new Thread(fn() { println(str(runaway(0))) })
+        t.start()
+        let failure = t.joinResult()
+        assert(Str.contains(failure, "stack overflow"), failure)
+    }
+    let ok = new Thread(fn() { })
+    ok.start()
+    assertEq(ok.joinResult(), "")
+}

@@ -7,8 +7,9 @@ into the same `JsonValue` tree as JSON, so the rest of the program uses it the
 same way: tables are objects, arrays are arrays, and dates and times are kept
 as their text. `Toml.stringify` writes a `JsonValue` object back: plain values
 first, then `[tables]` and `[[arrays of tables]]` (dates come out as quoted
-strings). Malformed input, or a key or table defined twice, is a `ValueError`
-naming the line. Its results match Python's `tomllib`.
+strings). Malformed input, a key or table defined twice, or arrays and inline
+tables nested more than 512 deep is a `ValueError` naming the line. Its results
+match Python's `tomllib`.
 
 ```grav
 import "std"

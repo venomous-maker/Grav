@@ -166,6 +166,7 @@ namespace std.data {
         private line: int = 1
         private lineStart: int = 0
         private anchors: HashMap<string, JsonValue> = new HashMap<string, JsonValue>()
+        private depth: int = 0
         constructor(text: string) {
             self.src = text;
             self.n = text.length;
@@ -285,6 +286,18 @@ namespace std.data {
         }
         // The node at the current position (a line's content, or after "- " or "key: ").
         private fn nodeHere(parent: int) -> JsonValue {
+            self.enter();
+            let v = self.nodeAt(parent);
+            self.depth -= 1;
+            return v;
+        }
+        // Nesting deeper than this is refused (as JSON does): each level is a call,
+        // and untrusted input must not be able to run the stack out.
+        private fn enter() {
+            self.depth += 1;
+            if (self.depth > 512) { self.fail("collections are nested too deeply"); }
+        }
+        private fn nodeAt(parent: int) -> JsonValue {
             let anchor = "";
             let tag = "";
             while (true) {
@@ -741,6 +754,12 @@ namespace std.data {
             return out;
         }
         private fn flowNode() -> JsonValue {
+            self.enter();
+            let v = self.flowNodeHere();
+            self.depth -= 1;
+            return v;
+        }
+        private fn flowNodeHere() -> JsonValue {
             let anchor = "";
             let tag = "";
             while (true) {

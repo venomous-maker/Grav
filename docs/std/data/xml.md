@@ -8,7 +8,8 @@ feeds, sitemaps, SOAP and SAML replies and office files' XML parts. Entities and
 character references are decoded and CDATA kept as text. A document with a DTD
 (`<!DOCTYPE>`) is refused: DTDs are how XML entity attacks (XXE, "billion
 laughs") get in. Names keep their namespace prefix; `localName()` drops it, and
-`child`/`find` match either.
+`child`/`find` match either. Elements nested more than 512 deep are a
+`ValueError` (as in JSON, YAML and TOML), so untrusted input cannot overflow the stack.
 
 ```grav
 import "std"
