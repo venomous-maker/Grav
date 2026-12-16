@@ -51,8 +51,13 @@ void CodeGen::emitPrototypes(const Program &program) {
             for (const auto &x : c->extraCtors) ctorProto(x);
             if (c->destructor.present)
                 protos_ += "static void " + mangle(c->fqName) + "__drop(" + S + "* self);\n";
+            bool instance = program_ && program_->generics.instances.count(c->fqName);
             for (const auto &m : c->methods) {
                 if (!m.hasBody) continue;
+                if (m.stub) { stubNames_.insert(methodCName(c->fqName, m.name)); continue; }
+                if (instance)
+                    instanceMethods_.push_back({methodCName(c->fqName, m.name),
+                                                c->fqName + "." + (m.sourceName.empty() ? m.name : m.sourceName)});
                 std::string self = m.isStatic ? "" : S;
                 protos_ += "static " + cTy(m.returnType) + " " +
                            methodCName(c->fqName, m.name) +
@@ -171,7 +176,7 @@ void CodeGen::emitClassBodies(const ClassDecl &cls) {
     emitConstructor(cls);
     emitDestructor(cls);
     for (const auto &m : cls.methods) {
-        if (m.hasBody) emitMethod(cls, m);
+        if (m.hasBody && !m.stub) emitMethod(cls, m);
     }
     if (const ClassInfo *ci = reg_->cls(cls.fqName)) {
         for (const auto &m : ci->methods) {

@@ -12,6 +12,17 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Compiler
+
+- A rebuild copies, checks and generates only the methods of library generic
+  instances (`Array<User>`, `HashMap<string, Order>`, a package's `Query<Post>`)
+  that the last build of the program used; the others keep their signatures. A new
+  call to one adds it on another checking pass, and code that needs one any other
+  way rebuilds with every method copied, so programs build and run as before. Your
+  own generic classes, instances new since the last build, and first builds are
+  copied whole, so errors and warnings are unchanged. Rebuilding the CRM web app's
+  C: 1.45 GB to 0.79 GB peak, 11 s to 8 s. `GRAV_LAZY=0` turns it off.
+
 ## 1.19.3 (2026-12-16)
 
 ### Security

@@ -276,6 +276,7 @@ void TypeChecker::checkClass(ClassDecl &cls) {
         currentReturnsSelf_ = m.returnsSelf;
         currentInferScope_ = m.inferScope;
         checkDefaults(m.params);
+        if (m.stub) continue;            // (a library instance's method nothing uses: see LazyPlan)
         pushScope();
         for (auto &p : m.params) declareLocal(p.name, p.type, true, false, m.line, m.col);
         checkBlock(m.body);

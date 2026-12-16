@@ -36,6 +36,7 @@ struct MethodInfo {
     std::string definingClass;      // FQ
     MethodDecl *decl = nullptr;      // AST node (for body); null for interface/synthetic
     bool hasBody = false;
+    bool stub = false;               // MethodDecl::stub: its body was not copied
     // Synthetic accessor info (auto-generated getter/setter for a private field).
     AccessorKind accessor = AccessorKind::None;
     std::string accessorField;       // the field this accessor reads/writes (or delegates to)

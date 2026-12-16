@@ -246,6 +246,12 @@ if [ $UPDATE = 0 ] && [ -x tests/infer_cache.sh ]; then
   else cat "$TMP/infer.out"; fail=$((fail+1)); fi
 fi
 
+# Lazy library instance methods: edits build as with every method copied.
+if [ $UPDATE = 0 ] && [ -x tests/lazy_methods.sh ]; then
+  if bash tests/lazy_methods.sh >"$TMP/lazy.out" 2>&1; then tail -1 "$TMP/lazy.out"
+  else cat "$TMP/lazy.out"; fail=$((fail+1)); fi
+fi
+
 # A program of many files that repeat their `use` lines: what the front end holds.
 if [ $UPDATE = 0 ] && [ -x tests/many_uses.sh ]; then
   if bash tests/many_uses.sh >"$TMP/uses.out" 2>&1; then tail -1 "$TMP/uses.out"

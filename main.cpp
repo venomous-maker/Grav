@@ -9,6 +9,9 @@
 #include <cstdlib>
 #include <filesystem>
 #include <map>
+#include <cctype>
+#include <unordered_map>
+#include <unordered_set>
 #include <memory>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -20,6 +23,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <algorithm>
 #include <chrono>
@@ -32,6 +36,7 @@
 #include "common/diagnostics.h"
 #include "driver/build_cache.h"
 #include "driver/infer_cache.h"
+#include "driver/lazy_cache.h"
 #include "driver/modules.h"
 #include "driver/format.h"
 #include "driver/packages.h"
@@ -701,6 +706,34 @@ int main(int argc, char **argv) {
         // driver/infer_cache.h): an edit usually needs one pass instead of three.
         std::string seedPath = useStdin || !stdinFor.empty() ? "" : grav::inferCache::pathFor(inputPath, testMode);
         size_t seeded = 0;
+        // Library instances' methods the last build used (sema/monomorph.h, LazyPlan):
+        // the others are copied as signatures only. GRAV_LAZY=0 copies everything.
+        std::string lazyPath = seedPath.empty() ? "" : seedPath + ".lazy";
+        if (const char *lz = std::getenv("GRAV_LAZY"); (lz && std::string(lz) == "0") || !gLoader) lazyPath.clear();
+        std::vector<char> libraryLine;              // per combined line: std or a package
+        unsigned long long libraryHash = 1469598103934665603ULL;
+        if (!lazyPath.empty()) {
+            std::map<std::string, bool> own;
+            libraryLine.resize(srcMap.size());
+            size_t at = 0;
+            for (size_t i = 0; i < srcMap.size() && at <= source.size(); ++i) {
+                size_t eol = source.find('\n', at);
+                if (eol == std::string::npos) eol = source.size();
+                auto it = own.find(srcMap[i].file);
+                if (it == own.end()) it = own.emplace(srcMap[i].file, gLoader->isOwnFile(srcMap[i].file)).first;
+                libraryLine[i] = !it->second;
+                if (libraryLine[i]) {
+                    for (size_t k = at; k < eol; ++k) libraryHash = (libraryHash ^ (unsigned char)source[k]) * 1099511628211ULL;
+                    libraryHash = (libraryHash ^ '\n') * 1099511628211ULL;
+                }
+                at = eol + 1;
+            }
+        }
+        grav::LazyPlan lazyPlan;
+        bool lazyOn = false;
+        lazyPlan.isLibraryLine = [&libraryLine](int line) {
+            return line >= 1 && line <= (int)libraryLine.size() && libraryLine[line - 1];
+        };
         for (int attempt = 0;; ++attempt) {
         bool retry = false;
         for (int pass = 0; pass < 8; ++pass) {
@@ -713,6 +746,14 @@ int main(int argc, char **argv) {
             if (pass == 0 && attempt == 0) {
                 seeded = grav::inferCache::load(seedPath, *programPtr, inference);
                 if (timesOn) std::cerr << "gravc: " << seeded << " inference(s) from the last build\n";
+                grav::lazyCache::Entry last;
+                if (!lazyPath.empty() && grav::lazyCache::load(lazyPath, programPtr->surfaceHash, libraryHash, last)) {
+                    lazyPlan.instances = std::move(last.instances);
+                    lazyPlan.methods = std::move(last.methods);
+                    lazyOn = true;
+                }
+                if (timesOn) std::cerr << "gravc: " << (lazyOn ? std::to_string(lazyPlan.methods.size()) : std::string("no"))
+                                       << " library instance method(s) from the last build\n";
             }
             grav::lowerEnumConstructors(*programPtr); // Shape.Circle(r) -> new Shape$Circle(r)
             grav::boxAssignedCaptures(*programPtr);   // variables lambdas assign live in shared cells
@@ -720,14 +761,14 @@ int main(int argc, char **argv) {
             lap("parse", pass);
 
             // Expand generic structs/functions into concrete instances before symbols.
-            errors = grav::monomorphize(*programPtr, &inference);
+            errors = grav::monomorphize(*programPtr, &inference, lazyOn ? &lazyPlan : nullptr);
             lap("monomorphize", pass);
             registerDisplayNames(programPtr->generics);
             registerVariantNames(*programPtr);
             // A failed expansion leaves half-made instances; checking them would only
             // bury the real error under follow-on errors from library code.
             if (!errors.empty()) {
-                if (seeded > 0) { retry = true; break; } // (maybe a seed's doing: try without)
+                if (seeded > 0 || lazyOn) { retry = true; break; } // (maybe a seed's doing: try without)
                 for (const auto &err : errors) printDiag(err, srcMap);
                 if (!gJson) std::cerr << "gravc: " << errors.size() << " error(s); aborting\n";
                 return 1;
@@ -748,12 +789,13 @@ int main(int argc, char **argv) {
         }
         // A program that fails with seeds is compiled again without them, so a seed
         // can never be the cause of an error.
-        if (!retry && !errors.empty() && seeded > 0) retry = true;
+        if (!retry && !errors.empty() && (seeded > 0 || lazyOn)) retry = true;
         if (!retry) break;
         if (timesOn) std::cerr << "gravc: errors with the last build's inferences: again without them\n";
         inference = grav::InferenceTable();
         errors.clear();
         seeded = 0;
+        lazyOn = false;
         }
         if (errors.empty()) grav::inferCache::save(seedPath, *programPtr, inference);
         grav::Program &program = *programPtr;
@@ -959,6 +1001,15 @@ int main(int argc, char **argv) {
         lap("warnings and lints", -1);
         std::string c;
         bool usesArenas = false;
+        std::unordered_set<std::string> stubNames;                    // (see the check after the prune)
+        std::unordered_map<std::string, std::string> instanceMethods; // C name -> "Instance.method"
+        grav::lazyCache::Entry used;                                  // for the next build's LazyPlan
+        used.surface = program.surfaceHash;
+        used.library = libraryHash;
+        if (!lazyPath.empty()) {
+            for (const auto &[inst, how] : program.generics.instances) used.instances.insert(inst);
+            used.methods.insert(inference.called.begin(), inference.called.end());
+        }
         {
             grav::CodeGen codegen;
             codegen.setTrace(trace);
@@ -971,6 +1022,8 @@ int main(int argc, char **argv) {
             for (const auto &s : srcMap) cgMap.push_back({s.file, s.line});
             c = codegen.generate(program, registry, cgMap);
             usesArenas = codegen.usesArenas();
+            stubNames = codegen.stubNames();
+            if (!lazyPath.empty()) instanceMethods.insert(codegen.instanceMethods().begin(), codegen.instanceMethods().end());
         }
         lap("C generation", -1);
         // From here on only the C text is needed: let the syntax tree, the checker and
@@ -984,6 +1037,44 @@ int main(int argc, char **argv) {
         // Most methods of generic instances are never called: leave them out of the C
         // (GRAV_PRUNE=0 keeps everything).
         if (const char *pr = std::getenv("GRAV_PRUNE"); !pr || std::string(pr) != "0") c = grav::pruneUnreachable(c);
+        // The C must not name a method left out of a library instance. The checker asks
+        // for every one a call names, but code the compiler makes by itself may name
+        // another: then the build starts over with every method copied (GRAV_LAZY=0).
+        // The C's instance methods are what the next build keeps.
+        if (!stubNames.empty() || !instanceMethods.empty()) {
+            // (names looked up as views of the C: instance methods' have a '$' and "_m_")
+            std::unordered_map<std::string_view, const std::string *> named;
+            named.reserve(stubNames.size() + instanceMethods.size());
+            for (const auto &n : stubNames) named.emplace(n, nullptr);
+            for (const auto &[n, key] : instanceMethods) named.emplace(n, &key);
+            bool leftOutNamed = false;
+            auto ident = [](char ch) { return std::isalnum((unsigned char)ch) || ch == '_' || ch == '$'; };
+            for (size_t i = c.find("_m_"); i != std::string::npos && !leftOutNamed; ) {
+                size_t from = i, to = i + 3;
+                while (from > 0 && ident(c[from - 1])) --from;
+                while (to < c.size() && ident(c[to])) ++to;
+                std::string_view id(c.data() + from, to - from);
+                if (id.find('$') != std::string_view::npos)
+                    if (auto it = named.find(id); it != named.end()) {
+                        if (!it->second) leftOutNamed = true;
+                        else used.methods.insert(*it->second);
+                    }
+                i = c.find("_m_", to);
+            }
+            if (leftOutNamed) {
+                if (timesOn) std::cerr << "gravc: the C names a method left out: building again with every method\n";
+                grav::lazyCache::forget(lazyPath);
+                progress.stop();
+                std::cout.flush();
+                std::cerr.flush();
+                setenv("GRAV_LAZY", "0", 1);
+                execvp(argv[0], argv);
+                std::cerr << "gravc: could not start again (" << argv[0] << ")\n";
+                return 1;
+            }
+            if (!lazyPath.empty()) grav::lazyCache::save(lazyPath, used);
+        }
+        lap("left-out methods", -1);
         // Of what is left, methods of generic instances that compile to the same code
         // are written once (GRAV_FOLD=0 keeps every copy).
         if (const char *fo = std::getenv("GRAV_FOLD"); !fo || std::string(fo) != "0") c = grav::foldGenericInstances(c);

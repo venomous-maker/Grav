@@ -167,7 +167,7 @@ std::string CodeGen::emitVisitFields(const std::string &classFq) {
     if (!impl.empty())
         if (const ClassInfo *ci = reg_->cls(impl); ci && ci->decl)
             for (const auto &m : ci->decl->methods)
-                if (m.name == "__visitRefs" && m.hasBody && visitsRelevant([this](const TypeRef &t) { return gcRelevant(t); }, m.body))
+                if (m.name == "__visitRefs" && m.hasBody && !m.stub && visitsRelevant([this](const TypeRef &t) { return gcRelevant(t); }, m.body))
                     body += "    " + methodCName(impl, "__visitRefs") + "((" + structName(impl) + "*)self);\n";
     if (body.empty()) return "0";
     std::string S = structName(classFq);
@@ -302,7 +302,7 @@ bool onlyReturnsSelf(const Block &b, int &returns) {
 // The receiver is alive for the whole expression anyway, held by whoever made it.
 bool CodeGen::returnsSelfBorrowed(const std::string &classFq, const std::string &method) const {
     const MethodInfo *mi = reg_->findMethod(classFq, method);
-    if (!mi || mi->isStatic || !mi->decl || !mi->hasBody) return false;
+    if (!mi || mi->isStatic || !mi->decl || !mi->hasBody || mi->stub) return false;
     std::string key = mi->definingClass + ":" + method;
     if (auto it = selfReturnCache_.find(key); it != selfReturnCache_.end()) return it->second;
     bool ok = refKind(mi->returnType) == RefKind::Obj && !reg_->isOverridden(mi->definingClass, method) &&
@@ -386,7 +386,7 @@ bool cBlockReleaseFree(const std::string &code) {
 bool CodeGen::releaseFree(const MethodInfo *mi) const { return releaseFreeMethod(mi, ""); }
 
 bool CodeGen::releaseFreeMethod(const MethodInfo *mi, const std::string &exactSelf) const {
-    if (!mi || !mi->decl || !mi->hasBody || mi->isAbstract) return false;
+    if (!mi || !mi->decl || !mi->hasBody || mi->stub || mi->isAbstract) return false;
     return releaseFreeBody(mi, mi->decl->body, false, exactSelf);
 }
 
@@ -942,7 +942,7 @@ bool CodeGen::refEscapesImpl(const Block *body, const Expr *root,
                        (c->kind == CallKind::InstanceMethod && !c->ifaceDispatch &&
                         !g->reg_->isOverridden(c->ownerClass, c->methodName))) {
                 const MethodInfo *mi = g->reg_->findMethod(c->ownerClass, c->methodName);
-                if (mi && mi->decl && mi->hasBody) {
+                if (mi && mi->decl && mi->hasBody && !mi->stub) {
                     params = &mi->decl->params;
                     body = &mi->decl->body;
                 }
@@ -1086,7 +1086,7 @@ bool CodeGen::refEscapesExpr(const Expr &root, const std::function<bool(const Ex
 }
 
 bool CodeGen::selfEscapes(const MethodInfo *mi) const {
-    if (!mi || mi->isStatic || mi->isAbstract || !mi->decl || !mi->hasBody) return true;
+    if (!mi || mi->isStatic || mi->isAbstract || !mi->decl || !mi->hasBody || mi->stub) return true;
     if (auto it = selfEscapeCache_.find(mi); it != selfEscapeCache_.end())
         return it->second == 1; // 2 (no) or 3 (in progress): assume non-escaping for now
     selfEscapeCache_[mi] = 3;

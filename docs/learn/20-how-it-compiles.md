@@ -140,6 +140,17 @@ once, and each other instance's copy is a one-line call to it that the C compile
 inlines. A stack trace through a shared method names the instance with `*`
 (`std.collections.Array$*.push`). `GRAV_FOLD=0` writes every copy in full.
 
+Most methods of a library instance are never called: `Array<User>` has dozens and
+a program uses a few. A build remembers which methods of the standard library's
+and packages' instances its program used, and the next build of the same program
+(with the same declarations and library code) copies only those in full; the
+others keep their signatures, so the classes and what reflection sees stay the
+same. A new call to one is found by the checker, which copies it on another pass;
+anything else that needs one makes the build start over with every method copied.
+Your own generic classes are always copied whole, so errors are reported exactly
+as before. In a large web app this halves the memory a rebuild takes.
+`GRAV_LAZY=0` copies every method.
+
 **Closures.** A lambda becomes an ordinary C function that takes a pointer to an
 *environment*: a small heap block holding copies of the captured variables. A
 function value is the pair `{code, environment}`, and the environment is reference

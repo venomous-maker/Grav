@@ -548,6 +548,7 @@ void Registry::registerDecls(Program &program) {
                 mi.definingClass = c->fqName;
                 mi.decl = &m;
                 mi.hasBody = m.hasBody;
+                mi.stub = m.stub;
                 for (auto &p : m.params) {
                     mi.paramTypes.push_back(p.type);
                     mi.paramNames.push_back(p.name);

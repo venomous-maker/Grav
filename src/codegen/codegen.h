@@ -5,6 +5,7 @@
 #include <map>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ast/ast.h"
@@ -333,9 +334,16 @@ private:
     };
     std::vector<Cleanup> cleanups_;
     void emitArena(const BlockStmt &s);
-    bool usesArenas_ = false;   // some `arena { }` block was emitted (GRAV_ARENAS)
+    bool usesArenas_ = false;
+    std::unordered_set<std::string> stubNames_;
+    std::vector<std::pair<std::string, std::string>> instanceMethods_;   // some `arena { }` block was emitted (GRAV_ARENAS)
 public:
     bool usesArenas() const { return usesArenas_; }
+    // The C names of the methods left out of library instances (MethodDecl::stub),
+    // which the C must not name; and of every generic instance's method written,
+    // with its "Instance.method" key (what the next build's LazyPlan keeps).
+    const std::unordered_set<std::string> &stubNames() const { return stubNames_; }
+    const std::vector<std::pair<std::string, std::string>> &instanceMethods() const { return instanceMethods_; }
 private:
     // `break outer` / `continue outer`: the Grav label -> its C name, innermost last.
     std::vector<std::pair<std::string, std::string>> loopLabels_;

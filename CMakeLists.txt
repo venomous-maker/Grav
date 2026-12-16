@@ -18,6 +18,7 @@ add_executable(gravc
         src/driver/build_cache.cpp
         src/driver/progress.cpp
         src/driver/infer_cache.cpp
+        src/driver/lazy_cache.cpp
         src/driver/modules.cpp
         src/driver/packages.cpp
         src/driver/format.cpp

@@ -28,6 +28,9 @@ struct InferenceTable {
     // make a deeper instance of the class: Coll<T>.chunk() -> Coll<Coll<T>>) that a
     // call needs, made on the next pass.
     std::set<std::string> methods;
+    // "Instance.method": every method of a generic instance a call resolved to (kept
+    // with what the C uses, for the next build's LazyPlan; not saved here).
+    std::set<std::string> called;
     int added = 0;                                       // new entries in the latest pass
 };
 // Fills recorded inferences into a freshly parsed program as explicit type arguments.
@@ -141,6 +144,10 @@ private:
                                             std::vector<ExprPtr> &args, int line, int col,
                                             const std::string &what,
                                             const std::vector<ParamList> *pls = nullptr);
+    const MethodInfo *chooseMethodOverload(const std::vector<const MethodInfo *> &cands,
+                                           std::vector<ExprPtr> &args, int line, int col,
+                                           const std::string &what,
+                                           const std::vector<ParamList> *pls);
     // Chooses a constructor overload of `classFq` for `args` (checks them); returns
     // its index, or -1 after reporting an error.
     int resolveCtor(const std::string &classFq, std::vector<ExprPtr> &args, int line, int col,

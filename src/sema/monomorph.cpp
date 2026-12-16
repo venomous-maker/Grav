@@ -278,15 +278,21 @@ void bindSelf(MethodDecl &m, const std::string &fq);
 bool bindSelfValues(MethodDecl &m, const std::string &fq);
 } // namespace
 
-MethodDecl cloneMethod(const MethodDecl &m) {
+// Everything but the body.
+MethodDecl cloneSignature(const MethodDecl &m) {
     MethodDecl n;
     n.access = m.access; n.isStatic = m.isStatic; n.isAbstract = m.isAbstract;
     n.name = m.name; n.params = m.params; n.returnType = m.returnType;
-    n.hasBody = m.hasBody; n.isFinal = m.isFinal; n.line = m.line; n.col = m.col; n.inferScope = m.inferScope;
+    n.hasBody = m.hasBody; n.stub = m.stub; n.isFinal = m.isFinal; n.line = m.line; n.col = m.col; n.inferScope = m.inferScope;
     n.typeParams = m.typeParams;
     n.typeParamBounds = m.typeParamBounds;
     n.decorators = m.decorators;
     n.ns = m.ns;
+    return n;
+}
+
+MethodDecl cloneMethod(const MethodDecl &m) {
+    MethodDecl n = cloneSignature(m);
     n.body = cloneBlock(m.body);
     return n;
 }
@@ -298,7 +304,8 @@ using Subst = std::unordered_map<std::string, TypeRef>;
 
 class Mono {
 public:
-    explicit Mono(Program &program, const InferenceTable *infer = nullptr) : program_(program), infer_(infer) {}
+    explicit Mono(Program &program, const InferenceTable *infer = nullptr, const LazyPlan *lazy = nullptr)
+        : program_(program), infer_(infer), lazy_(lazy) {}
     void run();
     std::vector<GravError> errors;
 
@@ -307,6 +314,7 @@ private:
     // instance, `Box$int`): filled in while that instance's copy is walked, since
     // its copies of the template share their call sites.
     const InferenceTable *infer_ = nullptr;
+    const LazyPlan *lazy_ = nullptr;
     std::string scope_;                          // the instance being walked ("" for none)
     struct ScopeGuard {
         std::string &slot, saved;
@@ -765,6 +773,8 @@ std::string Mono::instantiateClass(const std::string &name, const std::vector<Ty
     out->destructor.line = tpl->destructor.line; out->destructor.col = tpl->destructor.col;
     out->destructor.body = cloneBlock(tpl->destructor.body);
     walkBlock(out->destructor.body, subst);
+    // An instance the last build made too, of a library class: see LazyPlan.
+    bool lazy = lazy_ && lazy_->isLibraryLine && lazy_->instances.count(inst) && lazy_->isLibraryLine(tpl->line);
     for (const auto &m : tpl->methods) {
         if (!m.typeParams.empty()) { // kept as a template until a call requests it
             genericMethods_.push_back({out.get(), cloneMethod(m), subst, currentNs_});
@@ -779,6 +789,12 @@ std::string Mono::instantiateClass(const std::string &name, const std::vector<Ty
             if (deeper) { program_.generics.deferred.insert(inst + "." + m.name); continue; }
         }
         NsScope own(currentNs_, at(m.ns));
+        // (an instance method the last build never used: its signature only, see LazyPlan)
+        // (hooks the compiler uses by itself, `__visitRefs` and the like, and operators
+        // are always copied whole: they may be used without their name in the C)
+        bool hook = m.name.rfind("__", 0) == 0 || m.name.rfind("op_", 0) == 0;
+        bool stub = lazy && !hook && m.hasBody && !m.isAbstract && !lazy_->methods.count(inst + "." + m.name) &&
+                    !(infer_ && infer_->methods.count(inst + "." + m.name));
         MethodDecl nm = cloneMethod(m);
         methodFrames_.push_back({name});
         if (nm.isStatic && methodNamesSelf(nm)) bindSelf(nm, inst);   // (Self: this instance)
@@ -786,6 +802,9 @@ std::string Mono::instantiateClass(const std::string &name, const std::vector<Ty
         rewriteParams(nm.params, subst, m.line, m.col);
         rewriteType(nm.returnType, subst, m.line, m.col);
         if (nm.hasBody) walkBlock(nm.body, subst);
+        // (a stub's body is walked all the same, for the instances it names, so the
+        // program has the same classes, then let go)
+        if (stub) { nm.body = Block(); nm.stub = true; }
         bool tooDeep = methodFrames_.back().tooDeep;
         methodFrames_.pop_back();
         if (tooDeep) { program_.generics.tooDeep.insert(inst + "." + m.name); continue; }
@@ -1794,8 +1813,8 @@ void Mono::applyInferred(Expr *e) {
     }
 }
 
-std::vector<GravError> monomorphize(Program &program, const InferenceTable *inferred) {
-    Mono m(program, inferred);
+std::vector<GravError> monomorphize(Program &program, const InferenceTable *inferred, const LazyPlan *lazy) {
+    Mono m(program, inferred, lazy);
     m.run();
     return m.errors;
 }

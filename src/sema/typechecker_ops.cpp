@@ -130,6 +130,21 @@ const MethodInfo *TypeChecker::resolveMethodOverload(const std::vector<const Met
                                                      std::vector<ExprPtr> &args, int line, int col,
                                                      const std::string &what,
                                                      const std::vector<ParamList> *given) {
+    const MethodInfo *mi = chooseMethodOverload(cands, args, line, col, what, given);
+    // A call to a method left out of a library instance (MethodDecl::stub): its body
+    // is copied on the next pass.
+    if (mi && infer_ && mi->definingClass.find('$') != std::string::npos)
+        infer_->called.insert(mi->definingClass + "." + (mi->sourceName.empty() ? mi->name : mi->sourceName));
+    if (mi && mi->stub && infer_ &&
+        infer_->methods.insert(mi->definingClass + "." + (mi->sourceName.empty() ? mi->name : mi->sourceName)).second)
+        infer_->added++;
+    return mi;
+}
+
+const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const MethodInfo *> &cands,
+                                                     std::vector<ExprPtr> &args, int line, int col,
+                                                     const std::string &what,
+                                                     const std::vector<ParamList> *given) {
     if (cands.empty()) return nullptr;
     std::vector<ParamList> pls;
     if (given) pls = *given;

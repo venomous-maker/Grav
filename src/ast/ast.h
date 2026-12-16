@@ -535,6 +535,10 @@ struct MethodDecl {
     TypeRef returnType; // Void if omitted
     Block body;
     bool hasBody = true;
+    // A method of a standard-library or package class instance (`List$User.sortBy`)
+    // that the last build of this program never used: only its signature was copied
+    // (see LazyPlan in sema/monomorph.h). Not checked, not emitted.
+    bool stub = false;
     bool isFinal = false; // `final fn`: cannot be overridden
     // `fn m() -> Self` (or `Self?`) in a class: it returns its receiver, so each
     // call gives back the caller's own static type. Set by the registry, which

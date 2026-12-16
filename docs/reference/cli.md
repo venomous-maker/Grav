@@ -261,6 +261,7 @@ dependency is read from its folder each time and is not pinned.
 | `GRAV_CACHE_MAX` | the compiler | how many built programs the cache keeps (default 40, the most recently used) |
 | `GRAV_CACHE_LTO_ENTRIES` | the compiler | how many of GCC's link-time partitions the cache keeps (default 1024; a large program uses a few hundred) |
 | `GRAV_PRUNE` | the compiler | `0` keeps every generated function in the C (by default those nothing calls are left out) |
+| `GRAV_LAZY` | the compiler | `0` copies every method of library generic instances (by default a rebuild copies in full only those the last build used) |
 | `GRAV_FOLD` | the compiler | `0` writes every generic instance's methods in full (by default those that compile to the same code are written once) |
 | `GRAV_LTO` | the compiler | `1` always optimizes on every core (`-flto=auto`), `0` never; by default GCC does for large programs |
 | `GRAV_QUICK` | the compiler | `1` builds as `--quick` does |
