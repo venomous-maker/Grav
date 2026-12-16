@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.20.0 (2026-12-16)
+
 ### Standard library
 
 - `HashMap`, `Map` and `SortedMap`: `set(key, value)` (the same as `put`),
