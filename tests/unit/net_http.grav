@@ -229,7 +229,7 @@ fn counting(posts: AtomicInt, gets: AtomicInt, onPost: fn(TcpStream)) -> TcpList
                         conn.write("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
                         if (Str.contains(first, "/bye")) { break }
                     }
-                } catch (e: Exception) { }
+                } catch (e: Exception) { }   // (the client hung up: this fake server just closes)
                 conn.close()
             })
         }

@@ -1,4 +1,4 @@
-running 15 tests
+running 16 tests
   ok    every method, and OPTIONS answered from the routes
   ok    CORS: preflight and response headers
   ok    ETags answer 304, and byte ranges 206 or 416
