@@ -12,6 +12,9 @@
 #include <memory>
 #include <sys/wait.h>
 #include <unistd.h>
+#if defined(__GLIBC__)
+#include <malloc.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <set>
@@ -387,6 +390,15 @@ std::string stem(const std::string &input) {
 } // namespace
 
 // The memory this process holds now, in MB (0 where /proc does not say): for GRAV_TIMES.
+// Hands memory the allocator holds free back to the system (glibc keeps freed
+// blocks for reuse; a compiler that is done with them should not sit on them
+// while the C compiler runs).
+static void releaseFreedMemory() {
+#if defined(__GLIBC__)
+    malloc_trim(0);
+#endif
+}
+
 static long residentMb() {
     std::ifstream f("/proc/self/status");
     for (std::string line; std::getline(f, line);)
@@ -944,18 +956,31 @@ int main(int argc, char **argv) {
         // Locals named like C keywords/library functions get C-safe spellings.
         grav::sanitizeIdentifiers(program);
 
-        grav::CodeGen codegen;
-        codegen.setTrace(trace);
-        codegen.setLineDirectives(lineDirectives);
-        codegen.setTestMode(testMode);
-        codegen.setBenchMode(benchMode);
-        // Hand the line map to codegen so runtime stack traces show real file:line.
-        std::vector<grav::SourceMapEntry> cgMap;
-        cgMap.reserve(srcMap.size());
-        for (const auto &s : srcMap) cgMap.push_back({s.file, s.line});
         lap("warnings and lints", -1);
-        std::string c = codegen.generate(program, registry, cgMap);
+        std::string c;
+        bool usesArenas = false;
+        {
+            grav::CodeGen codegen;
+            codegen.setTrace(trace);
+            codegen.setLineDirectives(lineDirectives);
+            codegen.setTestMode(testMode);
+            codegen.setBenchMode(benchMode);
+            // Hand the line map to codegen so runtime stack traces show real file:line.
+            std::vector<grav::SourceMapEntry> cgMap;
+            cgMap.reserve(srcMap.size());
+            for (const auto &s : srcMap) cgMap.push_back({s.file, s.line});
+            c = codegen.generate(program, registry, cgMap);
+            usesArenas = codegen.usesArenas();
+        }
         lap("C generation", -1);
+        // From here on only the C text is needed: let the syntax tree, the checker and
+        // the registry go (most of the compiler's memory in a large program), so the
+        // passes over the text and the C compiler don't run on top of them.
+        checkerPtr.reset();
+        registryPtr.reset();
+        programPtr.reset();
+        releaseFreedMemory();
+        lap("freeing the front end", -1);
         // Most methods of generic instances are never called: leave them out of the C
         // (GRAV_PRUNE=0 keeps everything).
         if (const char *pr = std::getenv("GRAV_PRUNE"); !pr || std::string(pr) != "0") c = grav::pruneUnreachable(c);
@@ -978,7 +1003,7 @@ int main(int argc, char **argv) {
         c = std::string("#define GRAV_BIASED ") + (biasedRc ? "1" : "0") + "\n" + c;
         // Arena allocation (`arena { }`) costs a check on every `new` and every
         // object free, so it is compiled in only for programs that use it.
-        c = std::string("#define GRAV_ARENAS ") + (codegen.usesArenas() ? "1" : "0") + "\n" + c;
+        c = std::string("#define GRAV_ARENAS ") + (usesArenas ? "1" : "0") + "\n" + c;
 
         if (toStdout) {
             std::cout << grav::compactLineDirectives(resolveLineResets(c, "<stdout>"));
@@ -1031,6 +1056,8 @@ int main(int argc, char **argv) {
         if (!out) { std::cerr << "gravc: cannot write '" << cPath << "'\n"; return 1; }
         out << c;
         out.close();
+        std::string().swap(c); // (the C compiler reads the file)
+        releaseFreedMemory();
         lap("writing the C", -1);
 
         if (emit == EmitMode::C) {
