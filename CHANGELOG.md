@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.19.3 (2026-12-16)
+
 ### Security
 
 - Markdown safe mode (`Markdown.toHtml(text, true)`) kept a link such as
