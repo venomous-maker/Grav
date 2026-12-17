@@ -319,13 +319,18 @@ namespace std.net {
                 if (!self.acceptKnown) { self.acceptEncoding = Http.decodable(); self.acceptKnown = true; }
                 if (self.acceptEncoding != "") { h.set("Accept-Encoding", self.acceptEncoding); }
             }
-            for (i in 0..self.headers.size()) { h.set(self.headers.nameAt(i), self.headers.valueAt(i)); }
-            if (extra != null) { for (i in 0..extra.size()) { h.set(extra.nameAt(i), extra.valueAt(i)); } }
             if (sameOrigin) {
+                for (i in 0..self.headers.size()) { h.set(self.headers.nameAt(i), self.headers.valueAt(i)); }
+                if (extra != null) { for (i in 0..extra.size()) { h.set(extra.nameAt(i), extra.valueAt(i)); } }
                 if (url.user != "") { h.set("Authorization", "Basic " + Base64.encode(url.user + ":" + url.password)); }
                 else if (self.auth != "" && !h.has("Authorization")) { h.set("Authorization", self.auth); }
             } else {
-                h.remove("Authorization");             // credentials stay with the server they were meant for
+                h.remove("Authorization");
+                h.remove("Proxy-Authorization");
+                h.remove("Cookie");
+                h.remove("X-Api-Key");
+                h.remove("X-Auth-Token");
+                h.remove("Api-Key");
             }
             if (self.useJar) {
                 let cookies = self.cookiesFor(url.host);
