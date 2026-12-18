@@ -12,6 +12,17 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixed
+
+- `HttpClient`: a redirect to another server no longer carries the headers the
+  application set (`X-Api-Key`, `Cookie`, `Proxy-Authorization`... on `headers` or
+  for one request); only `Authorization` was dropped before. `Accept`,
+  `Accept-Language`, `User-Agent`, `Range`, `If-Range` and the body's
+  `Content-Type`, `Content-Encoding` and `Content-Language` still go along
+  ([#15](https://github.com/venomous-maker/Grav/issues/15), fixed by @Ranjeet2063).
+
+## Unreleased
+
 ## 1.20.0 (2026-12-16)
 
 ### Standard library

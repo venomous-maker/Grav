@@ -1,10 +1,11 @@
-running 16 tests
+running 17 tests
   ok    every method, and OPTIONS answered from the routes
   ok    CORS: preflight and response headers
   ok    ETags answer 304, and byte ranges 206 or 416
   ok    streamed bodies and server-sent events
   ok    multipart uploads and form fields
   ok    cookies, credentials, redirects and request details
+  ok    a redirect to another server gets none of the application's credentials (issue #15)
   ok    keep-alive reuses connections across requests and threads
   ok    a request is never sent twice unless it may be
   ok    connections: idle ones, pipelining, idle timeouts, streams and upgrades
@@ -15,4 +16,4 @@ running 16 tests
   ok    HTTPS and wss with a self-signed certificate
   ok    gzip responses for clients that ask, decoded by the client
   ok    URLs: parts, building and resolving links
-result: 16 passed, 0 failed
+result: 17 passed, 0 failed

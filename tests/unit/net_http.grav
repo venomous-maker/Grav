@@ -182,6 +182,50 @@ test "cookies, credentials, redirects and request details" {
     s.stop()
 }
 
+test "a redirect to another server gets none of the application's credentials (issue #15)" {
+    let echo = fn(req: HttpRequest) -> HttpResponse {
+        let out = new Array<string>()
+        for (n in ["Authorization", "Proxy-Authorization", "Cookie", "X-Api-Key", "X-Internal", "X-Extra",
+                   "Accept", "User-Agent", "Range", "Content-Type"]) {
+            if (req.header(n) != "") { out.push(n + "=" + req.header(n)) }
+        }
+        return HttpResponse.text(out.join("|") + "|body=" + req.body())
+    }
+    let other = new HttpServer()
+    other.get("/see", echo)
+    other.post("/see", echo)
+    other.start(0)
+    let target = other.baseUrl() + "/see"
+    let s = new HttpServer()
+    s.get("/see", echo)
+    s.get("/near", fn(req: HttpRequest) => HttpResponse.redirect("/see", 302))
+    s.get("/far", fn(req: HttpRequest) => HttpResponse.redirect(target, 302))
+    s.post("/far", fn(req: HttpRequest) => HttpResponse.redirect(target, 307))
+    s.start(0)
+    let c = new HttpClient().setBearerToken("managed")
+    c.headers.set("Proxy-Authorization", "p")
+    c.headers.set("Cookie", "sid=1")
+    c.headers.set("X-Api-Key", "k")
+    c.headers.set("X-Internal", "i")
+    c.headers.set("User-Agent", "app/1")
+    let extra = new Headers()
+    extra.set("X-Extra", "e")
+    extra.set("Accept", "text/plain")
+    extra.set("Range", "bytes=0-")
+    assertEq(c.send("GET", s.baseUrl() + "/far", null, "", extra).body(),
+        "Accept=text/plain|User-Agent=app/1|Range=bytes=0-|body=")
+    // the same server still gets everything
+    assertEq(c.send("GET", s.baseUrl() + "/near", null, "", extra).body(),
+        "Authorization=Bearer managed|Proxy-Authorization=p|Cookie=sid=1|X-Api-Key=k|X-Internal=i|X-Extra=e|" +
+        "Accept=text/plain|User-Agent=app/1|Range=bytes=0-|body=")
+    // a 307 repeats the body, with its type
+    assertEq(c.post(s.baseUrl() + "/far", "{}", "application/json").body(),
+        "Accept=*/*|User-Agent=app/1|Content-Type=application/json|body={}")
+    c.close()
+    s.stop()
+    other.stop()
+}
+
 test "keep-alive reuses connections across requests and threads" {
     let s = app().start(0)
     let c = new HttpClient()

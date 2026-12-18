@@ -39,7 +39,9 @@ namespace std.net {
     class HttpClient {
         // Give up on connecting or waiting for data after this long (0 = never).
         public timeoutMs: int
-        // Sent with every request.
+        // Sent with every request. A redirect to another server gets only those that
+        // carry no credentials (Accept, Accept-Language, User-Agent, Range, If-Range
+        // and the body's Content-Type, Content-Encoding and Content-Language).
         public headers: Headers
         // Follow 301/302/303/307/308 redirects up to this many times (0 = never).
         public maxRedirects: int
@@ -308,6 +310,12 @@ namespace std.net {
             }
             return false;
         }
+        // The application's headers that follow a redirect to another server: what is
+        // asked for and how the body is written, never who is asking.
+        private static fn crossOriginHeaders() -> Array<string> {
+            return ["Accept", "Accept-Language", "User-Agent", "Range", "If-Range",
+                    "Content-Type", "Content-Encoding", "Content-Language"];
+        }
         private fn requestHeaders(method: string, url: Url, body: Bytes, contentType: string, extra: Headers,
                                   sameOrigin: bool) -> Headers {
             let h = new Headers();
@@ -325,12 +333,12 @@ namespace std.net {
                 if (url.user != "") { h.set("Authorization", "Basic " + Base64.encode(url.user + ":" + url.password)); }
                 else if (self.auth != "" && !h.has("Authorization")) { h.set("Authorization", self.auth); }
             } else {
-                h.remove("Authorization");
-                h.remove("Proxy-Authorization");
-                h.remove("Cookie");
-                h.remove("X-Api-Key");
-                h.remove("X-Auth-Token");
-                h.remove("Api-Key");
+                // Redirected to another server: the application's headers may carry
+                // credentials under any name, so only those known to carry none go along.
+                for (name in HttpClient.crossOriginHeaders()) {
+                    if (self.headers.has(name)) { h.set(name, self.headers.get(name)); }
+                    if (extra != null && extra.has(name)) { h.set(name, extra.get(name)); }
+                }
             }
             if (self.useJar) {
                 let cookies = self.cookiesFor(url.host);
