@@ -46,7 +46,8 @@ limits:
   and `key:` followed by `- item` at the same indentation); plain, single- and
   double-quoted scalars, over several lines too; literal (`|`) and folded (`>`)
   block scalars with their chomping (`-`, `+`) and indentation indicators;
-  anchors and aliases; merge keys (`<<`); the `!!str`, `!!int`, `!!float`,
+  anchors and aliases (which may stand for at most 16 MB of text in all, so that a few
+  nested ones cannot fill the memory); merge keys (`<<`); the `!!str`, `!!int`, `!!float`,
   `!!bool` and `!!null` tags (others are ignored); comments; and documents
   separated by `---` (`Yaml.parseAll`; `Yaml.parse` gives the first).
 - **YAML 1.2, not 1.1.** `yes`, `no`, `on` and `off` are text, as are dates (keep

@@ -21,7 +21,46 @@ Packages state the compiler versions they need in `grav.toml`
   `Content-Type`, `Content-Encoding` and `Content-Language` still go along
   ([#15](https://github.com/venomous-maker/Grav/issues/15), fixed by @Ranjeet2063).
 
-## Unreleased
+### Security
+
+Reported by @Steiner-254.
+
+- `HttpServer` answers 400 to requests that a proxy in front might read another way
+  (request smuggling): more than one `Content-Length`
+  ([#9](https://github.com/venomous-maker/Grav/issues/9)), white space before a
+  header's colon ([#10](https://github.com/venomous-maker/Grav/issues/10)),
+  `Content-Length` with `Transfer-Encoding`
+  ([#11](https://github.com/venomous-maker/Grav/issues/11)), lines that end in a bare
+  LF ([#12](https://github.com/venomous-maker/Grav/issues/12)), transfer codings other
+  than `chunked`, and chunks longer than their size.
+- `HttpServer`: a handler's exception or panic no longer reaches the client, which
+  gets "internal error"; the message goes to the error output. `showErrors = true`
+  puts it back, for development ([#19](https://github.com/venomous-maker/Grav/issues/19)).
+- `Cors`: `"*"` with `allowCredentials(true)` no longer allows credentials from every
+  site; only origins listed by name get them
+  ([#18](https://github.com/venomous-maker/Grav/issues/18)).
+- `HttpClient`, `WebSocket` and `Http2Client` refuse a path or method with a control
+  character, which could end the request line and start a request of its own; spaces in
+  a path are sent as `%20` ([#8](https://github.com/venomous-maker/Grav/issues/8)).
+- HTTP/2 and `GrpcServer`: a decoded header list is at most 256 KB
+  ([#4](https://github.com/venomous-maker/Grav/issues/4)), a header block at most
+  256 KB in 64 frames ([#5](https://github.com/venomous-maker/Grav/issues/5)), and a
+  connection has at most `maxConcurrentCalls` (100) calls open
+  ([#6](https://github.com/venomous-maker/Grav/issues/6)). A client that hung up at the
+  wrong moment could block the server's workers; calls reset before they start are not
+  run.
+- `HashMap` and `Json.parse`: keys chosen to collide no longer make a map slow. A map
+  whose keys pile up switches to a keyed hash; others work, and are ordered, as before
+  ([#7](https://github.com/venomous-maker/Grav/issues/7)).
+- `Yaml.parse`: aliases may stand for at most 16 MB of text
+  ([#13](https://github.com/venomous-maker/Grav/issues/13)).
+- `EmailMessage.attach` and `FormData` refuse or escape line breaks and quotes in file
+  names and content types; mail names beyond ASCII are sent as `filename*`
+  ([#14](https://github.com/venomous-maker/Grav/issues/14)).
+- `Markdown.toHtml(source, true)`: no `data:` links, and no SVG as a `data:` image
+  ([#16](https://github.com/venomous-maker/Grav/issues/16)).
+- `FormData.parse` refuses a boundary longer than 70 characters, which made the search
+  slow ([#20](https://github.com/venomous-maker/Grav/issues/20)).
 
 ## 1.20.0 (2026-12-16)
 

@@ -36,8 +36,9 @@ Thanks for joining. See the docs (https://x.io).
   (two trailing spaces or `\`), and `\` escapes. Text is HTML-escaped.
 - **Safe mode** (`toHtml(source, true)`, for anything users write): raw HTML is
   escaped instead of passed through, and a link or image keeps its address only
-  when it is relative or uses `http:`, `https:` or `mailto:` (or is a
-  `data:image/`); any other points to `#`. The scheme is read the way browsers
+  when it is relative or uses `http:`, `https:` or `mailto:`, or is the source of an
+  image that holds a PNG, JPEG, GIF, WebP, AVIF or BMP picture as `data:`; any other
+  points to `#`. The scheme is read the way browsers
   read it, ignoring control characters and spaces in it, so `\u{1}javascript:`
   and `java\tscript:` are caught too.
 - `toText` gives the same text readable without markup (a plain-text mail),
@@ -51,7 +52,7 @@ Thanks for joining. See the docs (https://x.io).
 
 **Static members**
 
-- `static fn toHtml(source: string, safe: bool = false) -> string` — HTML for Markdown `source`; `safe` for text from users (raw HTML escaped, links to javascript:, vbscript: and data: dropped).
+- `static fn toHtml(source: string, safe: bool = false) -> string` — HTML for Markdown `source`; `safe` for text from users (raw HTML escaped, links to javascript:, vbscript: and data: dropped, other than pictures as data:).
 - `static fn toText(source: string) -> string` — The same text, readable without markup (for a plain-text mail).
 - `static fn inline(text: string, safe: bool = false) -> string` — One line's inline markup as HTML.
 - `static fn escape(s: string) -> string` — Text with & < > " ' escaped for HTML.

@@ -67,6 +67,7 @@ namespace std.net {
         void* ctx; void* ctxWaker;                            /* GravCtx* bounding reads and writes (setContext) */
         int ctxEnded;                                         /* an operation failed because the context was cancelled */
         int ioTimeout;                                        /* setTimeoutMs's value (0 = none) */
+        int crlf;                                             /* lines must end in CRLF and hold no NUL (an HTTP server's side) */
         char alpn[32];                                        /* the one the server chose, else "" */
     } GravSock;
 
@@ -369,7 +370,8 @@ namespace std.net {
         }
         return 0;
     }
-    /* The next line without its "\n" / "\r\n". *status: 1 line, 0 EOF, -1 error. */
+    /* The next line without its "\n" / "\r\n". *status: 1 line, 0 EOF, -1 error,
+       -2 a line that is not one where CRLF is asked for (s->crlf). */
     static const char* grav_sock_readline(GravSock* s, int maxLen, int* status) {
         for (;;) {
             char* nl = s->len > s->pos ? (char*)memchr(s->buf + s->pos, '\n', (size_t)(s->len - s->pos)) : 0;
@@ -379,6 +381,7 @@ namespace std.net {
                 if (stop > s->pos && s->buf[stop - 1] == '\r') stop--;
                 int n = stop - s->pos;
                 if (maxLen > 0 && n > maxLen) { errno = EMSGSIZE; *status = -1; return ""; }  /* however it arrived */
+                if (s->crlf && ((nl && stop == end) || memchr(s->buf + s->pos, 0, (size_t)n))) { *status = -2; return ""; }
                 char* out = grav_str_alloc((size_t)n + 1);
                 if (!out) abort();
                 memcpy(out, s->buf + s->pos, (size_t)n); out[n] = 0;
@@ -498,6 +501,7 @@ namespace std.net {
             self.ensureOpen();
             let status = 0;
             let line = %{ grav_sock_readline((GravSock*)self->s, maxLen, &status) %} as string;
+            if (status == -2) { throw new NetError("a line that does not end in CRLF, or holds a NUL"); }
             if (status < 0) { self.failed("read"); }
             return line;
         }

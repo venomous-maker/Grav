@@ -11,6 +11,9 @@ removals (open addressing with linear probing). It is the map to use by default.
   or `getOrPut` when keys may be missing.
 - Keys can be integers, `bool`, `float`, strings, enums and objects. Objects are
   matched by identity (the same object), not by `operator==`.
+- Keys from outside (a form's field names, say) cannot be chosen to make a map slow:
+  a map whose keys pile up places them again by a hash keyed with a secret of the
+  process.
 - Iteration order is not defined. Use [`Map`](map.md) for insertion order or
   [`SortedMap`](sortedmap.md) for sorted keys.
 
@@ -159,6 +162,8 @@ Walks a HashMap's keys, slot by slot (HashSet's iterator).
 - `fn hashOf(x: bool) -> long` — A hash of the value, used by HashMap and HashSet keys.
 - `fn hashOf(x: float) -> long` — A hash of the value, used by HashMap and HashSet keys.
 - `fn hashOf(x: any) -> long` — Anything else that fits in an `any`: objects hash by identity (matching their `==`), enums by value, so HashMap<MyClass, V> and HashMap<MyEnum, V> work too.
+- `fn keyedHashOf(x: string) -> long` — The same, keyed by a secret of this process (a flooded map's keys).
+- `fn keyedHashOf(x: any) -> long`
 - `fn mapOf<K, V>(...pairs: Pair<K, V>) -> HashMap<K, V>` — A HashMap holding the pairs: what a map literal `{"a": 1, "b": 2}` builds.
 
 <!-- api:end -->

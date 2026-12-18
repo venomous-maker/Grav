@@ -36,6 +36,24 @@ namespace std.net {
         strftime(buf, sizeof buf, "%a, %d %b %Y %H:%M:%S +0000", &g);
         return grav_net_copy(buf);
     }
+    static int grav_mail_ctl(const char* s) {
+        for (; *s; s++) if ((unsigned char)*s < 32 || *s == 127) return 1;
+        return 0;
+    }
+    /* A quoted string's inside: '"' and '\\' escaped, each character beyond ASCII as "_". */
+    static const char* grav_mail_quoted(const char* s) {
+        char* out = grav_str_alloc(strlen(s) * 2 + 1);
+        if (!out) abort();
+        size_t o = 0;
+        for (; *s; s++) {
+            unsigned char c = (unsigned char)*s;
+            if (c >= 0x80 && c < 0xc0) continue;                 /* (the rest of a UTF-8 character) */
+            if (c == '"' || c == '\\') out[o++] = '\\';
+            out[o++] = c >= 0x80 ? '_' : (char)c;
+        }
+        out[o] = 0;
+        return out;
+    }
     static int grav_mail_ascii(const char* s) {
         for (; *s; s++) if ((unsigned char)*s >= 128 || *s == '\r' || *s == '\n') return 0;
         return 1;
@@ -90,10 +108,22 @@ namespace std.net {
         public fn replyTo(address: string) -> EmailMessage { self.replyAddress = address; return self; }
         // Adds a header; returns this message.
         public fn header(name: string, value: string) -> EmailMessage { self.headers.set(name, value); return self; }
-        // Attaches a file; returns this message.
+        // Attaches a file; returns this message. ValueError when the name or the type
+        // holds a control character (a line break would start a header of its own).
         public fn attach(filename: string, contentType: string, data: Bytes) -> EmailMessage {
+            EmailMessage.checkPart(filename, contentType);
             self.attachments.push(new FormPart("", filename, contentType == "" ? "application/octet-stream" : contentType, data));
             return self;
+        }
+        private static fn checkPart(filename: string, contentType: string) {
+            if (%{ grav_mail_ctl(filename) %} as bool) { throw new ValueError("an attachment's file name has a control character"); }
+            if (%{ grav_mail_ctl(contentType) %} as bool) { throw new ValueError("an attachment's content type has a control character"); }
+        }
+        // `key="value"` for a MIME header; a name beyond ASCII also as RFC 2231 has it
+        // (key*=UTF-8''%C3%A9.pdf), with "_" for those characters in the plain one.
+        private static fn param(key: string, value: string) -> string {
+            let plain = "; " + key + "=\"" + %{ grav_mail_quoted(value) %} as string + "\"";
+            return %{ grav_mail_ascii(value) %} as bool ? plain : plain + "; " + key + "*=UTF-8''" + Url.encode(value);
         }
         // Every envelope recipient: to, cc and bcc, as bare addresses.
         public fn allRecipients() -> Array<string> {
@@ -179,9 +209,10 @@ namespace std.net {
             sb.append("Content-Type: multipart/mixed; boundary=\"" + boundary + "\"\r\n\r\n");
             sb.append("--" + boundary + "\r\n").append(alt).append("\r\n");
             for (a in self.attachments) {
+                EmailMessage.checkPart(a.filename, a.contentType);
                 sb.append("--" + boundary + "\r\n");
-                sb.append("Content-Type: " + a.contentType + "; name=\"" + a.filename + "\"\r\n");
-                sb.append("Content-Disposition: attachment; filename=\"" + a.filename + "\"\r\n");
+                sb.append("Content-Type: " + a.contentType + EmailMessage.param("name", a.filename) + "\r\n");
+                sb.append("Content-Disposition: attachment" + EmailMessage.param("filename", a.filename) + "\r\n");
                 sb.append("Content-Transfer-Encoding: base64\r\n\r\n");
                 sb.append(EmailMessage.base64Lines(a.data));
             }

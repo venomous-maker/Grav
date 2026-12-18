@@ -56,7 +56,9 @@ INVALID_ARGUMENT: an id is needed
   `client.lastMetadata` holds the last answer's headers and trailers.
 - **Limits and flow control.** Messages larger than `maxMessageBytes` (4 MiB) are
   refused with `RESOURCE_EXHAUSTED`, on both sides. Larger answers are sent as
-  the client's HTTP/2 windows allow.
+  the client's HTTP/2 windows allow. A client may have `maxConcurrentCalls` (100)
+  calls open on one connection; more are refused with `REFUSED_STREAM`, which says
+  they may be tried again. A header list larger than 256 KB ends the connection.
 - **Threads.** Each connection has a reader thread. Calls run on the server's
   `workers` (4 per CPU), shared by all connections, so calls on one connection
   run side by side. A `GrpcClient` is for one thread at a time; give each
@@ -151,8 +153,8 @@ A unary call waiting for its request body, then for its answer.
 - `id: int`
 - `headers: HashMap<string, string>`
 - `body: Bytes`
-- `headerBlock: Bytes`
 - `sendWindow: long`
+- `queued: bool = false               // given to a worker` — given to a worker
 
 ### class GrpcConn
 
@@ -181,6 +183,8 @@ calls are answered from the worker pool, one writer at a time.
 
 - `fn serve()` — Reads frames until the client goes away.
 - `fn shutdown()` — Ends the connection politely (GOAWAY), then closes it: its reader stops.
+- `fn finished()` — For GrpcServer: a worker is done with a call.
+- `fn wants(st: GrpcStream) -> bool` — For GrpcServer: whether the client still waits for the call's answer.
 - `fn reply(st: GrpcStream, message: Bytes, code: int, why: string, trailers: HashMap<string, string>)` — Sends the answer: headers, the message (as the windows allow), then the trailers with the status; with `message` null, a trailers-only answer.
 
 ### class GrpcJob
@@ -208,6 +212,7 @@ the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
 **Fields**
 
 - `maxMessageBytes: int` — Requests (and answers) larger than this many bytes are refused (RESOURCE_EXHAUSTED). 4 MiB by default, as in other gRPC servers.
+- `maxConcurrentCalls: int` — Calls a client may have open on one connection (set before listen()); more are refused (REFUSED_STREAM), and clients wait instead. 100 by default.
 - `workers: int` — Threads that run calls (set before listen()): calls on every connection share them, and wait in a queue when all are busy. 4 per CPU by default.
 
 **Methods**

@@ -1,0 +1,16 @@
+running 12 tests
+  ok    colliding keys do not slow a map down (issue #7)
+  ok    a map nobody attacks keeps its order
+  ok    a request's length is said once and one way (issues #9 to #12)
+  ok    a URL cannot end the request line (issue #8)
+  ok    credentials need an origin by name (issue #18)
+grav http: GET /boom: ValueError: password=hunter2 at /srv/app
+grav http: GET /boom: ValueError: password=hunter2 at /srv/app
+  ok    what an exception says stays on the server (issue #19)
+  ok    a long multipart boundary is refused (issue #20)
+  ok    HTTP/2: header blocks and open calls are bounded (issues #4 to #6)
+  ok    an HTTP/2 request has no line breaks
+  ok    YAML aliases cannot stand for gigabytes (issue #13)
+  ok    an attachment's name cannot add headers (issue #14)
+  ok    safe Markdown: pictures as data:, never links or SVG (issue #16)
+result: 12 passed, 0 failed

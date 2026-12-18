@@ -25,6 +25,9 @@ namespace std.collections {
     #include <stdint.h>
     #include <stdlib.h>
     #include <string.h>
+    #include <stdio.h>
+    #include <time.h>
+    #include <pthread.h>
     static long long grav_hash_u64(unsigned long long x) {   /* splitmix64 finalizer */
         x ^= x >> 30; x *= 0xbf58476d1ce4e5b9ULL;
         x ^= x >> 27; x *= 0x94d049bb133111ebULL;
@@ -42,6 +45,42 @@ namespace std.collections {
             default: return grav_hash_u64((unsigned long long)a.v.i);
         }
     }
+    /* Keyed hashes, for a map that sees what hash flooding looks like (see
+       HashMap.crowded): SipHash-1-3 of a string's bytes under a key drawn at random
+       once per process, so nobody outside can choose keys that fall together. */
+    static uint64_t grav_hk[2];
+    static pthread_once_t grav_hk_once = PTHREAD_ONCE_INIT;
+    static void grav_hk_init(void) {
+        FILE* f = fopen("/dev/urandom", "rb");
+        size_t got = f ? fread(grav_hk, 1, sizeof grav_hk, f) : 0;
+        if (f) fclose(f);
+        if (got != sizeof grav_hk) {                          /* (no such device: addresses and the clock) */
+            struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
+            grav_hk[0] ^= (uint64_t)ts.tv_nsec * 0x9e3779b97f4a7c15ULL ^ (uint64_t)(uintptr_t)&ts;
+            grav_hk[1] ^= (uint64_t)ts.tv_sec * 0xbf58476d1ce4e5b9ULL ^ (uint64_t)(uintptr_t)&grav_hk_init;
+        }
+    }
+    #define GRAV_ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+    #define GRAV_SIP(a, b, c, d) do { \
+        a += b; b = GRAV_ROTL(b, 13); b ^= a; a = GRAV_ROTL(a, 32); c += d; d = GRAV_ROTL(d, 16); d ^= c; \
+        a += d; d = GRAV_ROTL(d, 21); d ^= a; c += b; b = GRAV_ROTL(b, 17); b ^= c; c = GRAV_ROTL(c, 32); } while (0)
+    static long long grav_hash_keyed(const char* s) {
+        pthread_once(&grav_hk_once, grav_hk_init);
+        size_t n = strlen(s), i = 0;
+        uint64_t a = grav_hk[0] ^ 0x736f6d6570736575ULL, b = grav_hk[1] ^ 0x646f72616e646f6dULL;
+        uint64_t c = grav_hk[0] ^ 0x6c7967656e657261ULL, d = grav_hk[1] ^ 0x7465646279746573ULL, m;
+        for (; i + 8 <= n; i += 8) { memcpy(&m, s + i, 8); d ^= m; GRAV_SIP(a, b, c, d); a ^= m; }
+        m = 0; memcpy(&m, s + i, n - i); m |= (uint64_t)n << 56;
+        d ^= m; GRAV_SIP(a, b, c, d); a ^= m;
+        c ^= 0xff;
+        GRAV_SIP(a, b, c, d); GRAV_SIP(a, b, c, d); GRAV_SIP(a, b, c, d);
+        return (long long)((a ^ b ^ c ^ d) & 0x7fffffffffffffffULL);
+    }
+    static long long grav_hash_keyed_any(GravAny a) {
+        if (a.tag == GRAV_ANY_STR) return grav_hash_keyed(a.v.s);
+        pthread_once(&grav_hk_once, grav_hk_init);
+        return grav_hash_u64((unsigned long long)grav_hash_any(a) ^ grav_hk[0]);
+    }
     /* Entry layout. When the key and value sizes are both powers of two (strings,
        numbers, bool, object references: nearly every map), keys and values share
        one buffer, each entry taking 2*M bytes (M = the larger size) with its key
@@ -58,7 +97,7 @@ namespace std.collections {
        enough for one entry of any interleaved map, or of two arrays of keys and
        values up to 64 bytes each; a map with larger types allocates at once. */
     static _Alignas(16) const unsigned char grav_hm_zero[64];
-    static const unsigned char grav_hm_zero_used[1];
+    static const unsigned char grav_hm_zero_used[2];
     static const int grav_hm_zero_hs[1];
     #define GRAV_HM_FITS_ZERO(m) (GRAV_HM_INTER(m) ? 2 * GRAV_HM_M(m) <= sizeof grav_hm_zero : (sizeof(*(m)->ks) <= sizeof grav_hm_zero && sizeof(*(m)->vs) <= sizeof grav_hm_zero))
     #define GRAV_HM_SHARED(m) ((const unsigned char*)(m)->used == grav_hm_zero_used)
@@ -89,10 +128,14 @@ namespace std.collections {
     // `==`), enums by value, so HashMap<MyClass, V> and HashMap<MyEnum, V> work too.
     fn hashOf(x: any) -> long { return %{ grav_hash_any(x) %} as long; }
 
+    // The same, keyed by a secret of this process (a flooded map's keys).
+    fn keyedHashOf(x: string) -> long { return %{ grav_hash_keyed(x) %} as long; }
+    fn keyedHashOf(x: any) -> long { return %{ grav_hash_keyed_any(x) %} as long; }
+
     class HashMap<K, V> implements Iterable<Entry<K, V>> {
         private ks: K*
         private vs: V*
-        private used: byte*
+        private used: byte*       // which slots are used; one more byte, used[cap], is 1 when the hashes are keyed (crowded)
         private hs: int*          // string keys: each slot's hash (31 bits), so growing and removing re-place entries without touching keys
         private cap: int          // always a power of two
         private count: int
@@ -144,7 +187,7 @@ namespace std.collections {
                     self->vs = (__typeof__(self->vs))grav_hm_calloc(n, sizeof(*self->vs));
                 }
             %};
-            self.used = %{ grav_hm_calloc(n, 1) %} as byte*;
+            self.used = %{ grav_hm_calloc(n + 1, 1) %} as byte*;
             // Other keys hash as cheaply as reading a stored hash: no array for them.
             self.hs = %{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) ? (int*)grav_hm_calloc(n, sizeof(int)) : (int*)0 %} as int*;
         }
@@ -187,10 +230,37 @@ namespace std.collections {
         }
 
 
+        // Whether the table has a run of 512 used slots or more just after it grew (3/8
+        // full). Hashes that spread never make one; keys chosen to fall together (from a
+        // request, say) do, and lookups then walk the run. Such a run covers a multiple
+        // of 512, so only those slots are looked at. (put and remove see one when they
+        // walk that far. Lookups only read the map: threads may share it.)
+        private fn crowded() -> bool {
+            return %{ ({
+                int grav_m = self->cap - 1, grav_hit = 0;
+                for (int grav_s = 0; grav_s < self->cap && !grav_hit; grav_s += 512) {
+                    if (!self->used[grav_s]) continue;
+                    int grav_n = 1;
+                    for (int grav_j = grav_s; grav_n < 512 && self->used[(grav_j - 1) & grav_m]; grav_j--) grav_n++;
+                    for (int grav_j = grav_s; grav_n < 512 && self->used[(grav_j + 1) & grav_m]; grav_j++) grav_n++;
+                    grav_hit = grav_n >= 512;
+                }
+                grav_hit; }) %} as bool;
+        }
+        // Places every entry again by keyed hashes, which the keys cannot be chosen for.
+        private fn rekey() {
+            self.used[self.cap] = 1;
+            self.rebuild(self.cap);
+        }
+
         // Doubles the table, placing each entry by its stored hash (keys are unique:
         // nothing to compare, nothing to read).
         private fn grow() {
             if (self.shared()) { self.alloc(8); return; }   // (the first put: a real table, empty)
+            self.rebuild(self.cap * 2);
+            if (self.cap > 1024 && self.used[self.cap] == 0 && self.crowded()) { self.rekey(); }
+        }
+        private fn rebuild(n: int) {
             let kst = %{ GRAV_HM_KST(self) %} as int;
             let vst = %{ GRAV_HM_VST(self) %} as int;
             let oldK = self.ks;
@@ -198,13 +268,14 @@ namespace std.collections {
             let oldU = self.used;
             let oldH = self.hs;
             let oldCap = self.cap;
-            self.alloc(oldCap * 2);
+            self.alloc(n);
+            self.used[n] = oldU[oldCap];
             self.count = 0;
-            let stored = %{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) %} as bool;
+            let stored = %{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) %} as bool && n > oldCap;   // (rekey: new hashes)
             for (i in 0..oldCap) {
                 if (oldU[i] != 0) {
                     let k = oldK[i * kst];
-                    self.place(stored ? oldH[i] : (hashOf(k) & 2147483647) as int, k, oldV[i * vst]);
+                    self.place(stored ? oldH[i] : ((self.used[self.cap] != 0 ? keyedHashOf(k) : hashOf(k)) & 2147483647) as int, k, oldV[i * vst]);
                 }
             }
             self.freeSlots(oldK, oldV);
@@ -233,7 +304,7 @@ namespace std.collections {
             if ((self.count + 1) * 4 > self.cap * 3) { self.grow(); }   // load factor 0.75
             let kst = %{ GRAV_HM_KST(self) %} as int;
             let vst = %{ GRAV_HM_VST(self) %} as int;
-            let h = hashOf(key);
+            let h = self.used[self.cap] != 0 ? keyedHashOf(key) : hashOf(key);   // (written out: a call of its own is slower)
             let i = self.slot(key, h);
             if (self.used[i] == 0) {
                 if (%{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) %} as bool) {
@@ -245,6 +316,7 @@ namespace std.collections {
                 self.ks[i * kst] = __retain(key);
                 self.vs[i * vst] = __retain(value);
                 self.count += 1;
+                if (((i as long - h) & (self.cap - 1)) >= 512 && self.used[self.cap] == 0) { self.rekey(); }   // (512 slots from its place: see crowded)
                 return;
             }
             let old = self.vs[i * vst];
@@ -252,14 +324,14 @@ namespace std.collections {
             __release(old);
         }
         // The value for `key`, or the zero value of V when absent.
-        public fn get(key: K) -> V { return self.vs[self.slot(key, hashOf(key)) * %{ GRAV_HM_VST(self) %} as int]; }
+        public fn get(key: K) -> V { return self.vs[self.slot(key, self.used[self.cap] != 0 ? keyedHashOf(key) : hashOf(key)) * %{ GRAV_HM_VST(self) %} as int]; }
         // The value for `key`, or `fallback` when the key is missing.
         public fn getOr(key: K, fallback: V) -> V {
-            let i = self.slot(key, hashOf(key));
+            let i = self.slot(key, self.used[self.cap] != 0 ? keyedHashOf(key) : hashOf(key));
             return self.used[i] != 0 ? self.vs[i * %{ GRAV_HM_VST(self) %} as int] : fallback;
         }
         // Whether the map has `key`.
-        public fn containsKey(key: K) -> bool { return self.used[self.slot(key, hashOf(key))] != 0; }
+        public fn containsKey(key: K) -> bool { return self.used[self.slot(key, self.used[self.cap] != 0 ? keyedHashOf(key) : hashOf(key))] != 0; }
         // `map[key]`: the value for key.
         fn operator[](key: K) -> V { return self.get(key); }
         // `map[key] = value`: sets the value for key.
@@ -269,7 +341,7 @@ namespace std.collections {
         public fn remove(key: K) -> bool {
             let kst = %{ GRAV_HM_KST(self) %} as int;
             let vst = %{ GRAV_HM_VST(self) %} as int;
-            let i = self.slot(key, hashOf(key));
+            let i = self.slot(key, self.used[self.cap] != 0 ? keyedHashOf(key) : hashOf(key));
             if (self.used[i] == 0) { return false; }
             __release(self.ks[i * kst]);
             __release(self.vs[i * vst]);
@@ -281,13 +353,14 @@ namespace std.collections {
             while (self.used[j] != 0) {
                 let k = self.ks[j * kst];
                 let v = self.vs[j * vst];
-                let h = %{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) %} as bool ? self.hs[j] : (hashOf(k) & 2147483647) as int;
+                let h = %{ __builtin_types_compatible_p(__typeof__(*self->ks), const char*) %} as bool ? self.hs[j] : ((self.used[self.cap] != 0 ? keyedHashOf(k) : hashOf(k)) & 2147483647) as int;
                 self.used[j] = 0;
                 self.wipe(j);
                 self.count -= 1;
                 self.place(h, k, v);
                 j = (j + 1) & mask;
             }
+            if (((j - i) & mask) >= 512 && self.used[self.cap] == 0) { self.rekey(); }
             return true;
         }
 
@@ -365,7 +438,7 @@ namespace std.collections {
         }
         // The value for `key`, inserting `fallback` first when absent.
         public fn getOrPut(key: K, fallback: V) -> V {
-            let i = self.slot(key, hashOf(key));
+            let i = self.slot(key, self.used[self.cap] != 0 ? keyedHashOf(key) : hashOf(key));
             if (self.used[i] != 0) { return self.vs[i * %{ GRAV_HM_VST(self) %} as int]; }
             self.put(key, fallback);
             return fallback;

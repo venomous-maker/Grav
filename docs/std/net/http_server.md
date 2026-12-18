@@ -55,19 +55,31 @@ https://app.example
 - A handler that returns `null` answers 204. One that throws answers 500, or what
   `onError(fn(req, why) => ...)` returns. Each request is also a panic recovery
   point: a panicking handler answers 500, the panic is logged, and the server
-  keeps serving (`withPanicRecovery(false)` turns that off).
+  keeps serving (`withPanicRecovery(false)` turns that off). The client is told
+  only "internal error"; what went wrong is written to the program's error
+  output. `showErrors = true` puts it in the answer too, for development.
 - `use(f)` runs before routing (return a response to answer early, `null` to
   continue); `after(f)` runs after the handler and may change the response.
 - `serveDir("/static", "public")` serves a folder, with ETags and ranges.
 - `upgrade(path, handler)` hands the connection over for other protocols
   ([`WebSocket.route`](websocket.md) uses it).
 
+## Requests it refuses
+
+A request that a proxy in front might read another way than the server does is
+answered 400 and the connection closed: more than one `Content-Length`, or one that
+is not just digits; `Content-Length` together with `Transfer-Encoding`; a transfer
+coding other than `chunked`; white space before a header's colon; lines that end in a
+bare LF; and chunks longer than their size. A body over `maxBodyBytes` gets 413,
+and a line over 16 KB 431.
+
 ## Browsers and caches
 
 - **CORS:** `cors(Cors.allowAll())` lets pages on any site call the server;
   `Cors.allowOrigins([...])` lists the allowed ones, with `allowCredentials`,
   `allowMethods`, `allowHeaderNames`, `exposeHeaderNames` and `maxAge`. Preflight
-  OPTIONS requests are answered automatically.
+  OPTIONS requests are answered automatically. Credentials (cookies) are allowed
+  only for origins listed by name: `"*"` never covers them.
 - **Conditional requests:** a response with an `etag(...)` is answered
   `304 Not Modified` when the client already has that version (`If-None-Match`).
 - **Ranges:** a `Range: bytes=a-b` request for a tagged response gets
@@ -234,7 +246,7 @@ adds the Access-Control headers to responses.
 - `fn allowMethods(list: string) -> Cors` — The allowed methods ("GET, POST"); returns this policy.
 - `fn allowHeaderNames(list: string) -> Cors` — Request headers browsers may send ("Content-Type, Authorization"); by default whatever a preflight asks for is allowed.
 - `fn exposeHeaderNames(list: string) -> Cors` — Response headers scripts may read ("X-Total-Count").
-- `fn allowCredentials(on: bool) -> Cors` — Lets browsers send cookies; returns this policy.
+- `fn allowCredentials(on: bool) -> Cors` — Lets browsers send cookies, from the origins listed by name; "*" never covers them (any site could then read a signed-in user's data). Returns this policy.
 - `fn maxAge(seconds: int) -> Cors` — How long a preflight answer may be cached; returns this policy.
 - `fn allows(origin: string) -> bool` — Whether a request from `origin` is allowed.
 - `fn preflight(req: HttpRequest) -> HttpResponse` — The answer to a preflight request.
@@ -259,6 +271,7 @@ An HTTP/1.1 server with a router.
 - `compressMinBytes: int` — Responses at least this large (bytes) are compressed for clients that accept it; 0 turns compression off (see compress).
 - `encodings: Array<string>` — The codings responses are compressed with, best first: the first one the client accepts (and whose library could be loaded) is used. By default "zstd" (fastest, and small), "br" (Brotli: smallest, slower) and "gzip".
 - `recoverPanics: bool` — A panic in a handler (or middleware, or WebSocket handler) is recovered: the client gets a 500, the panic is logged, and the server keeps running. false: panics on this server's threads stop the program. Panic.setRecovery(false) turns recovery off everywhere.
+- `showErrors: bool` — Whether the 500 a thrown exception or a panic gives tells the client what it was (for development). false by default: messages hold paths, SQL and addresses, so they go to the server's error output only.
 - `requestTimeoutMs: int` — A request's context (req.context()) ends this many milliseconds after the handler first asks for it; 0 (the default): no deadline of its own.
 
 **Methods**

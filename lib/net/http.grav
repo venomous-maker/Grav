@@ -42,6 +42,11 @@ namespace std.net {
         for (const char* p = value; *p; p++) if (*p == '\r' || *p == '\n') return 2;
         return 0;
     }
+    /* Whether `s` has a control character, a space or DEL. */
+    static int grav_http_has_ctl(const char* s) {
+        for (; *s; s++) if ((unsigned char)*s <= 32 || *s == 127) return 1;
+        return 0;
+    }
     /* Whether the comma-separated `value` has `token` as one of its items
        (trimmed, ignoring case). */
     static int grav_http_has_token(const char* value, const char* token) {
@@ -414,6 +419,7 @@ namespace std.net {
                 out.appendString("--" + self.boundary + "\r\nContent-Disposition: form-data; name=\"" +
                                  FormData.quote(p.name) + "\"");
                 if (p.isFile()) {
+                    if (%{ strpbrk(p->contentType, "\r\n") != 0 %} as bool) { throw new ValueError("a form file's content type has a line break"); }
                     out.appendString("; filename=\"" + FormData.quote(p.filename) + "\"\r\nContent-Type: " + p.contentType);
                 }
                 out.appendString("\r\n\r\n");
@@ -429,13 +435,17 @@ namespace std.net {
             for (p in self.parts) { if (!p.isFile()) { pairs.push(Url.encode(p.name) + "=" + Url.encode(p.text())); } }
             return Str.join(pairs, "&");
         }
-        private static fn quote(s: string) -> string { return Str.replace(Str.replace(s, "\\", "\\\\"), "\"", "%22"); }
+        private static fn quote(s: string) -> string {
+            let q = Str.replace(Str.replace(s, "\\", "\\\\"), "\"", "%22");
+            return %{ strpbrk(q, "\r\n") != 0 %} as bool ? Str.replace(Str.replace(q, "\r", "%0D"), "\n", "%0A") : q;   // (as browsers do)
+        }
 
         // The parts of a multipart body, given its Content-Type header (which holds
         // the boundary). ValueError when the body is not well formed.
         static fn parse(contentType: string, body: Bytes) -> Array<FormPart> {
             let boundary = Headers.param(contentType, "boundary");
             if (boundary == "") { throw new ValueError("multipart body without a boundary"); }
+            if (boundary.length > 70) { throw new ValueError("a multipart boundary longer than 70 characters"); }   // (RFC 2046; and a long one makes the search slow)
             let delim = "--" + boundary;
             let out = new Array<FormPart>();
             let p = body.rawData();
@@ -1005,9 +1015,19 @@ namespace std.net {
                 default: return "application/octet-stream"
             }
         }
+        // A client's request line. Spaces in `path` are sent as %20; ValueError when the
+        // method or the path holds a control character (a line break would end the line,
+        // and what follows would be headers, or a request of its own).
+        static fn requestLine(method: string, path: string) -> string {
+            let p = Str.contains(path, " ") ? Str.replace(path, " ", "%20") : path;
+            if (method == "" || %{ grav_http_has_ctl(method) %} as bool) { throw new ValueError("not a valid HTTP method"); }
+            if (%{ grav_http_has_ctl(p) %} as bool) { throw new ValueError("a URL's path has a control character"); }
+            return method + " " + p + " HTTP/1.1";
+        }
         // Headers up to the blank line, at most 200 lines. Throws NetError on
-        // malformed input.
-        static fn readHeaders(conn: TcpStream, into: Headers) {
+        // malformed input; with `strict` (a server's side) also on a name with white
+        // space before its colon.
+        static fn readHeaders(conn: TcpStream, into: Headers, strict: bool = false) {
             let count = 0;
             while (true) {
                 let line = conn.readLine(Http.maxLineBytes());
@@ -1019,8 +1039,30 @@ namespace std.net {
                 if (count > 200) { throw new NetError("too many headers"); }
                 let colon = Str.indexOf(line, ":");
                 if (colon <= 0 || line[0] == ' ' || line[0] == '\t') { throw new NetError("malformed header line: " + Str.truncate(line, 80)); }
+                if (strict && (line[colon - 1] == ' ' || line[colon - 1] == '\t')) { throw new NetError("white space before a header's colon: " + Str.truncate(line, 80)); }
                 into.add(Str.trim(line[..colon]), Str.trim(line[colon + 1..]));
             }
+        }
+        // Throws NetError unless a request's headers say in one way how long its body is:
+        // one Content-Length of digits, or Transfer-Encoding: chunked, not both. A proxy in
+        // front that read them another way would take part of the body for a request.
+        static fn checkFraming(headers: Headers) {
+            let sized = false;
+            let coded = false;
+            for (i in 0..headers.size()) {
+                let name = headers.nameAt(i);
+                if (name.length == 14 && Str.equalsIgnoreCase(name, "Content-Length")) {
+                    if (sized) { throw new NetError("more than one Content-Length"); }
+                    sized = true;
+                    let v = headers.valueAt(i);
+                    if (v == "" || !(%{ strspn(v, "0123456789") == strlen(v) %} as bool)) { throw new NetError("bad Content-Length: " + Str.truncate(v, 40)); }
+                } else if (name.length == 17 && Str.equalsIgnoreCase(name, "Transfer-Encoding")) {
+                    if (coded) { throw new NetError("more than one Transfer-Encoding"); }
+                    coded = true;
+                    if (!Str.equalsIgnoreCase(headers.valueAt(i), "chunked")) { throw new NetError("unsupported Transfer-Encoding: " + Str.truncate(headers.valueAt(i), 40)); }
+                }
+            }
+            if (sized && coded) { throw new NetError("both Content-Length and Transfer-Encoding"); }
         }
         // The body described by `headers` (chunked or Content-Length, at most
         // `limit` bytes). With `untilClose`, a body with neither is read until the
@@ -1038,11 +1080,11 @@ namespace std.net {
                         while (conn.readLine(Http.maxLineBytes()) != "") {}   // trailers, up to a blank line
                         return out;
                     }
-                    if (n < 0 || out.size() + n > limit) { throw new NetError("body is larger than ${limit} bytes"); }
+                    if (n < 0 || n > limit || out.size() + n > limit) { throw new NetError("body is larger than ${limit} bytes"); }
                     let chunk = conn.readExactly(n as int);
                     out.append(chunk);
                     free(chunk);
-                    conn.readLine(Http.maxLineBytes());   // the CRLF after each chunk
+                    if (conn.readLine(Http.maxLineBytes()) != "") { throw new NetError("a chunk longer than its size"); }
                 }
             }
             if (headers.has("Content-Length")) {

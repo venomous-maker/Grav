@@ -9,6 +9,8 @@ server and the client have pages of their own:
   CORS, HTTPS, streaming responses and conditional requests.
 - **[`HttpClient`](http_client.md)** sends requests over pooled keep-alive
   connections, follows redirects and verifies HTTPS certificates.
+- A URL's path may not hold control characters: the clients throw a `ValueError`
+  rather than send a line break (spaces are sent as `%20`).
 - **`HttpRequest`**, **`HttpResponse`**, **`Headers`**, **`Cookie`** and
   **`FormData`** are the pieces in between, defined here; URLs are
   [`Url`](url.md).
@@ -434,7 +436,9 @@ Reading and writing HTTP messages on a TcpStream (shared by server and client).
 
 - `static fn maxLineBytes() -> int` — The longest request line or header line accepted (bytes).
 - `static fn contentType(path: string) -> string` — The Content-Type for a file name, from its extension ("application/octet-stream" when unknown).
-- `static fn readHeaders(conn: TcpStream, into: Headers)` — Headers up to the blank line, at most 200 lines. Throws NetError on malformed input.
+- `static fn requestLine(method: string, path: string) -> string` — A client's request line. Spaces in `path` are sent as %20; ValueError when the method or the path holds a control character (a line break would end the line, and what follows would be headers, or a request of its own).
+- `static fn readHeaders(conn: TcpStream, into: Headers, strict: bool = false)` — Headers up to the blank line, at most 200 lines. Throws NetError on malformed input; with `strict` (a server's side) also on a name with white space before its colon.
+- `static fn checkFraming(headers: Headers)` — Throws NetError unless a request's headers say in one way how long its body is: one Content-Length of digits, or Transfer-Encoding: chunked, not both. A proxy in front that read them another way would take part of the body for a request.
 - `static fn readBody(conn: TcpStream, headers: Headers, untilClose: bool, limit: int) -> Bytes` — The body described by `headers` (chunked or Content-Length, at most `limit` bytes). With `untilClose`, a body with neither is read until the connection closes.
 - `static fn head(firstLine: string, headers: Headers) -> string` — The request or status line and headers as one block of text.
 - `static fn headInto(out: Bytes, firstLine: string, headers: Headers)` — The request or status line and headers, appended to `out`.

@@ -404,14 +404,21 @@ namespace std.data {
         while (size < n * 2) size *= 2;
         const char** set = (const char**)calloc((size_t)size, sizeof(const char*));
         if (!set) abort();
-        int dup = 0;
+        int dup = 0, keyed = 0;
+        long long steps = 0;
         for (int j = 0; j < n && !dup; j++) {
             const char* k = *grav_jkey(buf, cap, j);
             unsigned long long h = 1469598103934665603ULL;
-            for (const unsigned char* q = (const unsigned char*)k; *q; q++) h = (h ^ *q) * 1099511628211ULL;
+            if (keyed) h = (unsigned long long)grav_hash_keyed(k);
+            else for (const unsigned char* q = (const unsigned char*)k; *q; q++) h = (h ^ *q) * 1099511628211ULL;
             for (int b = (int)(h & (unsigned long long)(size - 1));; b = (b + 1) & (size - 1)) {
                 if (!set[b]) { set[b] = k; break; }
                 if (set[b] == k || strcmp(set[b], k) == 0) { dup = 1; break; }
+                steps++;
+            }
+            if (steps > 1024 + 16LL * n && !keyed) {   /* keys chosen to collide: again, by a hash nobody can aim at */
+                keyed = 1; j = -1;
+                memset(set, 0, (size_t)size * sizeof(const char*));
             }
         }
         free(set);

@@ -37,7 +37,9 @@ true
 
 - **The message:** `from`, `to`, `cc`, `bcc` (envelope only, never shown),
   `replyTo`, `subject`, `text`, `html` (sent as alternatives when both are set),
-  `header(name, value)` and `attach(filename, type, data)`. `toMime()` gives the
+  `header(name, value)` and `attach(filename, type, data)` (a `ValueError` for a
+  name or type with a control character; names beyond ASCII are sent as RFC 2231 has
+  them). `toMime()` gives the
   message as sent: UTF-8 bodies in base64, a `Date` and a `Message-ID`, and
   non-ASCII subjects as encoded words.
 - **Sending:** `new SmtpClient(host, port)`, then `login(user, password)` if the
@@ -96,7 +98,7 @@ An email: addresses, subject, a text and/or HTML body, and attachments.
 - `fn html(body: string) -> EmailMessage` — An HTML body (sent next to the text one, if any); returns this message.
 - `fn replyTo(address: string) -> EmailMessage` — Where replies should go; returns this message.
 - `fn header(name: string, value: string) -> EmailMessage` — Adds a header; returns this message.
-- `fn attach(filename: string, contentType: string, data: Bytes) -> EmailMessage` — Attaches a file; returns this message.
+- `fn attach(filename: string, contentType: string, data: Bytes) -> EmailMessage` — Attaches a file; returns this message. ValueError when the name or the type holds a control character (a line break would start a header of its own).
 - `fn allRecipients() -> Array<string>` — Every envelope recipient: to, cc and bcc, as bare addresses.
 - `fn toMime() -> string` — The message in MIME format (headers and body, CRLF line ends).
 

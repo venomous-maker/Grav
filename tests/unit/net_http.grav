@@ -549,9 +549,9 @@ test "unusual requests: case, spacing, folding and bad lines" {
         return all[..Str.indexOf(all, "\r\n")] + " | " + all[cut + 4..]
     }
     assertEq(ask("get /show/%41%2Fb HTTP/1.1\r\nHost: x\r\n\r\n"), "HTTP/1.1 200 OK | GET /show/A/b [Host]=[x] keep=true")
-    assertEq(ask("GET /show/a HTTP/1.1\r\nHost: x\r\nX-A :  spaced value \r\nX-T:\ttabbed\t\r\n\r\n"),
+    assertEq(ask("GET /show/a HTTP/1.1\r\nHost: x\r\nX-A:  spaced value \r\nX-T:\ttabbed\t\r\n\r\n"),
              "HTTP/1.1 200 OK | GET /show/a [Host]=[x] [X-A]=[spaced value] [X-T]=[tabbed] keep=true")
-    assertEq(ask("\r\n\nGET /show/a HTTP/1.1\nHost: x\n\n"), "HTTP/1.1 200 OK | GET /show/a [Host]=[x] keep=true")
+    assertEq(ask("\r\n\r\nGET /show/a HTTP/1.1\r\nHost: x\r\n\r\n"), "HTTP/1.1 200 OK | GET /show/a [Host]=[x] keep=true")
     assertEq(ask("GET /show/a HTTP/1.1\r\nHost: x\r\nConnection: foo,  CLOSE \r\n\r\n"),
              "HTTP/1.1 200 OK | GET /show/a [Host]=[x] [Connection]=[foo,  CLOSE] keep=false")
     assertEq(ask("GET /show/a HTTP/1.1\r\nHost: x\r\nX-Fold: a\r\n  continued\r\n\r\n"), "HTTP/1.1 400 Bad Request | malformed header line:   continued")

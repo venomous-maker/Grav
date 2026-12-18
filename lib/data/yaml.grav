@@ -167,6 +167,10 @@ namespace std.data {
         private lineStart: int = 0
         private anchors: HashMap<string, JsonValue> = new HashMap<string, JsonValue>()
         private depth: int = 0
+        // How much text each anchor's node stands for, and all the aliases so far: a few
+        // lines of nested aliases could stand for gigabytes.
+        private weights: HashMap<string, long> = new HashMap<string, long>()
+        private expanded: long = 0
         constructor(text: string) {
             self.src = text;
             self.n = text.length;
@@ -298,6 +302,7 @@ namespace std.data {
             if (self.depth > 512) { self.fail("collections are nested too deeply"); }
         }
         private fn nodeAt(parent: int) -> JsonValue {
+            let start = self.pos - self.expanded;
             let anchor = "";
             let tag = "";
             while (true) {
@@ -311,16 +316,16 @@ namespace std.data {
                 self.skipRestOfLine();
                 let v = self.node(parent, true);
                 if (v == null) { v = Json.nil(); }
-                return self.finish(v, anchor, tag, false);
+                return self.finish(v, anchor, tag, start);
             }
             let c = self.ch();
             let col = self.col();
             let v: JsonValue = null;
-            let plain = false;
             if (c == 42) {
                 let alias = self.name();
                 let hit = self.anchors.getOr(alias, null);
                 if (hit == null) { self.fail("no anchor called '" + alias + "'"); }
+                self.expand(alias);
                 v = hit;
                 self.afterScalar(parent);
                 if (self.isKeyAt()) { self.fail("an alias cannot be a key here"); }
@@ -335,20 +340,28 @@ namespace std.data {
             } else {
                 let quoted = c == 34 || c == 39;
                 let text = quoted ? self.quoted(parent) : self.plain(parent);
-                plain = !quoted;
-                v = plain && tag == "" ? YamlParser.resolve(text) : Json.of(text);
+                v = !quoted && tag == "" ? YamlParser.resolve(text) : Json.of(text);
                 if (!quoted) {
                     // (a quoted scalar followed by ":" was a key: isKeyAt saw it)
                 }
                 self.afterScalar(parent);
             }
-            return self.finish(v, anchor, tag, plain);
+            return self.finish(v, anchor, tag, start);
         }
-        private fn finish(v: JsonValue, anchor: string, tag: string, plain: bool) -> JsonValue {
+        private fn finish(v: JsonValue, anchor: string, tag: string, start: long) -> JsonValue {
             let out = tag == "" ? v : self.tagged(v, tag);
-            if (anchor != "") { self.anchors.put(anchor, out); }
+            if (anchor != "") {
+                self.anchors.put(anchor, out);
+                self.weights.put(anchor, self.pos + self.expanded - start);   // its own text and what its aliases stand for
+            }
             return out;
         }
+        // Counts what an alias stands for.
+        private fn expand(alias: string) {
+            self.expanded += self.weights.getOr(alias, 0);
+            if (self.expanded > YamlParser.maxExpanded()) { self.fail("the aliases stand for more than 16 MB of text"); }
+        }
+        private static fn maxExpanded() -> long { return 16777216; }
         // After a scalar or flow collection: only a comment may follow on its line.
         private fn afterScalar(parent: int) {
             self.skipSpaces();
@@ -760,6 +773,7 @@ namespace std.data {
             return v;
         }
         private fn flowNodeHere() -> JsonValue {
+            let start = self.pos - self.expanded;
             let anchor = "";
             let tag = "";
             while (true) {
@@ -770,11 +784,11 @@ namespace std.data {
             }
             let c = self.ch();
             let v: JsonValue = null;
-            let plain = false;
             if (c == 42) {
                 let alias = self.name();
                 v = self.anchors.getOr(alias, null);
                 if (v == null) { self.fail("no anchor called '" + alias + "'"); }
+                self.expand(alias);
                 return v;
             }
             if (c == 91 || c == 123) { v = self.flow(); }
@@ -789,10 +803,9 @@ namespace std.data {
                     if (self.pos == save || d == 44 || d == 93 || d == 125 || d == 58 || d == 0 || d == 35) { self.pos = self.pos; break; }
                     text = text + " " + self.plainLine(true);
                 }
-                plain = true;
                 v = tag == "" ? YamlParser.resolve(text) : Json.of(text);
             }
-            return self.finish(v, anchor, tag, plain);
+            return self.finish(v, anchor, tag, start);
         }
 
         // Hex digits as a number, or -1.

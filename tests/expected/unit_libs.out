@@ -8,6 +8,7 @@ running 12 tests
   ok    threads and wait groups
   ok    command
   ok    tcp echo
+grav http: GET /fail: StateError: nope
   ok    http server and client
   ok    websocket echo
   ok    url helpers

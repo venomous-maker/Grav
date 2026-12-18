@@ -65,7 +65,7 @@ test "servers answer 500 and keep serving" {
     let c = new HttpClient()
     assertEq(c.get(base + "/boom").status, 500)
     assertEq(c.get(base + "/ok").body(), "fine")
-    assertEq(c.get(base + "/boom").body(), "internal error: panic: boom")
+    assertEq(c.get(base + "/boom").body(), "internal error")
     app.stop()
 }
 

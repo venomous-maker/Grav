@@ -166,6 +166,7 @@ namespace std.net {
         static fn connect(url: string, timeoutMs: int, tls: TlsContext) -> WebSocket {
             let u = Url.parse(url);
             if (u.scheme != "ws" && u.scheme != "wss") { throw new NetError("a WebSocket URL starts with ws:// or wss://: " + url); }
+            let line = Http.requestLine("GET", u.path);
             let conn = u.scheme == "wss" ? Tls.connect(u.host, u.port, tls, timeoutMs) : TcpStream.connect(u.host, u.port, timeoutMs);
             conn.setTimeoutMs(timeoutMs);
             let key = %{ grav_ws_new_key() %} as string;
@@ -175,7 +176,7 @@ namespace std.net {
             h.set("Connection", "Upgrade");
             h.set("Sec-WebSocket-Key", key);
             h.set("Sec-WebSocket-Version", "13");
-            Http.writeHead(conn, "GET " + u.path + " HTTP/1.1", h);
+            Http.writeHead(conn, line, h);
             let status = conn.readLine();
             let res = new Headers();
             Http.readHeaders(conn, res);

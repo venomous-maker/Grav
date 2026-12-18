@@ -255,7 +255,7 @@ namespace std.net {
             let key = url.origin();
             let h = self.requestHeaders(method, url, body, contentType, extra, sameOrigin);
             if (traceparent != "") { h.set("traceparent", traceparent); }
-            let first = method + " " + url.path + " HTTP/1.1";
+            let first = Http.requestLine(method, url.path);
             let payload = body == null ? new Bytes() : body;
             let attempt = 0;
             while (true) {

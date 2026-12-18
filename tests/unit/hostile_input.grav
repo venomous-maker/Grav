@@ -1,0 +1,385 @@
+// What a client or a document can send to hurt a program: each test is an attack
+// that worked before (issues #4 to #14, #16, #18 to #20).
+import "std"
+import "std/net"
+import "std/data"
+import "std/text"
+
+%{
+#include <stdint.h>
+/* `n` keys whose FNV-1a hashes agree in their low 17 bits (so they share a slot in
+   every table up to 131072), one to a line: the last two characters are found by
+   running the hash backwards from the wanted end. */
+static const char* flood_keys(int n) {
+    enum { B = 1 << 17 };
+    const uint64_t P = 1099511628211ULL;
+    uint64_t inv = P; for (int i = 0; i < 5; i++) inv *= 2 - P * inv;
+    static int tail[B];
+    const char* abc = "0123456789abcdefghijklmnopqrstuvwxyz";
+    for (int i = 0; i < 36; i++) for (int j = 0; j < 36; j++) {
+        uint64_t v = ((0 * inv) ^ (unsigned char)abc[j]) * inv ^ (unsigned char)abc[i];
+        tail[v & (B - 1)] = i * 36 + j + 1;
+    }
+    char* out = grav_str_new((size_t)n * 16);
+    size_t o = 0;
+    for (unsigned k = 0; n > 0; k++) {
+        char b[16]; int m = snprintf(b, sizeof b, "k%x", k);
+        uint64_t v = 1469598103934665603ULL;
+        for (int i = 0; i < m; i++) v = (v ^ (unsigned char)b[i]) * P;
+        int t = tail[v & (B - 1)];
+        if (!t) continue;
+        memcpy(out + o, b, (size_t)m); o += (size_t)m;
+        out[o++] = abc[(t - 1) / 36]; out[o++] = abc[(t - 1) % 36]; out[o++] = '\n';
+        n--;
+    }
+    out[o] = 0;
+    return out;
+}
+%}
+
+fn floodKeys(n: int) -> Array<string> {
+    let keys = Str.split(%{ flood_keys(n) %} as string, "\n")
+    keys.pop()
+    return keys
+}
+
+test "colliding keys do not slow a map down (issue #7)" {
+    let keys = floodKeys(60000)
+    assertEq(keys.size(), 60000)
+    assertEq(hashOf(keys[0]) & 131071, hashOf(keys[59999]) & 131071)
+    let m = new HashMap<string, int>()
+    let t0 = Time.monotonicMs()
+    for (i, k in keys) { m.put(k, i) }
+    for (i, k in keys) { assertEq(m.get(k), i) }
+    assert(Time.monotonicMs() - t0 < 1000)                     // (12 seconds before)
+    for (i, k in keys) { if (i % 2 == 0) { assert(m.remove(k)) } }
+    assertEq(m.size(), 30000)
+    for (i, k in keys) { assertEq(m.containsKey(k), i % 2 == 1) }
+    let sum = 0 as long
+    for ((_, v) in m) { sum += v }
+    assertEq(sum, 900000000 as long)
+    for (i in 0..200000) { m.put("plain${i}", i) }              // still grows
+    assertEq(m.size(), 230000)
+    assertEq(m.get("plain199999"), 199999)
+    m.clear()
+    assertEq(m.size(), 0)
+    m.put(keys[3], 7)
+    assertEq(m.get(keys[3]), 7)
+    let part = new HashMap<string, int>()                       // a run of neighbouring slots, then misses and removals at its start
+    for (k in keys) { part.put(k + "x", 1); part.put(k + "y", 2) }
+    for (k in keys) { assert(!part.containsKey(k)); assert(part.remove(k + "x")) }
+    assertEq(part.size(), 60000)
+    let any = new HashMap<any, int>()
+    for (i, k in keys) { any.put(k, i) }
+    any.put(5, -1)
+    assertEq(any.get(keys[59999]), 59999)
+    assertEq(any.get(5), -1)
+    let body = new StringBuilder()
+    body.append("{")
+    for (i, k in keys) { if (i > 0) { body.append(",") } body.append("\"" + k + "\":1") }
+    body.append("}")
+    let t1 = Time.monotonicMs()
+    assertEq(Json.parse(body.toString()).size(), 60000)
+    assert(Time.monotonicMs() - t1 < 1000)
+}
+
+test "a map nobody attacks keeps its order" {
+    let a = new HashMap<string, int>()
+    let n = 0 as long
+    for (i in 0..100000) { a.put("user:${i}", i) }
+    for (i, k in a.keys()) { n = (n * 31 + a.get(k) + i) % 1000000007 }
+    assertEq(n, 836123347 as long)
+}
+
+// ── HTTP/1.1 ────────────────────────────────────────────────────────────────
+fn echo() -> HttpServer {
+    let s = new HttpServer()
+    s.any("/*", fn(req: HttpRequest) -> HttpResponse => HttpResponse.text(req.method + " " + req.target + " " + req.body()))
+    s.start(0)
+    return s
+}
+fn raw(port: int, text: string) -> string {
+    let t = TcpStream.connect("127.0.0.1", port)
+    t.setTimeoutMs(5000)
+    t.write(text)
+    t.shutdownWrite()
+    let all = t.readAll()
+    t.close()
+    return Str.replace(Str.replace(all, "\r\n", "|"), "\n", "!")
+}
+fn status(port: int, text: string) -> string {
+    let all = raw(port, text)
+    let n = Str.split(all, "HTTP/1.1 ").size() - 1
+    let cut = Str.indexOf(all, "||")
+    return "${n} " + all[9..12] + " " + (cut < 0 ? "" : all[cut + 2..])
+}
+
+test "a request's length is said once and one way (issues #9 to #12)" {
+    let s = echo()
+    let p = s.port()
+    let head = "POST /a HTTP/1.1\r\nHost: x\r\n"
+    assertEq(status(p, head + "Content-Length: 3\r\n\r\nabc"), "1 200 POST /a abc")
+    assertEq(status(p, head + "Content-Length: 0\r\nContent-Length: 38\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n"), "1 400 more than one Content-Length")
+    assertEq(status(p, head + "Content-Length: 3\r\ncontent-length: 3\r\n\r\nabc"), "1 400 more than one Content-Length")
+    for (bad in ["+3", "3, 3", "3x", "0x3", ""]) { assertEq(status(p, head + "Content-Length: " + bad + "\r\n\r\nabc"), "1 400 bad Content-Length: " + bad) }
+    assertEq(status(p, head + "Content-Length : 3\r\n\r\nabc"), "1 400 white space before a header's colon: Content-Length : 3")
+    assertEq(status(p, head + "Transfer-Encoding\t: chunked\r\n\r\n0\r\n\r\n"), "1 400 white space before a header's colon: Transfer-Encoding\t: chunked")
+    assertEq(status(p, head + "Content-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\nGET /smuggled HTTP/1.1\r\nHost: x\r\n\r\n"), "1 400 both Content-Length and Transfer-Encoding")
+    assertEq(status(p, head + "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n"), "1 200 POST /a abc")
+    assertEq(status(p, head + "Transfer-Encoding: xchunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n"), "1 400 unsupported Transfer-Encoding: xchunked")
+    assertEq(status(p, head + "Transfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"), "1 400 unsupported Transfer-Encoding: gzip, chunked")
+    assertEq(status(p, head + "Transfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"), "1 400 more than one Transfer-Encoding")
+    assertEq(status(p, head + "Transfer-Encoding: chunked\r\n\r\n3\r\nabcXX\r\n0\r\n\r\n"), "1 400 a chunk longer than its size")
+    assertEq(status(p, head + "Transfer-Encoding: chunked\r\n\r\n1\r\na\r\n7fffffffffffffff\r\nabc"), "1 413 body is larger than 10485760 bytes")
+    let lf = "1 400 a line that does not end in CRLF, or holds a NUL"
+    assertEq(status(p, "GET /a HTTP/1.1\nHost: x\n\n"), lf)
+    assertEq(status(p, "\nGET /a HTTP/1.1\r\nHost: x\r\n\r\n"), lf)
+    assertEq(status(p, "GET /a HTTP/1.1\r\nHost: x\n\r\n"), lf)
+    assertEq(status(p, "GET /a HTTP/1.1\r\nHost: x\r\n\n"), lf)
+    assertEq(status(p, head + "Transfer-Encoding: chunked\r\n\r\n3\nabc\r\n0\r\n\r\n"), lf)
+    assertEq(status(p, head + "Transfer-Encoding: chunked\r\n\r\n3\r\nabc\n0\r\n\r\n"), lf)
+    assertEq(status(p, "GET /a\rb HTTP/1.1\r\nHost: x\r\n\r\n")[..29], "1 400 malformed request line:")
+    assertEq(status(p, "\r\nGET /a HTTP/1.1\r\nHost: x\r\n\r\nGET /b HTTP/1.1\r\nHost: x\r\n\r\n")[..6], "2 200 ")   // two requests are still two
+    s.stop()
+}
+
+test "a URL cannot end the request line (issue #8)" {
+    let s = echo()
+    let c = new HttpClient()
+    let refused = 0
+    for (u in ["/x HTTP/1.1\r\nHost: x\r\n\r\nGET /smuggled", "/a\nX-Injected: 1", "/a\tb", "/a?q=\r\n"]) {
+        try { c.get(s.baseUrl() + u + "#f") } catch (e: ValueError) { refused += 1; assertEq(e.message(), "a URL's path has a control character") }
+        try { WebSocket.connect("ws://127.0.0.1:${s.port()}" + u + "#f") } catch (e: ValueError) { refused += 1 }
+    }
+    assertEq(refused, 8)
+    let bad = false
+    try { c.send("GET / HTTP/1.1\r\nX: 1\r\n\r\nGET", s.baseUrl() + "/", null, "", null) } catch (e: ValueError) { bad = true }
+    assert(bad)
+    assertEq(c.get(s.baseUrl() + "/a b?q=c d").body(), "GET /a%20b?q=c%20d ")        // a space is sent as %20
+    c.close()
+    s.stop()
+}
+
+test "credentials need an origin by name (issue #18)" {
+    let s = new HttpServer()
+    s.get("/me", fn(_q: HttpRequest) -> HttpResponse => HttpResponse.text("secret"))
+    s.cors(Cors.allowAll().allowOrigin("https://app.example").allowCredentials(true))
+    s.start(0)
+    let c = new HttpClient()
+    let ask = fn(origin: string) -> string {
+        let h = new Headers()
+        h.set("Origin", origin)
+        let r = c.send("GET", s.baseUrl() + "/me", null, "", h)
+        return r.headers.get("Access-Control-Allow-Origin") + " " + r.headers.get("Access-Control-Allow-Credentials") + " " + r.headers.get("Vary")
+    }
+    assertEq(ask("https://evil.example"), "*  Origin")
+    assertEq(ask("*"), "*  Origin")
+    assertEq(ask("https://app.example"), "https://app.example true Origin")
+    c.close()
+    s.stop()
+}
+
+test "what an exception says stays on the server (issue #19)" {
+    let s = new HttpServer()
+    s.get("/boom", fn(_q: HttpRequest) -> HttpResponse { throw new ValueError("password=hunter2 at /srv/app") })
+    s.start(0)
+    let c = new HttpClient()
+    let r = c.get(s.baseUrl() + "/boom")
+    assertEq("${r.status} " + r.body(), "500 internal error")
+    s.showErrors = true
+    assert(Str.contains(c.get(s.baseUrl() + "/boom").body(), "password=hunter2"))
+    c.close()
+    s.stop()
+}
+
+test "a long multipart boundary is refused (issue #20)" {
+    let dashes = Str.repeat("-", 16000)
+    let body = Bytes.fromString("--" + dashes + "X\r\n\r\n" + Str.repeat("-", 2000000))
+    let t0 = Time.monotonicMs()
+    let why = ""
+    try { FormData.parse("multipart/form-data; boundary=" + dashes + "X", body) } catch (e: ValueError) { why = e.message() }
+    assertEq(why, "a multipart boundary longer than 70 characters")
+    assert(Time.monotonicMs() - t0 < 1000)
+    let ok = Str.repeat("b", 70)
+    let f = new FormData()
+    f.boundary = ok
+    f.add("a\r\nX: 1", "1").addFile("f", "n\"\r\nX: 1", "text/plain", Bytes.fromString("hi"))
+    let text = f.body().toString()
+    assert(!Str.contains(text, "\r\nX: 1"), text)
+    assertEq(FormData.parse(f.contentType(), f.body()).size(), 2)
+    let bad = false
+    try { new FormData().addFile("f", "n", "text/plain\r\nX: 1", new Bytes()).body() } catch (e: ValueError) { bad = true }
+    assert(bad)
+}
+
+// ── HTTP/2 ──────────────────────────────────────────────────────────────────
+fn frame(out: Bytes, type: int, flags: int, id: int, payload: Bytes) {
+    let n = payload.size()
+    out.appendByte(n >> 16); out.appendByte((n >> 8) & 255); out.appendByte(n & 255)
+    out.appendByte(type); out.appendByte(flags)
+    out.append(GrpcConn.u32(id as long))
+    out.append(payload)
+}
+fn grpcHead() -> Bytes {
+    let b = new Bytes()
+    GrpcConn.hpHeader(b, ":method", "POST")
+    GrpcConn.hpHeader(b, ":path", "/x.Y/Hi")
+    GrpcConn.hpHeader(b, "content-type", "application/grpc")
+    return b
+}
+// Sends the frames and gives the types of the answers: "type:code" for RST_STREAM,
+// GOAWAY (its code) and the count of HEADERS, as "rst 7 x3, goaway 11, headers 4".
+fn talk(port: int, frames: Bytes, wait: int) -> string {
+    let t = TcpStream.connect("127.0.0.1", port)
+    t.setTimeoutMs(3000)
+    t.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    let settings = new Bytes()
+    frame(settings, 4, 0, 0, new Bytes())
+    t.writeBytes(settings)
+    try { t.writeBytes(frames) } catch (e: NetError) {  // (it hung up already)
+    }
+    let refused = 0
+    let heads = 0
+    let away = ""
+    let ended = new Array<string>()
+    let limit = ""
+    try {
+        while (away == "" && (wait == 0 || refused + heads < wait)) {
+            let h = t.readExactly(9)
+            if (h.size() < 9) { break }
+            let n = (h.get(0) << 16) | (h.get(1) << 8) | h.get(2)
+            let p = n > 0 ? t.readExactly(n) : new Bytes()
+            if (h.get(3) == 4 && n >= 6) { limit = "${p.get(1)}=${GrpcConn.read32(p, 2)}" + (n >= 12 ? " ${p.get(7)}=${GrpcConn.read32(p, 8)}" : "") }
+            if (h.get(3) == 3) { assertEq(GrpcConn.read32(p, 0), 7 as long); refused += 1 }
+            if (h.get(3) == 1) { heads += 1 }
+            if (h.get(3) == 7) { away = " goaway ${GrpcConn.read32(p, 4)}" }
+        }
+    } catch (e: Exception) { ended.push(" " + e.kind()) }
+    t.close()
+    return limit + " refused ${refused} answered ${heads}" + away + Str.join(ended, "")
+}
+fn hiServer(hold: int, ran: AtomicInt = null) -> GrpcServer {
+    let g = new GrpcServer()
+    g.workers = 4
+    g.handle("/x.Y/Hi", fn(_c: GrpcCall, b: Bytes) -> Bytes {
+        if (ran != null) { ran.increment() }
+        if (hold > 0) { Time.sleepMs(hold) }
+        return b
+    })
+    Thread.spawn(fn() { g.listen("127.0.0.1", 0) }).detach()
+    while (g.port() <= 0) { Time.sleepMs(2) }
+    return g
+}
+
+test "HTTP/2: header blocks and open calls are bounded (issues #4 to #6)" {
+    let g = hiServer(0)
+    // a 4 KB header put in the table, then named by one byte, 16000 times: 64 MB
+    let bomb = new Bytes()
+    bomb.appendByte(64); bomb.appendByte(1); bomb.appendString("a")
+    bomb.appendByte(127); bomb.appendByte(0x81); bomb.appendByte(0x1e)      // 4000 = 127 + 1 + 30 * 128 + 32
+    bomb.appendString(Str.repeat("v", 127 + 1 + 30 * 128))
+    for (i in 0..12000) { bomb.appendByte(0xbe) }
+    let f = new Bytes()
+    frame(f, 1, 5, 1, bomb)
+    assertEq(talk(g.port(), f, 0), "3=100 2=0 refused 0 answered 0 goaway 9")
+    // a header block that never ends
+    let f2 = new Bytes()
+    frame(f2, 1, 0, 1, grpcHead())
+    for (i in 0..100) { frame(f2, 9, 0, 1, new Bytes()) }
+    assertEq(talk(g.port(), f2, 0), "3=100 2=0 refused 0 answered 0 goaway 11")
+    let f3 = new Bytes()
+    let big = new Bytes()
+    for (i in 0..16000) { big.appendByte(0) }
+    frame(f3, 1, 0, 1, grpcHead())
+    for (i in 0..30) { frame(f3, 9, 0, 1, big) }
+    assertEq(talk(g.port(), f3, 0), "3=100 2=0 refused 0 answered 0 goaway 11")
+    // more streams than it allows, none of them finished; then the whole call in two frames
+    let f4 = new Bytes()
+    for (i in 0..150) { frame(f4, 1, 4, 2 * i + 1, grpcHead()) }
+    assertEq(talk(g.port(), f4, 50), "3=100 2=0 refused 50 answered 0")
+    let f5 = new Bytes()
+    let h = grpcHead()
+    frame(f5, 1, 1, 1, h.slice(0, 5))                                      // END_STREAM, the block goes on
+    frame(f5, 9, 4, 1, h.slice(5, h.size()))
+    assertEq(talk(g.port(), f5, 1), "3=100 2=0 refused 0 answered 1")
+    let f6 = new Bytes()
+    frame(f6, 0, 0, 1, new Bytes())
+    f6.appendByte(1); f6.appendByte(0); f6.appendByte(0); f6.appendByte(0)   // a 64 KB frame
+    f6.append(new Bytes(5)); for (i in 0..5) { f6.appendByte(0) }
+    assertEq(talk(g.port(), f6, 0), "3=100 2=0 refused 0 answered 0 goaway 6")
+    g.stop()
+    // calls reset right away are not run (but for what the four workers had begun)
+    let ran = new AtomicInt(0)
+    let slow = hiServer(300, ran)
+    let f7 = new Bytes()
+    let call = new Bytes()
+    for (i in 0..5) { call.appendByte(0) }
+    for (i in 0..300) { frame(f7, 1, 5, 2 * i + 1, grpcHead()); frame(f7, 3, 0, 2 * i + 1, GrpcConn.u32(8)) }
+    frame(f7, 1, 4, 601, grpcHead())
+    frame(f7, 0, 1, 601, call)
+    assertEq(talk(slow.port(), f7, 1), "3=100 2=0 refused 0 answered 1")
+    assert(ran.get() <= 8, "${ran.get()} ran")
+    slow.stop()
+}
+
+test "an HTTP/2 request has no line breaks" {
+    let g = hiServer(0)
+    let c = Http2Client.open(g.address())
+    let refused = 0
+    try { c.get("/a\r\nX: 1") } catch (e: ValueError) { refused += 1 }
+    let r = new Http2Request("GET", "/a")
+    r.headers.put("x-a", "1\r\nX-B: 2")
+    try { c.request(r) } catch (e: ValueError) { refused += 1 }
+    assertEq(refused, 2)
+    c.close()
+    g.stop()
+}
+
+// ── documents ───────────────────────────────────────────────────────────────
+test "YAML aliases cannot stand for gigabytes (issue #13)" {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j"]
+    for (flow in [true, false]) {
+        let sb = new StringBuilder()
+        sb.append("a: &a [x,x,x,x,x,x,x,x,x]\n")
+        for (i in 1..10) {
+            sb.append(names[i] + ": &" + names[i])
+            if (flow) { sb.append(" [" + Str.repeat("*" + names[i - 1] + ",", 9) + "]\n") }
+            else { sb.append("\n" + Str.repeat("  - *" + names[i - 1] + "\n", 9)) }
+        }
+        let why = ""
+        try { Yaml.parse(sb.toString()) } catch (e: ValueError) { why = e.message() }
+        assert(Str.contains(why, "the aliases stand for more than 16 MB of text"), why)
+    }
+    let big = ""
+    try { Yaml.parse("a: &a \"" + Str.repeat("x", 1000000) + "\"\nb: [" + Str.repeat("*a,", 1000) + "]\n") } catch (e: ValueError) { big = e.message() }
+    assert(Str.contains(big, "the aliases stand for"), big)
+    let ok = new StringBuilder()
+    ok.append("base: &base {image: alpine, retries: 2}\njobs:\n")
+    for (i in 0..5000) { ok.append("  job${i}:\n    <<: *base\n    n: ${i}\n") }
+    let v = Yaml.parse(ok.toString())
+    assertEq(v["jobs"]["job4999"]["image"].asString(), "alpine")
+}
+
+test "an attachment's name cannot add headers (issue #14)" {
+    let mail = fn(name: string, type: string) -> EmailMessage => new EmailMessage().from("a@x.io").to("b@x.io").text("t").attach(name, type, Bytes.fromString("hi"))
+    let refused = 0
+    for (n in ["a.txt\"\r\nBcc: evil@x.io\r\nX: \"", "a\nb", "a\u{0b}b"]) { try { mail(n, "text/plain") } catch (e: ValueError) { refused += 1 } }
+    try { mail("a.txt", "text/plain\r\nX: 1") } catch (e: ValueError) { refused += 1 }
+    assertEq(refused, 4)
+    let late = mail("a.txt", "text/plain")
+    late.attachments[0].filename = "a\r\nX: 1"
+    try { late.toMime() } catch (e: ValueError) { refused += 1 }
+    assertEq(refused, 5)
+    assert(Str.contains(mail("report.pdf", "application/pdf").toMime(),
+        "Content-Type: application/pdf; name=\"report.pdf\"\r\nContent-Disposition: attachment; filename=\"report.pdf\"\r\n"))
+    assert(Str.contains(mail("a\"; x=\"b\\.txt", "text/plain").toMime(), "attachment; filename=\"a\\\"; x=\\\"b\\\\.txt\"\r\n"))
+    assert(Str.contains(mail("résumé 1.pdf", "application/pdf").toMime(), "attachment; filename=\"r_sum_ 1.pdf\"; filename*=UTF-8''r%C3%A9sum%C3%A9%201.pdf\r\n"))
+}
+
+test "safe Markdown: pictures as data:, never links or SVG (issue #16)" {
+    let a = fn(u: string) -> string => Markdown.toHtml("[a](" + u + ")", true)
+    let img = fn(u: string) -> string => Markdown.toHtml("![a](" + u + ")", true)
+    for (u in ["data:image/svg+xml;base64,PHN2Zz4=", "data:image/png;base64,AA", "data:,x"]) { assertEq(a(u), "<p><a href=\"#\">a</a></p>") }
+    for (u in ["data:image/svg+xml;base64,PHN2Zz4=", "data:image/SVG+xml,x", "data:image/\tsvg+xml,x", "data:image/,x", "data:image/pngx,x"]) { assertEq(img(u), "<p><img src=\"#\" alt=\"a\"></p>") }
+    for (u in ["data:image/png;base64,AA", "data:image/JPEG,AA", "data:image/webp;base64,AA"]) { assertEq(img(u), "<p><img src=\"" + u + "\" alt=\"a\"></p>") }
+}
