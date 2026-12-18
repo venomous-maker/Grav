@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.21.0 (2026-12-18)
+
 ### Fixed
 
 - `HttpClient`: a redirect to another server no longer carries the headers the
