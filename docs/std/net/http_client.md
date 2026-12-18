@@ -56,7 +56,10 @@ idle connections: 1
   example `TlsContext.client().trustPem(pem)` for a private CA or a self-signed
   test server.
 - **Redirects:** 301/302/303 turn a POST into a GET, 307/308 repeat the request
-  with its body. Credentials are dropped when a redirect leads to another server.
+  with its body. A redirect to another server (scheme, host or port) does not get
+  the headers you set, whatever their names (`Authorization`, `X-Api-Key`,
+  `Cookie`...), except `Accept`, `Accept-Language`, `User-Agent`, `Range`,
+  `If-Range`, `Content-Type`, `Content-Encoding` and `Content-Language`.
 - **Compression:** requests say `Accept-Encoding: gzip, deflate`, and compressed
   responses are decoded before you see them (within `maxResponseBytes`);
   `wasCompressed` tells which were. Set `decompress = false` to get the raw bytes.
@@ -83,7 +86,7 @@ An HTTP/1.1 client with a connection pool.
 **Fields**
 
 - `timeoutMs: int` — Give up on connecting or waiting for data after this long (0 = never).
-- `headers: Headers` — Sent with every request.
+- `headers: Headers` — Sent with every request. A redirect to another server gets only those that carry no credentials (Accept, Accept-Language, User-Agent, Range, If-Range and the body's Content-Type, Content-Encoding and Content-Language).
 - `maxRedirects: int` — Follow 301/302/303/307/308 redirects up to this many times (0 = never).
 - `keepAlive: bool` — Reuse connections between requests (on by default).
 - `maxIdlePerHost: int` — Idle connections kept per server.
