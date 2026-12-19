@@ -12,6 +12,16 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixed
+
+- **Programs crashed or lost data in optimized builds with 1.21.0**, most often large
+  ones with several maps: a growing `HashMap` wrote past its old table. The C compiler was
+  allowed to assume that a method shared by several generic types, or inherited, does not
+  change the object its caller holds; it is now told not to (`-fno-strict-aliasing`). The
+  hazard was there before 1.21.0, and could give wrong values in other programs too.
+  Rebuild what you built with 1.21.0. If you compile the emitted C yourself, pass
+  `-fno-strict-aliasing`. Loops over numeric arrays can be some 10% slower.
+
 ## 1.21.0 (2026-12-18)
 
 ### Fixed

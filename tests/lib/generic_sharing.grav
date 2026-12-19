@@ -1,0 +1,29 @@
+// Instances of a generic type that compile to the same code share one body. With
+// optimization the C compiler must not take that body's object for another one: a
+// growing map once wrote past its old table, over whatever lay after it.
+import "std"
+
+class A { public n: int  constructor(n: int) { self.n = n; } }
+class B { public n: int  constructor(n: int) { self.n = n; } }
+class C { public n: int  constructor(n: int) { self.n = n; } }
+class D { public n: int  constructor(n: int) { self.n = n; } }
+
+fn main() {
+    let sum = 0 as long;
+    for (round in 0..300) {
+        let a = new HashMap<string, A>();
+        let b = new HashMap<string, B>();
+        let c = new HashMap<string, C>();
+        let d = new HashMap<string, D>();
+        let near = new Array<Bytes>();
+        for (i in 0..100) {
+            a.put("a${i}", new A(i)); near.push(Bytes.fromString("0123456789abcdef"));
+            b.put("b${i}", new B(i)); near.push(Bytes.fromString("0123456789abcdef"));
+            c.put("c${i}", new C(i)); near.push(Bytes.fromString("0123456789abcdef"));
+            d.put("d${i}", new D(i)); near.push(Bytes.fromString("0123456789abcdef"));
+        }
+        for (i in 0..100) { sum += a["a${i}"].n + b["b${i}"].n + c["c${i}"].n + d["d${i}"].n; }
+        for (x in near) { if (x.toString() != "0123456789abcdef") { print("overwritten: ${x.toHex()}"); return; } }
+    }
+    print("sum ${sum}");
+}

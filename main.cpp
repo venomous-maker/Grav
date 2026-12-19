@@ -1178,7 +1178,10 @@ int main(int argc, char **argv) {
         }
         // _DEFAULT_SOURCE exposes POSIX (getcwd, popen, usleep, …) under -std=c11.
         // -fwrapv: signed overflow wraps (two's complement) instead of being UB.
-        std::string baseFlags = " -std=c11 -D_DEFAULT_SOURCE -fwrapv -pipe";
+        // -fno-strict-aliasing: instances of a generic type that come out the same share one
+        // body (codegen/fold.h), so an object is reached through two struct types; GCC may
+        // otherwise keep a field in a register over a call that changes it.
+        std::string baseFlags = " -std=c11 -D_DEFAULT_SOURCE -fwrapv -fno-strict-aliasing -pipe";
         // Optimize by default; an explicit -O wins, and plain -g means "debug me".
         // `grav test` builds for a quick run: -Og compiles about three times as fast as -O2.
         if (optFlag.empty()) optFlag = release ? "-O3" : !debugFlag.empty() ? "-O0" : benchMode ? "-O2" : testMode ? "-Og" : "-O2";
