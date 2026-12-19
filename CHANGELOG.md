@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.21.1 (2026-12-19)
+
 ### Fixed
 
 - **Programs crashed or lost data in optimized builds with 1.21.0**, most often large
