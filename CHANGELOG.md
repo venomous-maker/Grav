@@ -12,6 +12,17 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Fixed
+
+- `Async.pending()` right after an `await` could still count the task that had just
+  ended.
+
+### Performance
+
+- The loops over arrays that 1.21.1 made up to 13% slower run as fast as in 1.20.0 again,
+  and some faster: the C compiler can tell that marking the current line for stack traces
+  changes nothing else.
+
 ## 1.21.1 (2026-12-19)
 
 ### Fixed

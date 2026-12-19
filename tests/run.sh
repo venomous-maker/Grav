@@ -5,6 +5,7 @@
 #
 #   tests/run.sh            run everything
 #   tests/run.sh --update   rewrite the golden files from the current output
+#   O2=all tests/run.sh     every unit test also built with -O2 (by default, some)
 #   JOBS=4 tests/run.sh     at most 4 builds at a time (default: one per CPU)
 #
 # Builds run in parallel; each test's result is printed in the usual order once
@@ -64,6 +65,15 @@ run_unit() {
   if [ ! -f "$gold" ] || ! diff -q "$gold" "$J/$name.out" >/dev/null; then
     echo "FAIL (test)    $f"; diff "$gold" "$J/$name.out" 2>&1 | sed 's/^/    /' | head -30; res fail
   else echo "ok   $f (grav test)"; res pass; fi
+}
+# The same tests optimized, as programs are built: the C compiler then relies on rules
+# of C that -Og does not (1.21.0 passed every test, and crashed real programs).
+run_unit_o2() {
+  local f="$1" name; name="unit_$(basename "$f" .grav)"; local gold="tests/expected/$name.out"
+  "$GRAV" test -O2 "$f" >"$J/$name.o2" 2>&1
+  if ! diff -q "$gold" "$J/$name.o2" >/dev/null; then
+    echo "FAIL (test -O2) $f"; diff "$gold" "$J/$name.o2" 2>&1 | sed 's/^/    /' | head -30; res fail
+  else echo "ok   $f (grav test -O2)"; res pass; fi
 }
 # Every standard-library module type-checks on its own (as an editor checks it).
 run_lib() {
@@ -199,6 +209,15 @@ timed=()
 for f in tests/unit/*.grav; do
   if times_itself "$f"; then timed+=("$f"); note "@timed $f"; else spawn run_unit "$f"; fi
 done
+# (those that lean on the runtime and on generic types; all of them with O2=all, as a release does)
+if [ $UPDATE = 0 ]; then
+  for f in tests/unit/*.grav; do
+    times_itself "$f" && continue
+    case "${O2:-} $(basename "$f" .grav)" in
+      all\ *|*\ arc|*\ arena|*\ classes|*\ closures|*\ collections_more|*\ generic*|*\ hostile_input|*\ json*|*\ mem|*\ panics|*\ traits|*\ types|*\ unique_strings) spawn run_unit_o2 "$f" ;;
+    esac
+  done
+fi
 for f in lib/*/*.grav; do spawn run_lib "$f"; done
 note "ok   lib/*/*.grav (each checks on its own)"
 for f in tests/errors/*.grav; do spawn run_error "$f"; done

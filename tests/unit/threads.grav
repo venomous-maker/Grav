@@ -2,10 +2,20 @@
 import "std"
 import "std/net"
 
-fn virtualMb() -> long {
-    return %{ ({ long grav_p = 0, grav_r = 0; FILE* grav_f = fopen("/proc/self/statm", "r");
-                 if (grav_f) { if (fscanf(grav_f, "%ld %ld", &grav_p, &grav_r) != 2) grav_p = 0; fclose(grav_f); }
-                 (long long)grav_p * 4 / 1024; }) %} as long
+// How many thread stacks are mapped. (Not the address space as a whole: malloc sets
+// 64 MB of it aside for each thread that allocates while others do, on a busy machine.)
+fn stacks() -> int {
+    return %{ ({ size_t grav_size = 0; pthread_attr_t grav_a; pthread_attr_init(&grav_a);
+                 pthread_attr_getstacksize(&grav_a, &grav_size); pthread_attr_destroy(&grav_a);
+                 int grav_n = 0; char grav_l[512]; FILE* grav_f = fopen("/proc/self/maps", "r");
+                 while (grav_f && fgets(grav_l, sizeof grav_l, grav_f)) {
+                     unsigned long grav_from, grav_to; char grav_p[5];
+                     /* (neighbouring stacks show as one mapping where the C library needs none between them as a guard) */
+                     if (sscanf(grav_l, "%lx-%lx %4s", &grav_from, &grav_to, grav_p) == 3 && grav_p[0] == 'r' && grav_p[1] == 'w')
+                         grav_n += (int)((grav_to - grav_from + 65536) / grav_size);
+                 }
+                 if (grav_f) fclose(grav_f);
+                 grav_n; }) %} as int
 }
 fn spawnAndForget(n: int) {
     let wg = new WaitGroup()
@@ -66,13 +76,13 @@ test "detached threads still run" {
 // address space), so a program starting threads this way ran out of memory.
 test "threads that are never joined give their memory back" {
     spawnAndForget(100)                                    // warm up
-    let before = virtualMb()
-    for (r in 0..5) { spawnAndForget(100) }               // 500 threads: 4 GB if kept
+    let before = stacks()
+    for (r in 0..5) { spawnAndForget(100) }               // 500 threads: 500 stacks if kept
     // (done() runs before a thread has quite ended: on a busy machine give the
     // last ones a few seconds to exit; kept stacks would never be given back)
     let waited = 0
-    while (virtualMb() - before >= 1024 && waited < 5000) { Thread.sleepMs(50); waited += 50 }
-    assert(virtualMb() - before < 1024)
+    while (stacks() - before >= 100 && waited < 5000) { Thread.sleepMs(50); waited += 50 }
+    assert(stacks() - before < 100)
 }
 
 // An object one thread made, kept in something shared and let go by another thread

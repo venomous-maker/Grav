@@ -106,7 +106,7 @@ if [ "$TEST" = 1 ]; then
     if [ "$KIND" = compiler ]; then
         cmake --build build -j "$(nproc)" >/dev/null || die "the build failed"
         log="$(mktemp)"
-        if ! bash tests/run.sh >"$log" 2>&1; then grep -E '^FAIL|^passed' "$log"; die "tests/run.sh failed (log: $log)"; fi
+        if ! O2=all bash tests/run.sh >"$log" 2>&1; then grep -E '^FAIL|^passed' "$log"; die "tests/run.sh failed (log: $log)"; fi
         grep -E '^passed|^packages|^doc snippets' "$log"
     else
         for t in tests/*.grav; do

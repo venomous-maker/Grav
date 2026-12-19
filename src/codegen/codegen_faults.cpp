@@ -264,7 +264,10 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     fprintf(stderr, "panic: %s\n", what);
 #ifndef GRAV_NO_TRACE
     /* A runaway recursion has thousands of identical frames: show the outermost. */
-    grav_print_trace(grav_frames, grav_nframes < 24 ? grav_nframes : 24);
+    GravFrame shown[24];   /* (a copy: see grav_frames) */
+    int nshown = grav_nframes < 24 ? grav_nframes : 24;
+    for (int i = 0; i < nshown; i++) shown[i] = grav_frames[i];
+    grav_print_trace(shown, nshown);
     if (grav_nframes > 24) fprintf(stderr, "    ... %d calls deep\n", grav_nframes);
 #endif
     _exit(1);

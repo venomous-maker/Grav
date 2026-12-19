@@ -2401,13 +2401,15 @@ static bool grav_any_eq(GravAny a, GravAny b) {
 }
 
 /* Call stack for diagnostics: a frame per active function (name+file+line).
-   `grav_top` points at the innermost frame so a line mark is a single store. */
+   A line mark is a single store. The frames and the innermost one's index are only ever
+   named, never pointed at (no `&grav_frames[i]`, no memcpy of them): so the C compiler
+   knows that the mark changes nothing else, and keeps an array's fields in registers. */
 typedef struct GravFrame { const char* fn; const char* file; int line; } GravFrame;
 #define GRAV_MAXFRAMES 512
 /* Per thread: every thread (main and async workers) has its own call stack. */
 static _Thread_local GravFrame grav_frames[GRAV_MAXFRAMES + 1]; /* last slot absorbs overflow */
 static _Thread_local int grav_nframes = 0;
-static _Thread_local GravFrame* grav_top = 0; /* set by the first grav_enter */
+static _Thread_local int grav_cur = GRAV_MAXFRAMES; /* the innermost frame */
 #ifdef GRAV_NO_TRACE
 #define grav_enter(fn, file) ((void)0)
 #define grav_leave() ((void)0)
@@ -2415,17 +2417,17 @@ static _Thread_local GravFrame* grav_top = 0; /* set by the first grav_enter */
 #define grav_frames_restore(n) ((void)(n))
 #else
 static inline void grav_enter(const char* fn, const char* file) {
-    GravFrame* f = &grav_frames[grav_nframes < GRAV_MAXFRAMES ? grav_nframes : GRAV_MAXFRAMES];
-    f->fn = fn; f->file = file; f->line = 0;
-    grav_top = f;
+    int i = grav_nframes < GRAV_MAXFRAMES ? grav_nframes : GRAV_MAXFRAMES;
+    grav_frames[i].fn = fn; grav_frames[i].file = file; grav_frames[i].line = 0;
+    grav_cur = i;
     grav_nframes++;
 }
 static inline void grav_frames_restore(int n) {
     grav_nframes = n;
-    grav_top = &grav_frames[n == 0 ? GRAV_MAXFRAMES : (n <= GRAV_MAXFRAMES ? n - 1 : GRAV_MAXFRAMES)];
+    grav_cur = n == 0 ? GRAV_MAXFRAMES : (n <= GRAV_MAXFRAMES ? n - 1 : GRAV_MAXFRAMES);
 }
 static inline void grav_leave(void) { if (grav_nframes > 0) grav_frames_restore(grav_nframes - 1); }
-#define GRAV_LINE(n) (grav_top->line = (n))
+#define GRAV_LINE(n) (grav_frames[grav_cur].line = (n))
 #endif
 
 /* Exceptions: a jmp_buf stack, the in-flight exception, and a captured trace. */
@@ -2515,7 +2517,7 @@ static GRAV_NORETURN void grav_throw(void* v, const GravTypeInfo* t, const char*
     /* Snapshot the live call stack at the throw site (before any unwinding). */
     {
         int n = grav_nframes > GRAV_MAXFRAMES ? GRAV_MAXFRAMES : grav_nframes;
-        memcpy(grav_current_exc.trace, grav_frames, (size_t)n * sizeof(GravFrame));
+        for (int i = 0; i < n; i++) grav_current_exc.trace[i] = grav_frames[i];
         grav_current_exc.ntrace = n;
     }
 #endif
@@ -2699,11 +2701,13 @@ static void grav_task_exec(GravTask* t) {
     if (t->drop) { t->drop(t); t->drop = 0; }   /* the arguments, kept alive for the body */
     __atomic_sub_fetch(&grav_gc_others, 1, __ATOMIC_SEQ_CST);
     grav_mutex_lock(&t->mu);
+    /* (counted out before it is seen as done: its awaiter may ask for the count.
+       seq_cst on both sides: the joiner sets the flag, then reads the count) */
+    int last = __atomic_sub_fetch(&grav_tasks_open, 1, __ATOMIC_SEQ_CST) == 0;
     __atomic_store_n(&t->state, 2, __ATOMIC_RELEASE);
     pthread_cond_broadcast(&t->cv);
     pthread_mutex_unlock(&t->mu);
-    /* (seq_cst on both sides: the joiner sets the flag, then reads the count) */
-    if (__atomic_sub_fetch(&grav_tasks_open, 1, __ATOMIC_SEQ_CST) == 0 &&
+    if (last &&
         __atomic_load_n(&grav_tasks_joining, __ATOMIC_SEQ_CST)) {
         grav_mutex_lock(&grav_tasks_mu);
         pthread_cond_broadcast(&grav_tasks_cv);
