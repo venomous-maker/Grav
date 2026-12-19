@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.21.2 (2026-12-19)
+
 ### Fixed
 
 - `Async.pending()` right after an `await` could still count the task that had just
