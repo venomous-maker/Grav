@@ -8,6 +8,8 @@
 #include <cstring>
 #include <functional>
 #include <sstream>
+#include <pwd.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
@@ -50,8 +52,77 @@ bool hasStd(const fs::path &dir) { return !dir.empty() && isFile(dir / "std.grav
 
 fs::path packagesDir() {
     if (const char *e = std::getenv("GRAV_PACKAGES"); e && *e) return e;
+    // (Never a shared folder such as /tmp when HOME is unset: another account could
+    // put a package there first. The account's own home, from the password database.)
     const char *home = std::getenv("HOME");
-    return fs::path(home && *home ? home : "/tmp") / ".local" / "grav" / "packages";
+    if (!home || !*home)
+        if (const struct passwd *pw = getpwuid(geteuid())) home = pw->pw_dir;
+    if (!home || !*home) return "/nonexistent/grav-packages";
+    return fs::path(home) / ".local" / "grav" / "packages";
+}
+
+bool safeCacheName(const std::string &s) {
+    if (s.empty() || s[0] == '/') return false;
+    size_t start = 0;
+    while (true) {
+        size_t end = s.find('/', start);
+        std::string part = s.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (part.empty() || part == "." || part == ".." || part[0] == '-') return false;
+        for (unsigned char c : part)
+            if (c < 0x20 || c == 0x7f || c == '\\') return false;
+        if (end == std::string::npos) return true;
+        start = end + 1;
+    }
+}
+
+bool trustedPackageDir(const fs::path &dir) {
+    // Every folder from the cache down to `dir` is this account's and not writable by all:
+    // then no other account can have put the package there or changed it since.
+    fs::path base = packagesDir();
+    auto ok = [](const fs::path &p, bool follow) {
+        struct stat st {};
+        if ((follow ? stat(p.c_str(), &st) : lstat(p.c_str(), &st)) != 0) return false;
+        return S_ISDIR(st.st_mode) && st.st_uid == geteuid() && !(st.st_mode & S_IWOTH);
+    };
+    if (!ok(base, true)) return false;
+    fs::path rel = dir.lexically_normal().lexically_relative(base.lexically_normal());
+    if (rel.empty() || *rel.begin() == "..") return false;
+    fs::path at = base;
+    for (const auto &part : rel) {
+        at /= part;
+        if (!ok(at, false)) return false;
+    }
+    return true;
+}
+
+std::string gitHead(const fs::path &dir) {
+    // Read from the checkout's own files (no git process: this runs on every build).
+    auto first = [](const fs::path &p) {
+        std::ifstream in(p);
+        std::string l;
+        std::getline(in, l);
+        while (!l.empty() && (l.back() == '\r' || l.back() == ' ')) l.pop_back();
+        return l;
+    };
+    fs::path git = dir / ".git";
+    std::string head = first(git / "HEAD");
+    if (head.rfind("ref: ", 0) != 0) return head;
+    std::string ref = head.substr(5);
+    if (!safeCacheName(ref)) return "";
+    if (std::string c = first(git / ref); !c.empty()) return c;
+    std::ifstream packed(git / "packed-refs");
+    for (std::string l; std::getline(packed, l);)
+        if (l.size() > 41 && l[40] == ' ' && l.compare(41, std::string::npos, ref) == 0) return l.substr(0, 40);
+    return "";
+}
+
+fs::path lockedPackage(const Dependency &dep, const LockEntry &l) {
+    // The folder grav.lock names, if it holds the commit grav.lock pins.
+    std::error_code ec;
+    fs::path p = packagePath(dep.source, l.version.empty() ? l.commit.substr(0, 12) : l.version);
+    if (p.empty() || !fs::is_directory(p, ec) || !trustedPackageDir(p)) return {};
+    if (!l.commit.empty() && gitHead(p) != l.commit) return {};
+    return p;
 }
 
 std::string sourceKey(const std::string &source) {
@@ -68,7 +139,10 @@ std::string sourceKey(const std::string &source) {
 }
 
 fs::path packagePath(const std::string &source, const std::string &versionOrCommit) {
-    fs::path key = sourceKey(source);
+    // (A source or version that would name a folder outside the cache names none.)
+    std::string k = sourceKey(source);
+    if (!safeCacheName(k) || !safeCacheName(versionOrCommit)) return {};
+    fs::path key = k;
     return packagesDir() / key.parent_path() / (key.filename().string() + "@" + versionOrCommit);
 }
 
@@ -82,15 +156,15 @@ fs::path installedPackage(const ProjectConfig &project, const Dependency &dep) {
         p = fs::weakly_canonical(p, ec);
         return fs::is_directory(p, ec) ? p : fs::path();
     }
-    if (const LockEntry *l = project.locked(dep.name); l && l->source == dep.source) {
-        fs::path p = packagePath(dep.source, l->version.empty() ? l->commit.substr(0, 12) : l->version);
-        if (fs::is_directory(p, ec)) return p;
-    }
+    // Pinned by grav.lock: that commit or nothing (`grav install` fetches it again).
+    if (const LockEntry *l = project.locked(dep.name); l && l->source == dep.source)
+        return lockedPackage(dep, *l);
     if (!dep.version.empty()) {
         fs::path p = packagePath(dep.source, dep.version);
-        if (fs::is_directory(p, ec)) return p;
+        if (!p.empty() && fs::is_directory(p, ec) && trustedPackageDir(p)) return p;
     }
     // Any installed version (newest first by modification time).
+    if (!safeCacheName(sourceKey(dep.source))) return {};
     fs::path key = sourceKey(dep.source);
     fs::path dir = packagesDir() / key.parent_path();
     std::string prefix = key.filename().string() + "@";
@@ -99,7 +173,7 @@ fs::path installedPackage(const ProjectConfig &project, const Dependency &dep) {
     if (fs::is_directory(dir, ec))
         for (const auto &e : fs::directory_iterator(dir, ec)) {
             std::string n = e.path().filename().string();
-            if (n.rfind(prefix, 0) != 0 || !e.is_directory()) continue;
+            if (n.rfind(prefix, 0) != 0 || !e.is_directory() || !trustedPackageDir(e.path())) continue;
             auto t = e.last_write_time(ec);
             if (best.empty() || t > bestTime) { best = e.path(); bestTime = t; }
         }
@@ -327,8 +401,8 @@ const std::map<std::string, fs::path> &ModuleLoader::chosenPackages() {
             int r = depth == 0 ? 0 : (dep.local ? 1 : 3);
             if (depth > 0 && !dep.local)
                 if (const LockEntry *l = project_.locked(dep.name); l && l->source == dep.source) {
-                    fs::path p = packagePath(dep.source, l->version.empty() ? l->commit.substr(0, 12) : l->version);
-                    if (fs::is_directory(p, ec)) { dir = p; r = 2; }
+                    fs::path p = lockedPackage(dep, *l);
+                    if (!p.empty()) { dir = p; r = 2; }
                 }
             if (dir.empty()) dir = installedPackage(proj, dep);
             if (dir.empty()) continue;
@@ -364,7 +438,10 @@ fs::path ModuleLoader::resolve(const std::string &spec, const fs::path &fromDir,
                                std::vector<std::string> &tried) {
     auto attempt = [&](const fs::path &p) -> fs::path {
         tried.push_back(p.string());
-        if (isFile(p)) return p;
+        // Only Grav source: a diagnostic quotes the file's lines, and an `import` of any
+        // other file (a key, a .env, /etc/passwd) would show what is in it.
+        if (p.extension() == ".grav") return isFile(p) ? p : fs::path();
+        if (isFile(p)) { tried.back() += " (not a .grav file: only Grav source can be imported)"; return {}; }
         if (!p.has_extension()) {
             fs::path withExt = p;
             withExt += ".grav";

@@ -19,7 +19,11 @@ let diagnostics = null;
 let hintsChanged = null; // fired when a check brings new types for the inlay hints
 
 function compilerPath() {
-  return vscode.workspace.getConfiguration("grav").get("compilerPath", "grav");
+  // Your user settings only, never a workspace's (it may be a cloned project naming a
+  // program of its own; VS Code before 1.56 did not apply the setting's "machine" scope).
+  const c = vscode.workspace.getConfiguration("grav").inspect("compilerPath");
+  const v = (c && c.globalValue) || "grav";
+  return typeof v === "string" && v.trim() !== "" ? v : "grav";
 }
 function workspace() {
   if (!ws) {
@@ -55,14 +59,14 @@ function inProject(cmd) {
   const folder = (vscode.workspace.workspaceFolders || [])[0];
   const t = terminal();
   if (folder) t.sendText(`cd ${quote(folder.uri.fsPath)}`);
-  t.sendText(`${compilerPath()} ${cmd}`);
+  t.sendText(`${quote(compilerPath())} ${cmd}`);
 }
 
 const COMMANDS = {
-  "grav.run": () => withFile((f) => terminal().sendText(`${compilerPath()} run ${quote(f)}`)),
-  "grav.build": () => withFile((f) => terminal().sendText(`${compilerPath()} build ${quote(f)}`)),
-  "grav.emitC": () => withFile((f) => terminal().sendText(`${compilerPath()} ${quote(f)} --emit c`)),
-  "grav.test": () => withFile((f) => terminal().sendText(`${compilerPath()} test ${quote(f)}`)),
+  "grav.run": () => withFile((f) => terminal().sendText(`${quote(compilerPath())} run ${quote(f)}`)),
+  "grav.build": () => withFile((f) => terminal().sendText(`${quote(compilerPath())} build ${quote(f)}`)),
+  "grav.emitC": () => withFile((f) => terminal().sendText(`${quote(compilerPath())} ${quote(f)} --emit c`)),
+  "grav.test": () => withFile((f) => terminal().sendText(`${quote(compilerPath())} test ${quote(f)}`)),
   "grav.check": () => withFile((f) => checkFile(f, true)),
   "grav.fmt": () => vscode.commands.executeCommand("editor.action.formatDocument"),
   "grav.runProject": () => inProject("run"),

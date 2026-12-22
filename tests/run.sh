@@ -152,6 +152,30 @@ run_release() {
 }
 # The documentation's snippets must compile and print what the docs claim
 # (tests/docs.sh runs its own builds in parallel).
+# Names and arguments reach no shell (a `$(...)` in either runs nothing), and an import
+# reads only Grav source (a diagnostic would quote any other file's lines).
+run_safety() {
+  local d="$J/safe" g out
+  g="$(cd "$(dirname "$GRAV")" && pwd)/$(basename "$GRAV")"
+  mkdir -p "$d"
+  printf 'import "std"\nfn main() { for (i in 1..argc()) { print("[${argv(i)}]") } }\n' > "$d/args.grav"
+  cp "$d/args.grav" "$d/"'a$(touch PWNED)"`touch PWNED`.grav'
+  out="$(cd "$d" && "$g" run args.grav -- '$(touch PWNED)' 'a"b' "it's" '' 2>/dev/null)"
+  if [ "$out" != "$(printf '[$(touch PWNED)]\n[a"b]\n[it'"'"'s]\n[]')" ]; then
+    echo "FAIL (safety)  grav run passes its arguments as they are"; echo "$out" | sed 's/^/    /'; res fail; return
+  fi
+  (cd "$d" && "$g" build 'a$(touch PWNED)"`touch PWNED`.grav' -o 'o$(touch PWNED)' >/dev/null 2>&1)
+  if [ -e "$d/PWNED" ] || [ ! -x "$d/"'o$(touch PWNED)' ]; then
+    echo "FAIL (safety)  a file or output name ran a command, or did not build"; res fail; return
+  fi
+  printf 'TOKEN=not-for-diagnostics\n' > "$d/.env"
+  printf 'import "./.env"\nfn main() {}\n' > "$d/imp.grav"
+  out="$("$g" check "$d/imp.grav" 2>&1)"
+  if grep -q "not-for-diagnostics" <<<"$out" || ! grep -q "not a .grav file" <<<"$out"; then
+    echo "FAIL (safety)  an import of a file that is not Grav source"; echo "$out" | head -5 | sed 's/^/    /'; res fail; return
+  fi
+  echo "ok   no shell for names and arguments; imports read only .grav files"; res pass
+}
 # `grav cache` reports a fresh cache's parts and `grav cache clean` empties them.
 run_cache() {
   local c="$J/cache"
@@ -227,6 +251,7 @@ for f in tests/fmt/*.in; do spawn run_fmt "$f"; done
 for f in tests/lintfix/*.in; do spawn run_lintfix "$f"; done
 for p in examples/apps/bank_server; do spawn run_project "$p"; done
 spawn run_cache
+spawn run_safety
 spawn run_quick
 for f in examples/*.grav examples/apps/*.grav examples/project/main.grav examples/apps/bank_server/src/main.grav; do
   spawn run_release "$f"

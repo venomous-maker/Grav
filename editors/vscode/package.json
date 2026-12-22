@@ -28,6 +28,13 @@
     "workspaceContains:**/grav.toml",
     "onLanguage:grav-template"
   ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": "limited",
+      "description": "In a workspace you have not trusted, the compiler path comes only from your user settings.",
+      "restrictedConfigurations": ["grav.compilerPath"]
+    }
+  },
   "contributes": {
     "languages": [
       {
@@ -166,7 +173,8 @@
         "grav.compilerPath": {
           "type": "string",
           "default": "grav",
-          "description": "Path to the grav compiler binary."
+          "scope": "machine",
+          "description": "Path to the grav compiler binary. Only your user settings can set it: a workspace's .vscode/settings.json cannot, as a cloned project could name a program of its own."
         },
         "grav.inlayHints.parameterNames": {
           "type": "boolean",

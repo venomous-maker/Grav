@@ -440,4 +440,10 @@ r="$(node -e 'const [index, file] = process.argv.slice(1);
 ' "$INDEX" "$T/ext.grav" 2>&1)"
 [ "$r" = "-|fn Array<string>.min() -> string|fn Array<string>.groupBy<string, K>(key: fn(string) -> K) -> HashMap<K, Array<string>>|public fn containsValue(value: Array<string>) -> bool" ] \
   || fail "extension methods in completion: $r"
+# VS Code: a workspace (a cloned project) cannot choose the program run as the compiler.
+node -e 'const p = require(process.argv[1]); const s = p.contributes.configuration.properties["grav.compilerPath"];
+  const u = ((p.capabilities || {}).untrustedWorkspaces || {}).restrictedConfigurations || [];
+  process.exit(s.scope === "machine" && u.includes("grav.compilerPath") ? 0 : 1)' "$(pwd)/editors/vscode/package.json" \
+  || fail "VS Code: grav.compilerPath can be set by a workspace"
+grep -q 'globalValue' editors/vscode/extension.js || fail "VS Code: the compiler path is read from workspace settings"
 echo "editors: ok"

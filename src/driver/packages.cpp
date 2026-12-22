@@ -21,6 +21,8 @@
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <cerrno>
+#include <csignal>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -30,13 +32,38 @@ namespace fs = std::filesystem;
 
 namespace grav {
 
-namespace {
-
 std::string shellQuote(const std::string &s) {
     std::string out = "'";
     for (char c : s) out += c == '\'' ? std::string("'\\''") : std::string(1, c);
     return out + "'";
 }
+
+int runArgv(const std::vector<std::string> &argv) {
+    if (argv.empty()) return -1;
+    std::vector<char *> v;
+    for (const auto &a : argv) v.push_back(const_cast<char *>(a.c_str()));
+    v.push_back(nullptr);
+    struct sigaction ign {}, oldInt {}, oldQuit {};
+    ign.sa_handler = SIG_IGN;
+    sigemptyset(&ign.sa_mask);
+    sigaction(SIGINT, &ign, &oldInt);
+    sigaction(SIGQUIT, &ign, &oldQuit);
+    pid_t pid = fork();
+    if (pid == 0) {
+        sigaction(SIGINT, &oldInt, nullptr);
+        sigaction(SIGQUIT, &oldQuit, nullptr);
+        execvp(v[0], v.data());
+        _exit(127);
+    }
+    int status = -1;
+    if (pid > 0)
+        while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
+    sigaction(SIGINT, &oldInt, nullptr);
+    sigaction(SIGQUIT, &oldQuit, nullptr);
+    return pid > 0 ? status : -1;
+}
+
+namespace {
 
 // Run a shell command, capturing stdout; returns the exit status.
 int capture(const std::string &cmd, std::string &out) {
@@ -109,9 +136,18 @@ fs::path fetch(const std::string &source, const std::string &version, const std:
     std::error_code ec;
     // Already cached?
     std::string label = !version.empty() ? version : (commit.empty() ? "" : commit.substr(0, 12));
+    if (!label.empty() && packagePath(source, label).empty()) {
+        err = "'" + source + "' at '" + label + "' cannot be a folder of the package cache (a part is empty, '.', '..' or starts with '-')";
+        return {};
+    }
+    fs::create_directories(packagesDir(), ec);
+    if (!trustedPackageDir(packagesDir())) {
+        err = "the package cache " + packagesDir().string() + " is not this account's, or every account can write to it";
+        return {};
+    }
     if (!label.empty()) {
         fs::path dir = packagePath(source, label);
-        if (fs::is_directory(dir / ".git", ec) || fs::is_directory(dir, ec)) {
+        if (fs::is_directory(dir, ec) && trustedPackageDir(dir)) {
             std::string c;
             capture("git -C " + shellQuote(dir.string()) + " rev-parse HEAD", c);
             // A folder named after a tag must be at that tag (an older grav could
@@ -148,6 +184,7 @@ fs::path fetch(const std::string &source, const std::string &version, const std:
     capture("git -C " + shellQuote(tmp.string()) + " rev-parse HEAD", resolvedCommit);
     if (label.empty()) label = resolvedCommit.substr(0, 12);
     fs::path dir = packagePath(source, label);
+    if (dir.empty()) { fs::remove_all(tmp, ec); err = "'" + source + "' cannot be a folder of the package cache"; return {}; }
     fs::create_directories(dir.parent_path(), ec);
     fs::remove_all(dir, ec);
     fs::rename(tmp, dir, ec);

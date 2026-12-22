@@ -2,6 +2,11 @@
 #include "driver/lintfix.h"
 
 #include <algorithm>
+#include <cerrno>
+#include <cstdio>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -120,12 +125,32 @@ int applyLintEdits(std::vector<LintEdit> edits, const std::string &backupDir, st
         }
         if (keep.empty()) continue;
         if (!backupDir.empty()) {
-            fs::create_directories(backupDir);
+            // (The folder is gravc's own, from mkdtemp. Each file in it is made new, never
+            // opened through a link, so a backup cannot write anywhere else.)
+            struct stat st {};
+            if (lstat(backupDir.c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != geteuid() || (st.st_mode & 077))
+                continue;   // not the folder gravc made: leave this file as it is
             fs::path b = fs::path(backupDir) / backupName(file);
-            if (!fs::exists(b)) {
-                std::ofstream o(b.string() + ".path");
-                o << file;
-                fs::copy_file(file, b);
+            if (!fs::exists(fs::symlink_status(b))) {
+                bool kept = false;
+                auto put = [](const std::string &path, const std::string &data) {
+                    int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+                    if (fd < 0) return false;
+                    size_t off = 0;
+                    while (off < data.size()) {
+                        ssize_t w = write(fd, data.data() + off, data.size() - off);
+                        if (w < 0 && errno == EINTR) continue;
+                        if (w <= 0) { close(fd); return false; }
+                        off += (size_t)w;
+                    }
+                    return close(fd) == 0;
+                };
+                std::ifstream src(file, std::ios::binary);
+                std::stringstream whole;
+                whole << src.rdbuf();
+                kept = src.good() || src.eof();
+                kept = kept && put(b.string() + ".path", file) && put(b.string(), whole.str());
+                if (!kept) continue;   // no backup, no change
             }
         }
         // from the end backwards, so earlier positions stay valid

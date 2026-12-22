@@ -12,6 +12,27 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Security
+
+Fixes to seven reports by @Steiner-254. Building, checking or opening a project you
+cloned could run commands its author chose:
+
+- `grav run -- <args>` starts the program without a shell, so an argument holding
+  `$(...)`, a backtick or a quote reaches it as it is and runs nothing (#61).
+- `grav build` quotes the file and output names it gives the C compiler: a file named
+  `` a$(cmd)`cmd`.grav `` (or a `main` in `grav.toml`) runs no command (#62).
+- A build uses a cached package only at the commit `grav.lock` pins, and only from a
+  cache that is the account's own and not writable by all; with `HOME` unset the cache
+  is in the account's home from the password database, never under `/tmp` (#76).
+- A source or version in `grav.lock` that would name a folder outside the package cache
+  (a part that is `..`, `.`, empty or starts with `-`) is refused (#26).
+- `grav lint --fix` keeps its backups in a new private folder (`mkdtemp`) and creates each
+  file in it without following links (#77).
+- `import` reads only `.grav` files: a diagnostic quotes the imported file's lines, so an
+  import of a key, a `.env` or `/etc/passwd` showed what is in it (#66).
+- VS Code: `grav.compilerPath` is read from your user settings only, never from a
+  workspace's `.vscode/settings.json`, and is limited in untrusted workspaces (#45).
+
 ## 1.21.2 (2026-12-19)
 
 ### Fixed

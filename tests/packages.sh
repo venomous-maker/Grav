@@ -189,4 +189,24 @@ rm -rf grav.lock "$GRAV_PACKAGES"
 grep -q 'base = .*version = "v2.0.0"' grav.lock || fail "install keeps the newest pin of a shared dependency"
 [ "$("$GRAV" run 2>/dev/null)" = "two two" ] || fail "a shared dependency is the newest pin, whatever the order"
 
+# The cache is trusted only as grav.lock pins it, and nothing it names leaves it.
+cd "$T/app" && "$GRAV" add "$T/greet@v1.1.0" >/dev/null 2>&1 || fail "grav add (cache checks)"
+pin="$(sed -n 's/^greet = .*commit = "\([0-9a-f]*\)".*/\1/p' grav.lock)"
+dir="$(find "$GRAV_PACKAGES" -type d -name 'greet@v1.1.0' | head -1)"
+[ -n "$pin" ] && [ -n "$dir" ] || fail "the pinned commit and the cached folder of greet"
+"$GRAV" check src/main.grav >/dev/null 2>&1 || fail "check with the pinned copy"
+echo 0000000000000000000000000000000000000000 > "$dir/.git/HEAD"
+"$GRAV" check src/main.grav 2>&1 | grep -q "is not installed" || fail "a cached copy at another commit than grav.lock's is used"
+"$GRAV" install >/dev/null 2>&1 && [ "$(cat "$dir/.git/HEAD")" = "$pin" ] || fail "grav install fetches the pinned commit again"
+chmod o+w "$dir"
+"$GRAV" check src/main.grav 2>&1 | grep -q "is not installed" || fail "a cached copy every account can write to is used"
+chmod o-w "$dir"
+cp grav.lock grav.lock.good
+sed -i '/^greet = /s/version = "[^"]*"/version = "..\/..\/..\/..\/escaped"/' grav.lock
+sed -i 's|^greet = .*|greet = "'"$T"'/greet"|' grav.toml
+"$GRAV" install 2>&1 | grep -q "cannot be a folder of the package cache" || fail "a grav.lock version with .. is refused"
+[ -z "$(find "$T" -maxdepth 4 -name '*escaped*' 2>/dev/null)" ] || fail "a grav.lock version with .. writes outside the cache"
+mv grav.lock.good grav.lock
+(unset GRAV_PACKAGES; env -u HOME "$GRAV" env --json 2>/dev/null) | grep -q '"packages": *"/tmp/' && fail "with no HOME, the cache is under /tmp"
+
 echo "packages: ok"

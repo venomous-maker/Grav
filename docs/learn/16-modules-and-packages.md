@@ -35,7 +35,8 @@ fn main() {
 }
 ```
 
-- Paths are relative to the importing file. The `.grav` extension can be left off.
+- Paths are relative to the importing file. The `.grav` extension can be left off,
+  and only `.grav` files can be imported.
 - A file is loaded once, however many files import it, so repeated and circular
   imports are harmless.
 - A file without `main` is a library. Only the file you compile needs `main`.
@@ -257,7 +258,9 @@ grav packages                                     # list dependencies and where 
   whole program uses, whatever order the dependencies are declared in. A
   version your own `grav.toml` names wins over any package's pin.
 - **The cache** keeps one copy of each version in `~/.local/grav/packages`
-  (set `GRAV_PACKAGES` to move it), shared by all your projects.
+  (set `GRAV_PACKAGES` to move it), shared by all your projects. A build uses a
+  cached copy only if it is at the commit `grav.lock` pins, and only if the cache
+  is yours and not writable by every account; otherwise `grav install` fetches it again.
 - **Importing** a package by name (`import "colors"`) loads its entry file: the
   `lib` named in its own `grav.toml`, or else `colors.grav`, `lib.grav` or
   `src/lib.grav`. The names in the package's namespaces are then usable without

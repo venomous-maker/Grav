@@ -63,12 +63,21 @@ struct ProjectConfig {
 // (same minor), or a bare version meaning at least that one.
 bool versionSatisfies(const std::string &version, const std::string &requirement);
 
-// Where packages are cloned: $GRAV_PACKAGES, else ~/.local/grav/packages.
+// Where packages are cloned: $GRAV_PACKAGES, else ~/.local/grav/packages (the home from
+// the password database when HOME is unset).
 std::filesystem::path packagesDir();
 // "github.com/a/b" -> "github.com/a/b"; URLs and paths -> a cache-friendly key.
 std::string sourceKey(const std::string &source);
 // The installed directory of a dependency at a version or commit.
 std::filesystem::path packagePath(const std::string &source, const std::string &versionOrCommit);
+// Whether a source key or version can name a cache folder: relative, and no part of it
+// empty, ".", "..", starting with "-", or holding a control character or a backslash.
+bool safeCacheName(const std::string &s);
+// Whether `dir`, and every folder from the cache down to it, belongs to this account
+// and is not writable by every account.
+bool trustedPackageDir(const std::filesystem::path &dir);
+// The commit a git checkout is at, read from its files ("" when it cannot tell).
+std::string gitHead(const std::filesystem::path &dir);
 // Where `dep` is installed (from grav.lock, else any installed version); empty if not installed.
 std::filesystem::path installedPackage(const ProjectConfig &project, const Dependency &dep);
 // Parse one dependency value (`"src@ver"` or `{ git = ..., version = ... }`).

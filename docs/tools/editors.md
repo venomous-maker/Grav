@@ -123,7 +123,8 @@ code --install-extension editors/vscode/grav-lang-1.20.0.vsix
 
 Commands (Ctrl+Shift+P, then "Grav"): Run (Ctrl+Alt+R), Build, Run Tests
 (Ctrl+Alt+T), Check, Format, Show Generated C, Run/Test Project, New Project, Add
-Package, Install Packages. Settings: `grav.compilerPath`, `grav.checkOnSave`,
+Package, Install Packages. Settings: `grav.compilerPath` (user settings only: a
+workspace cannot set it), `grav.checkOnSave`,
 `grav.checkWhileTyping`, `grav.checkDelay`, `grav.inlayHints.parameterNames`,
 `grav.templates.check` (check templates as you type). Emmet works in templates.
 Other LSP clients pass `checkWhileTyping` and `checkDelay` as initialisation

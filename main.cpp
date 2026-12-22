@@ -620,13 +620,14 @@ int main(int argc, char **argv) {
             std::cerr << "gravc: built " << exePath << (also.empty() ? "" : " (and wrote " + also + ")")
                       << (took.empty() ? "" : " in " + took) << "\n";
         if (!runAfter) return 0;
-        // A relative path with no directory needs a `./` so the shell finds it.
+        // A relative path with no directory needs a `./`, or it is looked up on PATH.
+        // (No shell: the program's arguments reach it as they are, whatever they hold.)
         std::string runPath = exePath;
         if (runPath.find('/') == std::string::npos) runPath = "./" + runPath;
-        std::string runCmd = "\"" + runPath + "\"";
-        for (const auto &a : runArgs) runCmd += " \"" + a + "\"";
+        std::vector<std::string> argvRun{runPath};
+        argvRun.insert(argvRun.end(), runArgs.begin(), runArgs.end());
         if (testMode) setenv("GRAV_TEST_FILTER", testFilter.c_str(), 1);
-        int prc = std::system(runCmd.c_str());
+        int prc = grav::runArgv(argvRun);
         if (tempExe) { std::error_code ec; fs::remove(exePath, ec); }
         // Pass the program's own exit status through.
         if (prc == -1) return 1;
@@ -949,7 +950,16 @@ int main(int argc, char **argv) {
                     edits.push_back(e);
                 }
                 if (!edits.empty() && round < 5) {
-                    if (backup.empty()) backup = (fs::temp_directory_path() / ("grav-lint-" + std::to_string(getpid()))).string();
+                    if (backup.empty()) {
+                        // A new folder only this account can enter (mkdtemp: never one that is
+                        // there already, so no other account can have put links in it).
+                        std::string tmpl = (fs::temp_directory_path() / "grav-lint-XXXXXX").string();
+                        if (!mkdtemp(tmpl.data())) {
+                            std::cerr << "gravc: cannot make a folder for the backups in " << fs::temp_directory_path().string() << "\n";
+                            return 1;
+                        }
+                        backup = tmpl;
+                    }
                     std::vector<std::string> report;
                     int n = grav::applyLintEdits(edits, backup, report);
                     for (const auto &r : report) std::cerr << "fixed " << r << "\n";
@@ -1172,7 +1182,7 @@ int main(int argc, char **argv) {
                           << " (TinyCC has no sanitizers)\n";
             } else {
                 std::string tcc = findTcc();
-                if (!tcc.empty()) { cc = "\"" + tcc + "\""; viaTcc = true; }
+                if (!tcc.empty()) { cc = grav::shellQuote(tcc); viaTcc = true; }
                 else std::cerr << "gravc: --quick needs TinyCC (install.sh --with-tcc, or tcc on PATH); building with cc\n";
             }
         }
@@ -1208,7 +1218,7 @@ int main(int argc, char **argv) {
             // (TinyCC warns about patterns the generated C uses on purpose, and optimizes nothing.)
             if (tcc) {
                 flags += " -w";
-                return {flags, cc + flags + " \"" + cPath + "\" -o \"" + exePath + "\"" + libs};
+                return {flags, cc + flags + " " + grav::shellQuote(cPath) + " -o " + grav::shellQuote(exePath) + libs};
             }
             // A large program is optimized on every core: GCC splits the one C file into
             // partitions at link time (-flto=auto). Most of a big build is optimizing it.
@@ -1240,14 +1250,14 @@ int main(int argc, char **argv) {
             // Clang (macOS's cc) warns about patterns the generated C uses on purpose.
             if (!grav::ccIsGcc(cc)) flags += " -Wno-parentheses-equality -Wno-unused-value";
             std::string cmd = cc + flags + (emit == EmitMode::Asm ? " -S" : "") +
-                              (viaStdin ? " -x c -" : " \"" + cPath + "\"") + " -o \"" + exePath + "\"" + libs +
-                              (viaStdin ? " < \"" + cPath + "\"" : "");
+                              (viaStdin ? " -x c -" : " " + grav::shellQuote(cPath)) + " -o " + grav::shellQuote(exePath) + libs +
+                              (viaStdin ? " < " + grav::shellQuote(cPath) : "");
             return {flags, cmd};
         };
         auto [flags, cmd] = commandFor(cc, viaTcc);
         // (TinyCC's errors are kept for the note below, not shown: cc builds it then.)
         std::string tccErr = (fs::temp_directory_path() / ("gravc-tcc-" + std::to_string(getpid()) + ".err")).string();
-        if (viaTcc) cmd += " 2>\"" + tccErr + "\"";
+        if (viaTcc) cmd += " 2>" + grav::shellQuote(tccErr);
         if (verbose) std::cerr << "gravc: " << cmd << "\n";
         // The same C built the same way before: its binary is reused.
         grav::BuildCache cache(cPath, cc, flags + libs);

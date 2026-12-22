@@ -51,7 +51,8 @@ Syntax highlighting, snippets, and build/run commands for the
   sections, stacks and components; `{{-- --}}` comments, folding by block, and
   Emmet.
 
-Settings: `grav.compilerPath` (default `grav`), `grav.checkOnSave` (default on),
+Settings: `grav.compilerPath` (default `grav`; in your user settings only, as a
+project's `.vscode/settings.json` could name a program of its own), `grav.checkOnSave` (default on),
 `grav.templates.check` (default on).
 
 ## Install locally
