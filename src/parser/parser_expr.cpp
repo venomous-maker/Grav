@@ -1,3 +1,4 @@
+#include "common/stack_guard.h"
 #include "parser/parser.h"
 #include "lexer/lexer.h"
 
@@ -65,15 +66,38 @@ StmtPtr Parser::parseIfValue() {
     return st;
 }
 
-ExprPtr Parser::parseExpression() { return parseTernary(); }
+ExprPtr Parser::parseExpression() {
+    stackCheck("parse", peek().line, peek().col);
+    return parseTernary();
+}
 
 // The span from token `start` to the last one consumed (for lint fixes).
 void Parser::spanFrom(Expr &e, size_t start) {
+    noteDepth(e);
     if (start >= tokens_.size() || pos_ == 0 || pos_ <= start) return;
     const Token &a = tokens_[start];
     const Token &b = tokens_[pos_ - 1];
     if (a.endLine == 0 || b.endLine == 0) return;              // (made inside a string's ${...})
     e.sline = a.line; e.scol = a.col; e.eline = b.endLine; e.ecol = b.endCol;
+}
+
+// An expression nested deeper than this is refused. Every pass after the parser walks
+// the tree once per level (and freeing it does too), so the bound keeps all of them
+// well inside the stack: a long flat chain such as 1+1+...+1 is one level per operator.
+// Real code nests tens of levels; generated code that needs more can use statements.
+static constexpr int kMaxExprDepth = 50000;
+
+int Parser::noteDepth(Expr &e) {
+    if (e.depth > 0) return e.depth;
+    stackCheck("parse", e.line, e.col);
+    int d = 0;
+    forEachChildExpr(e, [&](Expr &c) { d = std::max(d, noteDepth(c)); });
+    e.depth = d + 1;
+    if (e.depth > kMaxExprDepth)
+        throw GravError("parse", e.line, e.col,
+                        "this expression nests more than " + std::to_string(kMaxExprDepth) +
+                            " levels deep (each operator in a chain is one): split it into several statements");
+    return e.depth;
 }
 
 ExprPtr Parser::parseTernary() {
@@ -443,6 +467,7 @@ bool Parser::looksLikeCast() const {
 }
 
 ExprPtr Parser::parseUnary() {
+    stackCheck("parse", peek().line, peek().col);
     size_t st = pos_;
     ExprPtr e = parseUnaryInner();
     if (e) spanFrom(*e, st);
@@ -557,6 +582,7 @@ ExprPtr Parser::parsePostfixInner() {
     (void)st__;
     ExprPtr expr = parsePrimary();
     for (;;) {
+        if (expr) noteDepth(*expr);   // (each link of a.b().c[0]... is a level: counted as it grows)
         if (check(TokenType::Dot)) {
             const Token &dot = advance();
             const Token &name = memberName("after '.'");

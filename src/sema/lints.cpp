@@ -1,8 +1,10 @@
 // Lints over the type-checked program (see lints.h). Each looks at one node and
 // its children only, so a lint never needs to know what a call does: an
 // expression with a call in it is never "the same" as another.
+#include "common/stack_guard.h"
 #include "sema/lints.h"
 
+#include <unordered_map>
 #include <algorithm>
 #include <cctype>
 #include <functional>
@@ -34,13 +36,24 @@ const char *typeWord(const TypeRef &t) {
 
 // Whether `e` uses one of the compiler's own locals (`tuple__3`): it was
 // written by a lowering (a `match`, a destructuring), not by the program.
+// (Kept on the expression once worked out: the lints ask it of every operator in a
+// chain, and walking each one's operands again took time with the square of its length.)
 bool hidden(const Expr *e) {
     if (!e) return false;
-    bool found = false;
-    visitExpr(const_cast<Expr &>(*e), [&](Expr &x) {
-        if (auto *n = as<NameExpr>(&x); n && n->name.find("__") != std::string::npos) found = true;
-    });
-    return found;
+    if (e->hiddenKnown >= 0) return e->hiddenKnown;
+    stackCheck("lint", e->line, e->col);
+    bool h = false;
+    if (auto *n = as<const NameExpr>(e); n && n->name.find("__") != std::string::npos) h = true;
+    if (auto *l = as<const LambdaExpr>(e); l && !l->body.statements.empty()) {
+        // (a block body: its statements too, as a whole)
+        visitExpr(const_cast<Expr &>(*e), [&](Expr &x) {
+            if (auto *n = as<NameExpr>(&x); n && n->name.find("__") != std::string::npos) h = true;
+        });
+    } else {
+        forEachChildExpr(const_cast<Expr &>(*e), [&](Expr &c) { if (hidden(&c)) h = true; });
+    }
+    e->hiddenKnown = h;
+    return h;
 }
 
 bool boolLit(const Expr *e, bool &v) {

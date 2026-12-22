@@ -42,6 +42,10 @@
 #include "driver/packages.h"
 #include "driver/self_update.h"
 #include "driver/lintfix.h"
+#include "common/stack_guard.h"
+#include <sys/mman.h>
+#include <ucontext.h>
+#include <sys/resource.h>
 #include "lexer/lexer.h"
 #include "lexer/preprocess.h"
 #include "parser/parser.h"
@@ -411,7 +415,7 @@ static long residentMb() {
     return 0;
 }
 
-int main(int argc, char **argv) {
+static int gravMain(int argc, char **argv) {
     std::string inputPath, outputPath, ccOverride, optFlag, debugFlag;
     bool useStdin = false, toStdout = false, werror = false;
     std::string stdinFor; // --stdin-for FILE
@@ -1301,4 +1305,41 @@ int main(int argc, char **argv) {
         printDiag(e, srcMap);
         return 1;
     }
+}
+
+// gravc runs on a large stack of its own (only what it touches is mapped): the
+// parser, the type checker and the code generator recurse once per level of
+// nesting, and stop with a diagnostic at grav::kStackBudget, leaving the rest for
+// the passes between them (see common/stack_guard.h). The main thread switches to
+// it rather than starting a thread: while a process has one thread, malloc takes no
+// locks, which keeps every allocation of a compile about an eighth cheaper. Where
+// the stack cannot be mapped, gravc runs on the main thread's own.
+namespace {
+struct MainArgs { int argc; char **argv; int rc; std::size_t stack; };
+MainArgs *gMainArgs = nullptr;
+ucontext_t gMainContext, gGravContext;
+void runGravMain(MainArgs *a) {
+    grav::stackGuardInit(a->stack);
+    a->rc = gravMain(a->argc, a->argv);
+}
+void gravEntry() { runGravMain(gMainArgs); }   // (returns to gMainContext: uc_link)
+} // namespace
+
+int main(int argc, char **argv) {
+    MainArgs a{argc, argv, 1, grav::kCompilerStack};
+    const std::size_t guard = 65536;
+    void *mem = mmap(nullptr, guard + grav::kCompilerStack, PROT_READ | PROT_WRITE,
+                     MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_STACK, -1, 0);
+    if (mem != MAP_FAILED && mprotect(mem, guard, PROT_NONE) == 0 && getcontext(&gGravContext) == 0) {
+        gMainArgs = &a;
+        gGravContext.uc_stack.ss_sp = static_cast<char *>(mem) + guard;
+        gGravContext.uc_stack.ss_size = grav::kCompilerStack;
+        gGravContext.uc_link = &gMainContext;
+        makecontext(&gGravContext, gravEntry, 0);
+        if (swapcontext(&gMainContext, &gGravContext) == 0) return a.rc;
+    }
+    struct rlimit rl {};
+    a.stack = getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY ? (std::size_t)rl.rlim_cur : (std::size_t(8) << 20);
+    runGravMain(&a);
+    return a.rc;
 }

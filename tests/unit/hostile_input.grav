@@ -383,3 +383,168 @@ test "safe Markdown: pictures as data:, never links or SVG (issue #16)" {
     for (u in ["data:image/svg+xml;base64,PHN2Zz4=", "data:image/SVG+xml,x", "data:image/\tsvg+xml,x", "data:image/,x", "data:image/pngx,x"]) { assertEq(img(u), "<p><img src=\"#\" alt=\"a\"></p>") }
     for (u in ["data:image/png;base64,AA", "data:image/JPEG,AA", "data:image/webp;base64,AA"]) { assertEq(img(u), "<p><img src=\"" + u + "\" alt=\"a\"></p>") }
 }
+
+// ── Batch 2: inputs that ended the whole process ─────────────────────────────
+fn thrown(f: fn()) -> string {
+    try { f() } catch (e: Exception) { return e.message() }
+    return "(nothing thrown)"
+}
+
+test "Bytes and Str bounds cannot wrap past 2^31 (issues #29, #40 to #42)" {
+    let big = %{ 2147483647 %} as int
+    assertEq(Str.substring("hello world", 1, big), "ello world")
+    assertEq(Str.remove("hello world", 3, big), "hel")
+    assertEq(Str.remove("hello", -2, 2), "llo")
+    let b = Bytes.fromString("abcd")
+    assertEq(thrown(fn() { b.readUintLE(big, 1) }), "1 bytes at 2147483647 are outside 4")
+    assertEq(thrown(fn() { b.readUintLE(0, -3) }), "an integer width is 1 to 8 bytes, not -3")
+    assertEq(thrown(fn() { b.appendUintLE(1, -4) }), "an integer width is 1 to 8 bytes, not -4")
+    assertEq(thrown(fn() { b.appendUint(1, 9) }), "an integer width is 1 to 8 bytes, not 9")
+    assertEq(b.size(), 4)
+    b.dropFront(-5)
+    assertEq(b.toString(), "abcd")
+    b.dropFront(2)
+    assertEq(b.toString(), "cd")
+    assertEq(Bytes.fromString("\u{1}\u{2}").readUintLE(0, 2), 513)
+}
+
+test "a JPEG's EXIF offset cannot leave its segment (issue #55)" {
+    let path = Dir.temp() + "/grav-exif-${OS.pid()}.jpg"
+    Image.create(16, 16, 3, 0x336699ff).write(path, 85)
+    let jpeg = Bytes.fromBinary(new File(path).readBinary())
+    for (off in [4294967294 as long, 4294967295 as long, 19 as long]) {
+        let tiff = Bytes.fromString("II*")
+        tiff.appendByte(0)
+        tiff.appendUintLE(off, 4)
+        for (k in 0..12) { tiff.appendByte(0) }
+        let body = Bytes.fromString("Exif")
+        body.appendByte(0); body.appendByte(0)
+        body.append(tiff)
+        let file = jpeg.slice(0, 2)
+        file.appendByte(255); file.appendByte(225)
+        file.appendUint((body.size() + 2) as long, 2)
+        file.append(body)
+        file.append(jpeg.slice(2, jpeg.size()))
+        new File(path).writeBinary(file.toBinary())
+        let img = Image.read(path)
+        assertEq("${img.width}x${img.height}", "16x16")
+    }
+    new File(path).delete()
+}
+
+test "a size a request chose cannot ask for 40 GB (issue #47)" {
+    let img = Image.create(100, 100, 3, 0x336699ff)
+    let w = %{ 100000 %} as int
+    assertEq(thrown(fn() { img.resizeToWidth(w) }), "100000x100000 is too many pixels (at most 268435456)")
+    assertEq(thrown(fn() { img.cover(w, w) }), "100000x100000 is too many pixels (at most 268435456)")
+    assertEq(thrown(fn() { img.resize(w, w) }), "100000x100000 is too many pixels (at most 268435456)")
+    assertEq(img.resizeToWidth(50).height, 50)
+}
+
+// A TrueType file with the tables PDF needs; `over` replaces some of them.
+fn ttfTable(tag: string, data: Bytes, tables: Array<string>, bodies: Array<Bytes>) { tables.push(tag); bodies.push(data) }
+fn zeros(n: int) -> Bytes { let b = new Bytes(); for (i in 0..n) { b.appendByte(0) }; return b }
+fn u16s(xs: Array<long>) -> Bytes { let b = new Bytes(); for (x in xs) { b.appendUint(x, 2) }; return b }
+fn ttf(cmap: Bytes, nhm: long, head: Bytes) -> Bytes {
+    let hhea = zeros(34); hhea.appendUint(nhm, 2)
+    let maxp = zeros(4); maxp.appendUint(4, 2)
+    let tags = new Array<string>(); let bodies = new Array<Bytes>()
+    ttfTable("cmap", cmap, tags, bodies); ttfTable("glyf", zeros(16), tags, bodies); ttfTable("head", head, tags, bodies)
+    ttfTable("hhea", hhea, tags, bodies); ttfTable("hmtx", u16s([500, 0]), tags, bodies); ttfTable("maxp", maxp, tags, bodies)
+    let out = new Bytes(); out.appendUint(65536, 4); out.appendUint(tags.size() as long, 2); out.append(zeros(6))
+    let off = 12 + 16 * tags.size()
+    let data = new Bytes()
+    for (i, t in tags) {
+        out.appendString(t); out.appendUint(0, 4); out.appendUint((off + data.size()) as long, 4); out.appendUint(bodies[i].size() as long, 4)
+        data.append(bodies[i]); while (data.size() % 4 != 0) { data.appendByte(0) }
+    }
+    out.append(data)
+    return out
+}
+fn cmapWith(pid: long, eid: long, sub: Bytes) -> Bytes { let c = u16s([0, 1, pid, eid]); c.appendUint(12, 4); c.append(sub); return c }
+fn format12(groups: long) -> Bytes { let s = u16s([12, 0]); s.appendUint(28, 4); s.appendUint(0, 4); s.appendUint(groups, 4); s.appendUint(65, 4); s.appendUint(90, 4); s.appendUint(1, 4); return s }
+
+test "a font's counts and offsets stay inside its tables (issue #84)" {
+    let head = zeros(18); head.appendUint(1000, 2); head.append(zeros(34))
+    let fmt4 = u16s([4, 32, 0, 65534, 0, 0, 0, 65535]); fmt4.append(zeros(18))
+    let cases = [
+        ["ok", "width 42"],
+        ["groups", "the font has no Unicode character map"],
+        ["segments", "the font has no Unicode character map"],
+        ["metrics", "the font's horizontal metrics do not fit in its hmtx table"],
+        ["head", "the font is missing a table PDF needs, or one is too short"]
+    ]
+    for (c in cases) {
+        let font = c[0] == "ok" ? ttf(cmapWith(3, 10, format12(1)), 1, head)
+            : (c[0] == "groups" ? ttf(cmapWith(3, 10, format12(4294967295 as long)), 1, head)
+            : (c[0] == "segments" ? ttf(cmapWith(3, 1, fmt4), 1, head)
+            : (c[0] == "metrics" ? ttf(cmapWith(3, 10, format12(1)), 65535, head) : ttf(cmapWith(3, 10, format12(1)), 1, zeros(10)))))
+        let got = ""
+        try {
+            let doc = new PdfDocument()
+            let page = doc.addPage()
+            page.setFont(doc.fontFromBytes(font), 12.0)
+            got = "width ${page.textWidth("ABC xyz")}"
+        } catch (e: Exception) { got = e.message() }
+        assertEq(got, c[1], c[0])
+    }
+}
+
+fn octal(n: long, width: int) -> string {
+    let s = ""
+    let v = n
+    while (v > 0) { s = "${v % 8}" + s; v /= 8 }
+    while (Str.length(s) < width) { s = "0" + s }
+    return s
+}
+
+// A tar header whose size field says `size` (octal digits as tar writes them).
+fn tarHeader(name: string, size: long, type: string) -> Bytes {
+    let h = Bytes.fromString(name)
+    while (h.size() < 100) { h.appendByte(0) }
+    h.appendString("0000644"); h.appendByte(0); h.appendString("0000000"); h.appendByte(0); h.appendString("0000000"); h.appendByte(0)
+    h.appendString(octal(size, 11)); h.appendByte(0); h.appendString("00000000000"); h.appendByte(0)
+    h.appendString("        "); h.appendString(type)
+    while (h.size() < 257) { h.appendByte(0) }
+    h.appendString("ustar"); h.appendByte(0); h.appendString("00")
+    while (h.size() < 512) { h.appendByte(0) }
+    let sum = 0 as long
+    for (i in 0..512) { sum += h[i] as long }
+    let s = Bytes.fromString(octal(sum, 6))
+    for (i in 0..6) { h[148 + i] = s[i] }
+    h[154] = 0; h[155] = 32
+    return h
+}
+
+test "a tar extended header of 2^31 bytes is refused, not read forever (issue #54)" {
+    for (size in [2147483648 as long, 8589934591 as long]) {
+        let data = tarHeader("pax", size, size == 2147483648 ? "x" : "L")
+        data.append(zeros(2048))
+        let at = 0
+        let r = new TarReader(fn(n: int) -> Bytes { let part = data.slice(at, at + n); at += part.size(); return part })
+        let t0 = Time.monotonicMs()
+        assertEq(thrown(fn() { r.next() }), "a tar extended header of ${size} bytes (at most 1048576)")
+        assert(Time.monotonicMs() - t0 < 1000)
+    }
+}
+
+test "a gRPC server outlives a full descriptor table (issue #82)" {
+    let server = new GrpcServer()
+    server.handle("/t.S/Echo", fn(call: GrpcCall, body: Bytes) -> Bytes { return body })
+    let t = Thread.spawn(fn() { server.listen("127.0.0.1", 0) })
+    while (server.port() <= 0) { Thread.sleepMs(2) }
+    // (fewer descriptors than the connections below need, for this test only)
+    let before = %{ ({ struct rlimit grav_r; getrlimit(RLIMIT_NOFILE, &grav_r); (long long)grav_r.rlim_cur; }) %} as long
+    %{ { struct rlimit grav_r; getrlimit(RLIMIT_NOFILE, &grav_r); grav_r.rlim_cur = 96; setrlimit(RLIMIT_NOFILE, &grav_r); } %};
+    let held = new Array<TcpStream>()
+    for (i in 0..200) { try { held.push(TcpStream.connect("127.0.0.1", server.port())) } catch (e: Exception) { break } }
+    Thread.sleepMs(200)
+    for (s in held) { s.close() }
+    held.clear()
+    %{ { struct rlimit grav_r; getrlimit(RLIMIT_NOFILE, &grav_r); grav_r.rlim_cur = (rlim_t)before; setrlimit(RLIMIT_NOFILE, &grav_r); } %};
+    Thread.sleepMs(200)
+    let c = GrpcClient.open(server.address())
+    assertEq(c.call("/t.S/Echo", Bytes.fromString("still serving")).toString(), "still serving")
+    server.stop()
+    t.join()
+}

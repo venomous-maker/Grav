@@ -218,6 +218,9 @@ private:
     ExprPtr parsePrimaryInner();
     void spanFrom(Expr &e, size_t start);
     size_t pos_ = 0;
+    // Works out e.depth (from its children's) and refuses one past the bound.
+    int noteDepth(Expr &e);
+    int blockDepth_ = 0;   // blocks being parsed, one inside another
     // Namespace path currently being parsed, e.g. {"geometry","shapes"}.
     std::vector<std::string> nsStack_;
 };

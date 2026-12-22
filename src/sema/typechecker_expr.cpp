@@ -1,3 +1,4 @@
+#include "common/stack_guard.h"
 #include "sema/typechecker.h"
 #include "sema/monomorph.h"
 
@@ -79,6 +80,7 @@ void TypeChecker::checkVariadicArgs(const std::vector<ExprPtr> &args,
 }
 
 TypeRef TypeChecker::checkExpr(Expr &expr) {
+    stackCheck("type", expr.line, expr.col);
     TypeRef t = TypeRef::prim(TypeRef::Kind::Error);
     // An integer literal is an int, or a long when it needs 64 bits.
     if (auto *lit = as<IntLiteralExpr>(&expr))

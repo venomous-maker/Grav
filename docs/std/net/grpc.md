@@ -51,6 +51,10 @@ INVALID_ARGUMENT: an id is needed
   as `grpc-timeout`. On the server, `call.context()` ends at that deadline, or
   when `server.stop()` cancels the running calls. A call that runs out of time
   answers `DEADLINE_EXCEEDED`.
+- **Limits.** The server holds at most `server.maxConnections` connections
+  (1024 by default) and closes more as they arrive. A client has 10 seconds to
+  send the HTTP/2 preface. When the process runs out of file descriptors the
+  server waits a moment and goes on accepting.
 - **Metadata.** `client.metadata` is sent with every call, and
   `call.header(name)` reads it. `call.trailers` goes back with the answer, and
   `client.lastMetadata` holds the last answer's headers and trailers.
@@ -214,6 +218,7 @@ the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
 - `maxMessageBytes: int` — Requests (and answers) larger than this many bytes are refused (RESOURCE_EXHAUSTED). 4 MiB by default, as in other gRPC servers.
 - `maxConcurrentCalls: int` — Calls a client may have open on one connection (set before listen()); more are refused (REFUSED_STREAM), and clients wait instead. 100 by default.
 - `workers: int` — Threads that run calls (set before listen()): calls on every connection share them, and wait in a queue when all are busy. 4 per CPU by default.
+- `maxConnections: int` — Connections open at once (set before listen()); more are closed as they arrive, so a client cannot use up the descriptors (each one is a thread). 1024 by default.
 
 **Methods**
 

@@ -1,3 +1,4 @@
+#include "common/stack_guard.h"
 #include "sema/typechecker.h"
 
 #include <utility>
@@ -327,6 +328,7 @@ void TypeChecker::checkBlock(Block &block) {
 }
 
 void TypeChecker::checkStmt(Stmt &stmt) {
+    stackCheck("type", 0, 0);
     bool blockLevel = std::exchange(stmtAtBlockLevel_, false);
     if (auto *s = as<LetStmt>(&stmt)) return checkLet(*s);
     if (auto *s = as<AssignStmt>(&stmt)) {

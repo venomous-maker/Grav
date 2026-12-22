@@ -58,8 +58,10 @@ namespace std.data {
         // Makes room for at least n bytes in total.
         public fn reserve(n: int) {
             if (n <= self.cap) { return; }
-            let nc = self.cap < 16 ? 16 : self.cap;
-            while (nc < n) { nc = nc * 2; }
+            // (doubling in 64 bits: past 1 GiB an int would wrap and never reach n)
+            let grow: long = self.cap < 16 ? 16 : self.cap;
+            while (grow < n) { grow = grow * 2; }
+            let nc = (grow > 2147483647 ? 2147483647 : grow) as int;
             %{
                 self->data = (unsigned char*)realloc(self->data, (size_t)nc);
                 if (!self->data) abort();
@@ -90,9 +92,21 @@ namespace std.data {
         // `b[i] = v`: sets the byte at index i.
         fn operator[]=(i: int, v: int) { self.set(i, v); }
 
+        // Room for `n` more bytes: a negative count, or a size past the 2 GiB a Bytes
+        // holds, is refused (either would move the length outside the buffer).
+        private fn room(n: int) {
+            if (n < 0) { throw new ValueError("a negative number of bytes (${n})"); }
+            if (self.len > 2147483647 - n) { throw new ValueError("a Bytes holds at most 2147483647 bytes"); }
+            self.reserve(self.len + n);
+        }
+        // (1 to 8: the widths a long holds)
+        private static fn checkWidth(width: int) {
+            if (width < 1 || width > 8) { throw new ValueError("an integer width is 1 to 8 bytes, not ${width}"); }
+        }
         // Appends one byte (the low 8 bits of v); returns this buffer.
         public fn appendByte(v: int) -> Bytes {
-            self.reserve(self.len + 1);
+            // (cap is at most 2^31 - 1, so a length under it has room: no checks to make)
+            if (self.len >= self.cap) { self.room(1); }
             self.data[self.len] = v as byte;
             self.len += 1;
             return self;
@@ -100,7 +114,7 @@ namespace std.data {
         // Appends a string's bytes; returns this buffer.
         public fn appendString(s: string) -> Bytes {
             let n = %{ (int)strlen(s) %} as int;
-            self.reserve(self.len + n);
+            if (n > self.cap - self.len) { self.room(n); }
             %{ if (n > 0) memcpy(self->data + self->len, s, (size_t)n); %};
             self.len += n;
             return self;
@@ -108,32 +122,37 @@ namespace std.data {
         // Appends another buffer's bytes; returns this buffer.
         public fn append(other: Bytes) -> Bytes {
             let n = other.len;
-            self.reserve(self.len + n);
+            if (n > self.cap - self.len) { self.room(n); }
             %{ if (n > 0) memcpy(self->data + self->len, other->data, (size_t)n); %};
             self.len += n;
             return self;
         }
         // Big-endian integers of `width` bytes (1, 2, 4 or 8), as network protocols use.
         public fn appendUint(v: long, width: int) -> Bytes {
+            if (width < 1 || width > 8) { Bytes.checkWidth(width); }
             for (k in width - 1..=0 step -1) { self.appendByte(((v >> (k * 8)) & 255) as int); }
             return self;
         }
         // Reads a `width`-byte big-endian unsigned number starting at `at`.
         public fn readUint(at: int, width: int) -> long {
+            if (width < 1 || width > 8) { Bytes.checkWidth(width); }
             let v: long = 0;
             for (k in 0..width) { v = (v << 8) | (self.get(at + k) as long); }
             return v;
         }
         // Little-endian integers of `width` bytes (1 to 8), as file formats and protobuf use.
         public fn appendUintLE(v: long, width: int) -> Bytes {
-            self.reserve(self.len + width);
+            if (width < 1 || width > 8) { Bytes.checkWidth(width); }
+            if (width > self.cap - self.len) { self.room(width); }
             %{ for (int grav_k = 0; grav_k < width; grav_k++) self->data[self->len + grav_k] = (unsigned char)((unsigned long long)v >> (grav_k * 8)); %};
             self.len += width;
             return self;
         }
         // Reads a `width`-byte little-endian number starting at `at`.
         public fn readUintLE(at: int, width: int) -> long {
-            if (at < 0 || at + width > self.len) { throw new IndexError("bytes ${at}..${at + width} are outside ${self.len}"); }
+            if (width < 1 || width > 8) { Bytes.checkWidth(width); }
+            // (no `at + width`: it wraps past 2^31 and passes)
+            if (at < 0 || at > self.len - width) { throw new IndexError("${width} bytes at ${at} are outside ${self.len}"); }
             return %{ ({ unsigned long long grav_v = 0; for (int grav_k = width - 1; grav_k >= 0; grav_k--) grav_v = (grav_v << 8) | self->data[at + grav_k]; (long long)grav_v; }) %} as long;
         }
 
@@ -150,7 +169,7 @@ namespace std.data {
         }
         // Remove the first `n` bytes (used for consuming parsed input).
         public fn dropFront(n: int) {
-            let k = n > self.len ? self.len : n;
+            let k = n < 0 ? 0 : (n > self.len ? self.len : n);
             %{ memmove(self->data, self->data + k, (size_t)(self->len - k)); %};
             self.len -= k;
         }
@@ -191,7 +210,7 @@ namespace std.data {
         public fn rawData() -> byte* { return self.data; }
         // Appends n bytes from raw memory.
         public fn appendRaw(p: byte*, n: int) {
-            self.reserve(self.len + n);
+            if (n < 0 || n > self.cap - self.len) { self.room(n); }
             %{ if (n > 0) memcpy(self->data + self->len, p, (size_t)n); %};
             self.len += n;
         }

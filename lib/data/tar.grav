@@ -211,6 +211,7 @@ namespace std.data {
 
     // Reads a tar archive from a source, a piece at a time: next() moves to the
     // next entry (skipping what was not read of the last), read() gives its data.
+    // An extended header (PAX or a GNU long name) of more than 1 MB is a ValueError.
     class TarReader {
         private source: fn(int) -> Bytes
         private buf: Bytes = new Bytes()
@@ -238,6 +239,7 @@ namespace std.data {
             }
         }
         private fn take(n: int) -> Bytes {
+            if (n <= 0) { return new Bytes(); }   // (never a negative count: it would read nothing, forever)
             self.want(n);
             let k = n < self.buf.size() - self.pos ? n : self.buf.size() - self.pos;
             let out = self.buf.slice(self.pos, self.pos + k);
@@ -276,10 +278,14 @@ namespace std.data {
                 let size = %{ grav_tar_octal(hp, 124, 12) %} as long;
                 let type = %{ (int)hp[156] %} as int;
                 if (type == 120 || type == 103 || type == 76 || type == 75) {      // x, g (PAX); L, K (GNU long names)
-                    let body = self.take(size as int).toString();
+                    // (a path or a few attributes: 1 MiB is far more than any needs, and the
+                    // size field holds up to 2^36, which `as int` would turn negative)
+                    if (size < 0 || size > 1048576) { throw new ValueError("a tar extended header of ${size} bytes (at most 1048576)"); }
+                    let body = self.take(size as int);
+                    if (body.size() < size) { throw new ValueError("the tar archive ends inside a header"); }
                     self.skip((512 - size % 512) % 512);
                     if (type == 120) {
-                        for (rec in Str.split(body, "\n")) {
+                        for (rec in Str.split(body.toString(), "\n")) {
                             let sp = Str.indexOf(rec, " ");
                             if (sp < 0) { continue; }
                             let kv = rec[sp + 1..];
@@ -289,7 +295,7 @@ namespace std.data {
                             let v = kv[eq + 1..];
                             if (k == "path") { paxPath = v; } else if (k == "linkpath") { paxLink = v; } else if (k == "size") { paxSize = Format.toLongOr(v, -1); }
                         }
-                    } else if (type == 76) { longName = body; }
+                    } else if (type == 76) { longName = body.toString(); }
                     continue;
                 }
                 let e = new TarEntry();

@@ -54,6 +54,9 @@ grey 1, with alpha 4
   `crop`, `rotate(90 | 180 | 270)`, `flipHorizontal`, `flipVertical`, `oriented(exif)`.
   Conversions: `toGray`, `toRgb(background)`, `toRgba`, `convert(channels)`. Drawing:
   `fill`, `fillRect`, `draw(other, x, y)` (blended by alpha).
+- **Size**: an image has at most 268435456 pixels (16384 × 16384). Making, reading or
+  resizing to a larger one throws `ValueError`, so a width a request chose cannot ask for
+  gigabytes.
 - **Speed**: resizing is separable and works on premultiplied alpha, so transparent
   edges get no dark fringe. When shrinking by more than 4×, a box average runs first.
   A 12-megapixel image becomes a thumbnail in about 60 ms, and PNG encoding runs about
@@ -81,7 +84,8 @@ How resize samples: Lanczos-3 (sharpest; the default), bicubic, bilinear or near
 
 ### class Image
 
-An 8-bit raster image.
+An 8-bit raster image, of at most 268435456 pixels (16384 x 16384): making, reading
+or resizing to a larger one is a ValueError.
 
 **Constructors**
 

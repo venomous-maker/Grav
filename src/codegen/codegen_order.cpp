@@ -96,6 +96,12 @@ void CodeGen::orderOperands(const std::vector<const Expr *> &ops, std::vector<co
 // pointers, globals)? Locals cannot change: closures capture copies.
 bool CodeGen::readsMutable(const Expr *e) const {
     if (!e) return false;
+    if (e->readsMutableKnown >= 0) return e->readsMutableKnown;
+    bool r = readsMutableUncached(e);
+    e->readsMutableKnown = r;
+    return r;
+}
+bool CodeGen::readsMutableUncached(const Expr *e) const {
     if (as<const MemberExpr>(e) || as<const IndexExpr>(e) ||
         as<const DerefExpr>(e))
         return true;

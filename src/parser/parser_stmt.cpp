@@ -1,3 +1,4 @@
+#include "common/stack_guard.h"
 #include "parser/parser.h"
 
 #include "common/diagnostics.h"
@@ -6,7 +7,19 @@
 
 namespace grav {
 
+// Blocks nested deeper than this are refused: looking a name up goes through the
+// scopes it is inside, so 40,000 nested `if`s took seconds per pass, and real code
+// nests tens.
+static constexpr int kMaxBlockDepth = 1000;
+
 Block Parser::parseBlock() {
+    struct Deeper {
+        int &d;
+        explicit Deeper(int &x) : d(x) { ++d; }
+        ~Deeper() { --d; }
+    } deeper(blockDepth_);
+    if (blockDepth_ > kMaxBlockDepth)
+        fail(peek(), "blocks nested more than " + std::to_string(kMaxBlockDepth) + " deep: move some of the code into functions");
     expect(TokenType::LBrace, "to open the block");
     Block block;
     localGenerics_.emplace_back();
@@ -73,6 +86,7 @@ StmtPtr Parser::parseYield() {
 }
 
 StmtPtr Parser::parseStatement() {
+    stackCheck("parse", peek().line, peek().col);
     if (atYield()) return parseYield();
     switch (peek().type) {
         case TokenType::Let:

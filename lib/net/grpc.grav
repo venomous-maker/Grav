@@ -151,8 +151,11 @@ namespace std.net {
         // Reads frames until the client goes away.
         fn serve() {
             try {
+                // (a client that connects and says nothing holds a connection: 10 s to start)
+                self.conn.setTimeoutMs(10000);
                 let preface = self.conn.readExactly(24);
-                if (preface.toString() != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") { self.conn.close(); return; }
+                if (preface.toString() != "PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n") { throw new NetError("not HTTP/2"); }
+                self.conn.setTimeoutMs(0);
                 // settings: no push, 1 MB stream windows, 16 MB for the connection, so many calls at once
                 let s = new Bytes(18);
                 s.appendByte(0); s.appendByte(3); s.append(GrpcConn.u32(self.server.maxConcurrentCalls as long));
@@ -496,6 +499,9 @@ namespace std.net {
         // Threads that run calls (set before listen()): calls on every connection
         // share them, and wait in a queue when all are busy. 4 per CPU by default.
         public workers: int
+        // Connections open at once (set before listen()); more are closed as they
+        // arrive, so a client cannot use up the descriptors (each one is a thread). 1024 by default.
+        public maxConnections: int
         private jobs: Channel<GrpcJob>
         private pool: Array<Thread>
         private conns: Array<GrpcConn>
@@ -511,6 +517,7 @@ namespace std.net {
             self.maxMessageBytes = 4 << 20;
             self.maxConcurrentCalls = 100;
             self.workers = Async.cpuCount() * 4;
+            self.maxConnections = 1024;
             self.jobs = new Channel<GrpcJob>(4096);
             self.pool = new Array<Thread>();
             self.conns = new Array<GrpcConn>();
@@ -556,13 +563,18 @@ namespace std.net {
                 let c: TcpStream = null;
                 try { c = self.listener.accept(); } catch (e: NetError) {
                     if (self.stopping.get()) { break; }
-                    throw e;
+                    // (out of descriptors, say: the clients that hold them leave, and the server
+                    // goes on; ending here would end every other client's calls too)
+                    Time.sleepMs(10);
+                    continue;
                 }
                 c.setNoDelay(true);
                 let g = new GrpcConn(c, self);
                 self.connsLock.lock();
-                self.conns.push(g);
+                let full = self.conns.size() >= (self.maxConnections < 1 ? 1 : self.maxConnections);
+                if (!full) { self.conns.push(g); }
                 self.connsLock.unlock();
+                if (full) { c.close(); continue; }
                 Thread.spawn("grpc-conn", fn() { g.serve(); });
             }
         }

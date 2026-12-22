@@ -110,26 +110,38 @@ namespace std.data {
     typedef struct {
         unsigned char* d; long n;
         int upm, glyphs, nhm, ascent, descent, cap, bbox[4], italic, fixed;
-        long hmtx, cmap; int cmapFmt;
+        long hmtx, cmap, cmapEnd; int cmapFmt;   // (cmapEnd: where the chosen subtable ends)
         unsigned* uni;               // the code point each used glyph was asked for
         char name[64];
     } GPTtf;
     static unsigned gp_u16(const unsigned char* p) { return (unsigned)((p[0] << 8) | p[1]); }
     static unsigned gp_u32(const unsigned char* p) { return ((unsigned)p[0] << 24) | ((unsigned)p[1] << 16) | ((unsigned)p[2] << 8) | p[3]; }
-    static long gp_table(const unsigned char* d, long n, const char* tag) {
+    /* A table's offset (and its length in *len), -1 when it is missing, outside the file
+       or shorter than `need` bytes: every read below stays inside the table it is in,
+       whatever counts and offsets the font gives. */
+    static long gp_table_n(const unsigned char* d, long n, const char* tag, long need, long* len) {
         if (n < 12) return -1;
         unsigned count = gp_u16(d + 4);
         for (unsigned i = 0; i < count && 12 + (long)(i + 1) * 16 <= n; i++) {
             const unsigned char* e = d + 12 + i * 16;
-            if (!memcmp(e, tag, 4)) { long off = gp_u32(e + 8), len = gp_u32(e + 12); return off + len <= n ? off : -1; }
+            if (!memcmp(e, tag, 4)) {
+                long off = gp_u32(e + 8), l = gp_u32(e + 12);
+                if (off + l > n || l < need) return -1;
+                if (len) *len = l;
+                return off;
+            }
         }
         return -1;
     }
+    static long gp_table(const unsigned char* d, long n, const char* tag) { return gp_table_n(d, n, tag, 0, NULL); }
     static GPTtf* grav_ttf_open(const unsigned char* data, long n, const char** err) {
         if (n < 12 || !(gp_u32(data) == 0x00010000 || !memcmp(data, "true", 4))) { *err = "not a TrueType font (.ttf; OpenType CFF and collections are not supported)"; return NULL; }
-        long head = gp_table(data, n, "head"), hhea = gp_table(data, n, "hhea"), maxp = gp_table(data, n, "maxp");
-        long hmtx = gp_table(data, n, "hmtx"), cmap = gp_table(data, n, "cmap"), glyf = gp_table(data, n, "glyf");
-        if (head < 0 || hhea < 0 || maxp < 0 || hmtx < 0 || cmap < 0 || glyf < 0) { *err = "the font is missing a table PDF needs"; return NULL; }
+        long hmtxLen = 0, cmapLen = 0;
+        long head = gp_table_n(data, n, "head", 54, NULL), hhea = gp_table_n(data, n, "hhea", 36, NULL), maxp = gp_table_n(data, n, "maxp", 6, NULL);
+        long hmtx = gp_table_n(data, n, "hmtx", 4, &hmtxLen), cmap = gp_table_n(data, n, "cmap", 4, &cmapLen), glyf = gp_table(data, n, "glyf");
+        if (head < 0 || hhea < 0 || maxp < 0 || hmtx < 0 || cmap < 0 || glyf < 0) { *err = "the font is missing a table PDF needs, or one is too short"; return NULL; }
+        long nhm = (long)gp_u16(data + hhea + 34);
+        if (nhm < 1 || nhm * 4 > hmtxLen) { *err = "the font's horizontal metrics do not fit in its hmtx table"; return NULL; }
         GPTtf* f = (GPTtf*)calloc(1, sizeof(GPTtf));
         f->d = (unsigned char*)malloc((size_t)n); memcpy(f->d, data, (size_t)n); f->n = n;
         const unsigned char* d = f->d;
@@ -141,35 +153,48 @@ namespace std.data {
         f->glyphs = (int)gp_u16(d + maxp + 4);
         f->hmtx = hmtx;
         f->cap = f->ascent;
-        long os2 = gp_table(d, n, "OS/2");
-        if (os2 >= 0 && gp_u16(d + os2) >= 2 && os2 + 90 <= n) f->cap = (short)gp_u16(d + os2 + 88);
-        long post = gp_table(d, n, "post");
+        long os2 = gp_table_n(d, n, "OS/2", 90, NULL);
+        if (os2 >= 0 && gp_u16(d + os2) >= 2) f->cap = (short)gp_u16(d + os2 + 88);
+        long post = gp_table_n(d, n, "post", 16, NULL);
         if (post >= 0) { f->italic = (short)gp_u16(d + post + 4); f->fixed = gp_u32(d + post + 12) != 0; }
         // the best Unicode cmap: format 12 (all planes), else format 4 (the BMP)
         unsigned subs = gp_u16(d + cmap + 2);
-        for (unsigned i = 0; i < subs; i++) {
+        long cmapEnd = cmap + cmapLen;
+        for (unsigned i = 0; i < subs && 4 + (long)(i + 1) * 8 <= cmapLen; i++) {
             const unsigned char* e = d + cmap + 4 + i * 8;
-            unsigned pid = gp_u16(e), eid = gp_u16(e + 2); long off = cmap + gp_u32(e + 4);
-            if (off + 2 > n) continue;
+            unsigned pid = gp_u16(e), eid = gp_u16(e + 2); long off = cmap + (long)gp_u32(e + 4);
+            if (off + 16 > cmapEnd) continue;
             unsigned fmt = gp_u16(d + off);
             int unicode = pid == 0 || (pid == 3 && (eid == 1 || eid == 10));
             if (!unicode) continue;
-            if (fmt == 12) { f->cmap = off; f->cmapFmt = 12; break; }
-            if (fmt == 4 && f->cmapFmt != 12) { f->cmap = off; f->cmapFmt = 4; }
+            /* the subtable's own length, and the groups or segments it claims, inside the table */
+            if (fmt == 12) {
+                long len = (long)gp_u32(d + off + 4), groups = (long)gp_u32(d + off + 12);
+                if (len < 16 || off + len > cmapEnd || 16 + groups * 12 > len) continue;
+                f->cmap = off; f->cmapEnd = off + len; f->cmapFmt = 12; break;
+            }
+            if (fmt == 4 && f->cmapFmt != 12) {
+                long len = (long)gp_u16(d + off + 2), segs = (long)gp_u16(d + off + 6) / 2;
+                if (off + len > cmapEnd) len = cmapEnd - off;   /* (fonts round it; the table bounds it) */
+                if (segs < 1 || 16 + segs * 8 > len) continue;
+                f->cmap = off; f->cmapEnd = off + len; f->cmapFmt = 4;
+            }
         }
         if (!f->cmapFmt) { free(f->d); free(f); *err = "the font has no Unicode character map"; return NULL; }
         f->uni = (unsigned*)calloc((size_t)f->glyphs + 1, sizeof(unsigned));
         strcpy(f->name, "EmbeddedFont");
-        long name = gp_table(d, n, "name");
+        long nameLen = 0;
+        long name = gp_table_n(d, n, "name", 6, &nameLen);
         if (name >= 0) {
             unsigned count = gp_u16(d + name + 2), strings = gp_u16(d + name + 4);
-            for (unsigned i = 0; i < count; i++) {
+            for (unsigned i = 0; i < count && 6 + (long)(i + 1) * 12 <= nameLen; i++) {
                 const unsigned char* r = d + name + 6 + i * 12;
                 if (gp_u16(r + 6) != 6) continue;
                 unsigned len = gp_u16(r + 8), off = gp_u16(r + 10), pid = gp_u16(r + 0);
+                if ((long)strings + off + len > nameLen) continue;
                 const unsigned char* s = d + name + strings + off;
                 int k = 0;
-                for (unsigned j = 0; j < len && k < 60; j += (pid == 3 || pid == 0) ? 2 : 1) {
+                for (unsigned j = 0; j + 1 < len + ((pid == 3 || pid == 0) ? 0 : 1) && k < 60; j += (pid == 3 || pid == 0) ? 2 : 1) {
                     unsigned c = (pid == 3 || pid == 0) ? s[j + 1] : s[j];
                     if (c > 32 && c < 127 && c != '/' && c != '(' && c != ')' && c != '[' && c != ']' && c != '<' && c != '>' && c != '%') f->name[k++] = (char)c;
                 }
@@ -201,8 +226,9 @@ namespace std.data {
         if (c < start) return 0;
         unsigned delta = gp_u16(deltas + lo * 2), range = gp_u16(ranges + lo * 2);
         if (!range) return (c + delta) & 0xFFFF;
-        const unsigned char* gp = ranges + lo * 2 + range + (c - start) * 2;
-        if (gp + 2 > f->d + f->n) return 0;
+        long at = (long)(ranges - f->d) + lo * 2 + range + (long)(c - start) * 2;
+        if (at < f->cmap || at + 2 > f->cmapEnd) return 0;
+        const unsigned char* gp = f->d + at;
         unsigned g = gp_u16(gp);
         return g ? (g + delta) & 0xFFFF : 0;
     }

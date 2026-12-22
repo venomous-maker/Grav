@@ -66,10 +66,23 @@ std::vector<std::vector<Token>> collectArgs(const std::vector<Token> &seq,
     return args;
 }
 
+// Tokens produced so far by the expansion of one file, and the most it may make:
+// macros that each name the one before twice double at every level, so 30 lines
+// would otherwise ask for 2^30 tokens.
+thread_local size_t gExpanded = 0;
+constexpr size_t kMaxExpanded = 4000000;
+constexpr size_t kMaxMacroDepth = 200;
+
 std::vector<Token> expandSequence(const std::vector<Token> &seq,
                                   const MacroTable &macros,
                                   std::set<std::string> active) {
     std::vector<Token> out;
+    auto produced = [&](const Token &site, size_t n) {
+        gExpanded += n;
+        if (gExpanded > kMaxExpanded)
+            throw GravError("preprocess", site.line, site.col,
+                            "the macros expand to more than " + std::to_string(kMaxExpanded) + " tokens");
+    };
     size_t i = 0;
     while (i < seq.size()) {
         const Token &t = seq[i];
@@ -77,10 +90,14 @@ std::vector<Token> expandSequence(const std::vector<Token> &seq,
             auto it = macros.find(t.lexeme);
             if (it != macros.end()) {
                 const Macro &m = it->second;
+                if (active.size() >= kMaxMacroDepth)
+                    throw GravError("preprocess", t.line, t.col,
+                                    "macros nested more than " + std::to_string(kMaxMacroDepth) + " deep");
                 if (!m.functionLike) {
                     std::set<std::string> act = active;
                     act.insert(t.lexeme);
                     std::vector<Token> r = expandSequence(m.body, macros, act);
+                    produced(t, r.size());
                     stamp(r, t);
                     out.insert(out.end(), r.begin(), r.end());
                     i++;
@@ -107,6 +124,7 @@ std::vector<Token> expandSequence(const std::vector<Token> &seq,
                         if (bt.type == TokenType::Identifier) {
                             for (size_t p = 0; p < m.params.size(); ++p) {
                                 if (m.params[p] == bt.lexeme) {
+                                    produced(t, expandedArgs[p].size());
                                     sub.insert(sub.end(), expandedArgs[p].begin(),
                                                expandedArgs[p].end());
                                     replaced = true;
@@ -119,6 +137,7 @@ std::vector<Token> expandSequence(const std::vector<Token> &seq,
                     std::set<std::string> act = active;
                     act.insert(t.lexeme);
                     std::vector<Token> r = expandSequence(sub, macros, act);
+                    produced(t, r.size());
                     stamp(r, t);
                     out.insert(out.end(), r.begin(), r.end());
                     i = pos;
@@ -195,6 +214,7 @@ std::vector<Token> preprocess(std::vector<Token> tokens) {
         i = j;
     }
 
+    gExpanded = 0;
     return expandSequence(cleaned, macros, {});
 }
 

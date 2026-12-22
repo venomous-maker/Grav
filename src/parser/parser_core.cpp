@@ -1,3 +1,4 @@
+#include "common/stack_guard.h"
 #include "parser/parser.h"
 
 #include <algorithm>
@@ -329,6 +330,7 @@ const TypeRef *Parser::builtinTypeName(const std::string &name) { return builtin
 
 TypeRef Parser::parseType(const char *context) {
     const Token &t = peek();
+    stackCheck("parse", t.line, t.col);
     TypeRef base;
     switch (t.type) {
         case TokenType::KwInt: advance(); base = TypeRef::prim(TypeRef::Kind::Int); break;

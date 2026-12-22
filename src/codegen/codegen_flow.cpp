@@ -482,6 +482,12 @@ void CodeGen::beginBody(const Block &body) {
 
 bool CodeGen::exprMayCall(const Expr *e) const {
     if (!e) return false;
+    if (e->mayCallKnown >= 0) return e->mayCallKnown;
+    bool r = exprMayCallUncached(e);
+    e->mayCallKnown = r;
+    return r;
+}
+bool CodeGen::exprMayCallUncached(const Expr *e) const {
     if (as<const CallExpr>(e) || as<const NewExpr>(e) ||
         as<const CBlockExpr>(e))
         return true;
@@ -544,6 +550,12 @@ bool CodeGen::stmtMayCall(const Stmt &s) const {
 // `as`), which throws IndexError/ArithmeticError or panics.
 bool CodeGen::exprMayThrow(const Expr *e) const {
     if (!e) return false;
+    if (e->mayThrowKnown >= 0) return e->mayThrowKnown;
+    bool r = exprMayThrowUncached(e);
+    e->mayThrowKnown = r;
+    return r;
+}
+bool CodeGen::exprMayThrowUncached(const Expr *e) const {
     if (exprMayCall(e)) return true; // also true for any node it does not know
     // What is left is literals, names and built-in operators.
     if (as<const IndexExpr>(e) || as<const DerefExpr>(e) ||

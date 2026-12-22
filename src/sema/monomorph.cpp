@@ -332,6 +332,29 @@ private:
     // class simple-name -> (base name, implemented interface names) for constraints.
     std::unordered_map<std::string, std::pair<std::string, std::vector<std::string>>> classImpl_;
     std::unordered_map<std::string, bool> done_;
+    // How deep each instance's type arguments nest (Array<Array<int>>: 2). Past
+    // kMaxGenericDepth the instance is refused: its name holds every inner level, so
+    // the names, and the memory for them, grow with the square of the depth.
+    static constexpr int kMaxGenericDepth = 32;
+    std::unordered_map<std::string, int> instDepth_;
+    int typeDepth(const TypeRef &t) const {
+        int d = t.elem ? typeDepth(*t.elem) : 0;   // (a pointer's or nullable's target, a function's result)
+        for (const auto &a : t.args) d = std::max(d, 1 + typeDepth(a));
+        for (const auto &a : t.fnParams) d = std::max(d, typeDepth(a));
+        if (auto it = instDepth_.find(t.name); it != instDepth_.end()) d = std::max(d, it->second);
+        return d;
+    }
+    bool tooDeep(const std::string &generic, const std::vector<TypeRef> &args, const std::string &inst, int line, int col) {
+        int d = 1;
+        for (const auto &a : args) d = std::max(d, 1 + typeDepth(a));
+        if (d > kMaxGenericDepth) {
+            error(line, col, "the type arguments of '" + generic + "' nest " + std::to_string(d) +
+                                 " levels deep (at most " + std::to_string(kMaxGenericDepth) + ")");
+            return true;
+        }
+        instDepth_[inst] = d;
+        return false;
+    }
     std::vector<DeclPtr> instances_;
 
     void error(int line, int col, const std::string &m) { errors.emplace_back("generic", line, col, m); }
@@ -566,6 +589,7 @@ std::string Mono::instantiateStruct(const std::string &name, const std::vector<T
     std::string inst = name;
     for (const auto &a : args) inst += "$" + typeMangle(a);
     if (rejectUnknownArgs(name, args, line, col)) return name;
+    if (tooDeep(name, args, inst, line, col)) return name;
     if (done_.count(inst)) return inst;
     done_[inst] = true;
     knownTypes_[inst] = true;
@@ -605,6 +629,7 @@ std::string Mono::instantiateFn(const std::string &name, const std::vector<TypeR
     std::string inst = name;
     for (const auto &a : args) inst += "$" + typeMangle(a);
     if (rejectUnknownArgs(name, args, line, col)) return name;
+    if (tooDeep(name, args, inst, line, col)) return name;
     if (done_.count(inst)) return inst;
     done_[inst] = true;
     knownTypes_[inst] = true;
@@ -653,6 +678,7 @@ std::string Mono::instantiateInterface(const std::string &name, const std::vecto
                                        int line, int col) {
     std::string inst = instName(name, args);
     if (rejectUnknownArgs(name, args, line, col)) return name;
+    if (tooDeep(name, args, inst, line, col)) return name;
     if (done_.count(inst)) return inst;
     done_[inst] = true;
     knownTypes_[inst] = true;
@@ -686,6 +712,7 @@ std::string Mono::instantiateClass(const std::string &name, const std::vector<Ty
                                    int line, int col) {
     std::string inst = instName(name, args);
     if (rejectUnknownArgs(name, args, line, col)) return name;
+    if (tooDeep(name, args, inst, line, col)) return name;
     if (done_.count(inst)) return inst;
     if (refuseDeeper(name, args, inst)) return inst;
     done_[inst] = true;

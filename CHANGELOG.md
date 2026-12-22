@@ -12,6 +12,42 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Security
+
+Fixes to thirteen reports by @Steiner-254. Input a program read, or code the compiler
+was given, could end the whole process (a crash, an abort, a hang or gigabytes of memory)
+instead of being refused:
+
+- `Str.substring`, `Str.remove` and their kind no longer add a start and a length that
+  can pass 2^31, which made a huge length read memory before the string (#29).
+- `Bytes`: growth, `append*` and the `*Uint*` readers and writers check sizes without
+  overflow; an integer width outside 1 to 8 and a negative `dropFront` are a `ValueError`
+  or nothing, never a write past the buffer (#40, #41, #42).
+- A JPEG's EXIF offset is checked against its segment, so a crafted orientation tag
+  cannot read before or past the file (#55).
+- An `Image` (made, read or resized) has at most 268435456 pixels: a width a request
+  chose is a `ValueError`, not a 40 GB allocation; a failed allocation throws (#47).
+- Fonts for PDF: every table the reader uses must be as long as the counts and offsets in
+  it say (character maps, metrics, names), so a crafted TrueType file is refused (#84).
+- `TarReader`: an extended header (`x`, `g`, `L`, `K`) is at most 1 MB and must be
+  complete, so a 2^31-byte size no longer reads forever (#54).
+- `GrpcServer` keeps serving when it runs out of file descriptors, holds at most
+  `maxConnections` connections (1024 by default) and gives a client 10 seconds to send
+  its preface (#82).
+- The compiler runs on a 512 MB stack and checks its depth as it parses, checks and
+  generates C: deep nesting or a long chain (`1+1+...`) is a diagnostic, not a crash
+  (#21, #64). An expression nests at most 50000 levels and blocks 1000.
+- Macros expand to at most 4000000 tokens and nest 200 deep (#63).
+- Generic type arguments nest at most 32 deep (`Array<Array<...>>`), which bounds the
+  instances and their names (#83).
+
+### Performance
+
+- Lints and C generation work out what they ask of each expression once: checking a
+  40000-term sum took 43 seconds and now takes under a tenth of one.
+- `Bytes` appends test for room before anything else: writing a buffer a byte or an
+  integer at a time runs about twice as fast.
+
 ## 1.21.3 (2026-12-22)
 
 ### Security

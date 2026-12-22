@@ -6,7 +6,9 @@ Tar archives (POSIX ustar, with PAX headers for long names and files over
 8 GB), written and read a piece at a time. Combined with
 [GzipWriter and GzipReader](compress.md) they make and read `.tar.gz` files of any
 size in a little memory. GNU tar and bsdtar read what `TarWriter` writes, and
-`TarReader` reads theirs, including GNU's own long names.
+`TarReader` reads theirs, including GNU's own long names. An extended header
+(a PAX header or a GNU long name) of more than 1 MB is refused with a `ValueError`,
+so an archive cannot make the reader hold or wait for gigabytes.
 
 ```grav
 import "std"
@@ -111,6 +113,7 @@ One entry of a tar archive.
 
 Reads a tar archive from a source, a piece at a time: next() moves to the
 next entry (skipping what was not read of the last), read() gives its data.
+An extended header (PAX or a GNU long name) of more than 1 MB is a ValueError.
 
 **Constructors**
 

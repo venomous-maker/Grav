@@ -1,6 +1,7 @@
 #ifndef GRAV_CODEGEN_H
 #define GRAV_CODEGEN_H
 
+#include <unordered_map>
 #include <functional>
 #include <map>
 #include <set>
@@ -365,6 +366,11 @@ private:
     bool stmtMayThrow(const Stmt &s) const;
     bool blockMayThrow(const Block &b, size_t from = 0) const;
     bool readsMutable(const Expr *e) const;
+    // (Their answers are kept on the expression: see Expr::mayCallKnown. The tree does
+    // not change while C is generated.)
+    bool exprMayCallUncached(const Expr *e) const;
+    bool exprMayThrowUncached(const Expr *e) const;
+    bool readsMutableUncached(const Expr *e) const;
 
     // codegen_stmt.cpp
     void emitBlock(const Block &block);

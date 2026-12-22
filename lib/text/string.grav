@@ -30,7 +30,7 @@ namespace std.text {
         int n = (int)grav_str_len(s);
         if (start < 0) start = 0;
         if (start > n) start = n;
-        if (len < 0 || start + len > n) len = n - start;
+        if (len < 0 || len > n - start) len = n - start;   /* (not start + len: it wraps past 2^31) */
         char* r = grav_str_alloc((size_t)len + 1);
         memcpy(r, s + start, (size_t)len); r[len] = 0; return r;
     }
@@ -265,7 +265,10 @@ namespace std.text {
         }
         // The string without the `len` bytes starting at `start`.
         static fn remove(s: string, start: int, len: int) -> string {
-            return Str.substring(s, 0, start) + Str.substring(s, start + len, Str.length(s));
+            let n = Str.length(s);
+            let from = start < 0 ? 0 : (start > n ? n : start);
+            let skip = len < 0 ? 0 : (len > n - from ? n - from : len);
+            return Str.substring(s, 0, from) + Str.substring(s, from + skip, n);
         }
         // The string without `prefix` at its start (unchanged when it does not start with it).
         static fn removePrefix(s: string, prefix: string) -> string {

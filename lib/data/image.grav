@@ -330,10 +330,12 @@ namespace std.data {
                 int le = t[0] == 'I';
                 #define GI_U16(q) (le ? (unsigned)((q)[0] | ((q)[1] << 8)) : (unsigned)(((q)[0] << 8) | (q)[1]))
                 #define GI_U32(q) (le ? ((unsigned)(q)[0] | ((unsigned)(q)[1] << 8) | ((unsigned)(q)[2] << 16) | ((unsigned)(q)[3] << 24)) : gi_be32(q))
-                unsigned off = GI_U32(t + 4);
-                if (off + 2 > tn) return 1;
+                /* (64-bit sums: an offset near 2^32 wraps an unsigned one past the check) */
+                if (tn < 8) return 1;
+                long long off = (long long)GI_U32(t + 4);
+                if (off < 0 || off + 2 > tn) return 1;
                 unsigned count = GI_U16(t + off);
-                for (unsigned i = 0; i < count && off + 2 + (i + 1) * 12 <= tn; i++) {
+                for (long long i = 0; i < count && off + 2 + (i + 1) * 12 <= tn; i++) {
                     const unsigned char* e = t + off + 2 + i * 12;
                     if (GI_U16(e) == 0x0112) { unsigned v = GI_U16(e + 8); return v >= 1 && v <= 8 ? (int)v : 1; }
                 }
@@ -476,7 +478,7 @@ namespace std.data {
         gi_weights(w, W, f, &cx);
         gi_weights(h, H, f, &cy);
         float* tmp = (float*)malloc(sizeof(float) * (size_t)W * h * ch);
-        if (!tmp) abort();
+        if (!tmp) { free(reduced); gi_weights_free(&cx); gi_weights_free(&cy); return 0; }   /* (the caller throws) */
         for (int y = 0; y < h; y++) {
             const unsigned char* row = src + (size_t)y * w * ch;
             float* t = tmp + (size_t)y * W * ch;
@@ -496,8 +498,8 @@ namespace std.data {
             }
         }
         unsigned char* out = (unsigned char*)malloc((size_t)W * H * ch);
-        if (!out) abort();
         float* acc = (float*)malloc(sizeof(float) * (size_t)W * ch);
+        if (!out || !acc) { free(out); free(acc); free(tmp); free(reduced); gi_weights_free(&cx); gi_weights_free(&cy); return 0; }
         for (int y = 0; y < H; y++) {
             memset(acc, 0, sizeof(float) * (size_t)W * ch);
             const float* wt = cy.w + (size_t)y * cy.stride;
@@ -549,7 +551,8 @@ namespace std.data {
     // (blocky; for pixel art and masks).
     enum Resample { Nearest, Bilinear, Bicubic, Lanczos }
 
-    // An 8-bit raster image.
+    // An 8-bit raster image, of at most 268435456 pixels (16384 x 16384): making, reading
+    // or resizing to a larger one is a ValueError.
     class Image {
         public width: int
         public height: int
@@ -560,16 +563,23 @@ namespace std.data {
         constructor(width: int, height: int, channels: int) {
             if (width <= 0 || height <= 0) { throw new ValueError("an image is at least 1x1, not ${width}x${height}"); }
             if (channels < 1 || channels > 4) { throw new ValueError("an image has 1 to 4 channels, not ${channels}"); }
-            if ((width as long) * (height as long) > 268435456) { throw new ValueError("${width}x${height} is too many pixels"); }
+            Image.checkSize(width, height);
             self.width = width;
             self.height = height;
             self.channels = channels;
             let n = (width as long) * (height as long) * (channels as long);
             self.px = %{ (unsigned char*)calloc((size_t)n, 1) %} as byte*;
+            if (%{ self->px == 0 %} as bool) { throw new ValueError("not enough memory for a ${width}x${height} image"); }
         }
         destructor() { free(self.px); }
 
+        // At most 268,435,456 pixels (16384 x 16384): a size a request chose cannot ask
+        // for more memory than that.
+        private static fn checkSize(w: int, h: int) {
+            if ((w as long) * (h as long) > 268435456) { throw new ValueError("${w}x${h} is too many pixels (at most 268435456)"); }
+        }
         private static fn adopt(px: byte*, w: int, h: int, ch: int) -> Image {
+            if (%{ px == 0 %} as bool) { throw new ValueError("not enough memory for a ${w}x${h} image"); }
             let img = new Image(1, 1, 1);
             free(img.px);
             img.px = px;
@@ -756,6 +766,7 @@ namespace std.data {
         fn resize(w: int, h: int, filter: Resample = Resample.Lanczos) -> Image {
             if (w <= 0 || h <= 0) { throw new ValueError("a size is at least 1x1"); }
             if (w == self.width && h == self.height) { return self.copy(); }
+            Image.checkSize(w, h);
             let f = filter == Resample.Nearest ? 0 : (filter == Resample.Bilinear ? 1 : (filter == Resample.Bicubic ? 2 : 3));
             let out = %{ grav_img_resize(self->px, self->width, self->height, self->channels, w, h, f) %} as byte*;
             return Image.adopt(out, w, h, self.channels);
@@ -860,7 +871,7 @@ namespace std.data {
             free(p);
             return b;
         }
-        private static fn atLeast1(n: long) -> int { return n < 1 ? 1 : n as int; }
+        private static fn atLeast1(n: long) -> int { return n < 1 ? 1 : (n > 2147483647 ? 2147483647 : n as int); }
         private static fn lowerExt(path: string) -> string {
             let dot = -1;
             for (i in 0..path.length) { if (path[i] as int == 46) { dot = i; } }

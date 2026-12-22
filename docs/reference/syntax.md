@@ -200,3 +200,20 @@ substituted before parsing. See [C interop](../learn/17-c-interop.md#macros).
 `%{ ... %}` embeds C code: at the top level as declarations, as an expression
 with `as T`, or as a statement ending in `;`. See
 [C interop](../learn/17-c-interop.md#inline-c).
+
+## Limits
+
+The compiler refuses, with a diagnostic, code that would exhaust it. Real programs
+stay far inside these limits; generated code that reaches one can split its work
+into statements or functions.
+
+| What | At most |
+|---|---|
+| An expression's nesting (each operator in a chain such as `1 + 1 + ...`, and each `.member` or call in a chain, is one level) | 50000 levels |
+| Blocks inside one another (`if`, loops, `{ }`) | 1000 |
+| Tokens that macros expand to, in one file | 4000000 |
+| Macros expanding inside one another | 200 |
+| Generic type arguments inside one another (`Array<Array<...>>`) | 32 |
+
+Deeper recursion of other kinds (in the parser, the type checker or C generation)
+ends in "this code is nested too deeply for the compiler" rather than a crash.

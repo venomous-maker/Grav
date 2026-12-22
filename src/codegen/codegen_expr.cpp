@@ -1,3 +1,4 @@
+#include "common/stack_guard.h"
 #include "codegen/codegen.h"
 
 #include <cstdio>
@@ -204,6 +205,7 @@ void CodeGen::emitVariadicArgs(std::string &out, const CallExpr &call,
 // on the release list (freed when the statement ends) unless emitOwned() is
 // taking it over.
 std::string CodeGen::emitExpr(const Expr &expr) const {
+    stackCheck("codegen", expr.line, expr.col);
     if (!exprOverride_.empty())
         if (auto it = exprOverride_.find(&expr); it != exprOverride_.end()) return it->second;
     std::string out = emitExprRaw(expr);

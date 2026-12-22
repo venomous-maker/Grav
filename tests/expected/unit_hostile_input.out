@@ -1,4 +1,4 @@
-running 12 tests
+running 18 tests
   ok    colliding keys do not slow a map down (issue #7)
   ok    a map nobody attacks keeps its order
   ok    a request's length is said once and one way (issues #9 to #12)
@@ -13,4 +13,10 @@ grav http: GET /boom: ValueError: password=hunter2 at /srv/app
   ok    YAML aliases cannot stand for gigabytes (issue #13)
   ok    an attachment's name cannot add headers (issue #14)
   ok    safe Markdown: pictures as data:, never links or SVG (issue #16)
-result: 12 passed, 0 failed
+  ok    Bytes and Str bounds cannot wrap past 2^31 (issues #29, #40 to #42)
+  ok    a JPEG's EXIF offset cannot leave its segment (issue #55)
+  ok    a size a request chose cannot ask for 40 GB (issue #47)
+  ok    a font's counts and offsets stay inside its tables (issue #84)
+  ok    a tar extended header of 2^31 bytes is refused, not read forever (issue #54)
+  ok    a gRPC server outlives a full descriptor table (issue #82)
+result: 18 passed, 0 failed

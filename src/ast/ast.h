@@ -35,6 +35,13 @@ struct Expr {
     // just past its last (0 when unknown: made by the compiler, or inside ${...}).
     int sline = 0, scol = 0, eline = 0, ecol = 0;
     TypeRef type; // filled in by the type checker
+    // How deeply the expression nests (a leaf is 1), worked out by the parser as it
+    // finishes each node; 0 when not worked out (made by the compiler).
+    int depth = 0;
+    // What the lints and C generation ask of the expression, kept once worked out (-1:
+    // not yet; they fit in the padding after depth). Each is asked of every operator in
+    // a chain, and working it out again each time took time with the square of its length.
+    mutable signed char hiddenKnown = -1, mayCallKnown = -1, mayThrowKnown = -1, readsMutableKnown = -1;
     virtual ~Expr() = default;
 };
 using ExprPtr = std::unique_ptr<Expr>;
@@ -828,6 +835,38 @@ void visitStmt(Stmt &stmt, const std::function<void(Stmt &)> &onStmt,
                const std::function<void(Expr &)> &f);
 // The same walk over one expression.
 void visitExpr(Expr &expr, const std::function<void(Expr &)> &f);
+// Calls `f` on each expression directly inside `expr` (not on their children; not
+// inside a lambda's block body). A template, as the parser calls it on every node.
+template <class F> void forEachChildExpr(Expr &expr, F &&f) {
+    Expr *e = &expr;
+    auto c = [&](Expr *x) { if (x) f(*x); };
+    if (auto *x = as<BinaryExpr>(e)) { c(x->left.get()); c(x->right.get()); }
+    else if (auto *x = as<UnaryExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<TernaryExpr>(e)) { c(x->cond.get()); c(x->thenExpr.get()); c(x->elseExpr.get()); }
+    else if (auto *x = as<AsExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<IsExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<AwaitExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<AddrOfExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<DerefExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<CoalesceExpr>(e)) { c(x->left.get()); c(x->right.get()); }
+    else if (auto *x = as<IncDecExpr>(e)) c(x->target.get());
+    else if (auto *x = as<CastExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<SizeofExpr>(e)) c(x->operand.get());
+    else if (auto *x = as<ArrayLiteralExpr>(e)) { for (auto &el : x->elements) c(el.get()); c(x->built.get()); }
+    else if (auto *x = as<IndexExpr>(e)) {
+        c(x->base.get()); c(x->index.get());
+        for (auto &m : x->more) c(m.get());
+        c(x->sliceHi.get());
+    }
+    else if (auto *x = as<NewExpr>(e)) { for (auto &a : x->args) c(a.get()); }
+    else if (auto *x = as<StructLiteralExpr>(e)) { for (auto &fi : x->fields) c(fi.value.get()); }
+    else if (auto *x = as<CallExpr>(e)) { c(x->callee.get()); for (auto &a : x->args) c(a.get()); }
+    else if (auto *x = as<MemberExpr>(e)) { c(x->object.get()); c(x->bound.get()); }
+    else if (auto *x = as<LambdaExpr>(e)) c(x->exprBody.get());
+    else if (auto *x = as<NamedArgExpr>(e)) c(x->value.get());
+    else if (auto *x = as<DefaultArgExpr>(e)) c(x->value.get());
+}
+
 
 // Calls `f` on every expression slot so it can replace the expression. Pre-order:
 // after `f` returns, the (possibly new) expression's children are visited.
