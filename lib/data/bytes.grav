@@ -42,6 +42,14 @@ namespace std.data {
             return b;
         }
         // Parse hex digits ("48656c6c6f"); throws nothing, skips non-hex characters.
+        // Takes over `n` bytes at `p`, which malloc made: the buffer frees them (and drops
+        // what it held before).
+        public fn adopt(p: byte*, n: int) {
+            free(self.data);
+            self.data = p;
+            self.len = p == null || n < 0 ? 0 : n;
+            self.cap = self.len;
+        }
         static fn fromHex(hex: string) -> Bytes {
             let b = new Bytes();
             let n = %{ (int)strlen(hex) %} as int;

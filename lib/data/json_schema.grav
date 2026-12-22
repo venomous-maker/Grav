@@ -101,6 +101,29 @@ namespace std.data {
     }
 
     class JsonSchema {
+        // A hash of a JSON value that agrees with ==: numbers by their value (1 and 1.0 are
+        // equal), an object's members in any order.
+        private static fn itemHash(v: JsonValue) -> long {
+            match (v.kind()) {
+                case JsonKind.Null: return 1
+                case JsonKind.Bool: return v.asBool() ? 2 : 3
+                case JsonKind.Number: {
+                    let d = v.asFloat();
+                    return hashOf(%{ ({ double grav_d = d == 0 ? 0.0 : d; long long grav_b; memcpy(&grav_b, &grav_d, 8); grav_b; }) %} as long)
+                }
+                case JsonKind.String: return hashOf(v.asString())
+                case JsonKind.Array: {
+                    let h: long = 5;
+                    for (i in 0..v.size()) { h = h * 1000003 + JsonSchema.itemHash(v.at(i)); }
+                    return h
+                }
+                default: {
+                    let h: long = 7;
+                    for (key in v.keys()) { h += hashOf(key) * 31 + JsonSchema.itemHash(v.get(key)); }
+                    return h
+                }
+            }
+        }
         public root: JsonValue
         // At most this many errors are collected.
         public maxErrors: int = 100
@@ -385,10 +408,19 @@ namespace std.data {
             }
             if (n.items != null) { for (i in first..count) { self.check(n.items, v.at(i), path + "/${i}", out, depth + 1); } }
             if (n.unique) {
-                for (i in 0..count) {
-                    for (j in (i + 1)..count) {
-                        if (v.at(i) == v.at(j)) { self.add(out, path + "/${j}", "repeats item ${i}", "uniqueItems"); break; }
-                    }
+                // (items grouped by a hash that agrees with ==, and compared only within a
+                // group: comparing every pair made a long array cost the square of its length)
+                let groups = new HashMap<long, Array<int>>();
+                for (j in 0..count) {
+                    let item = v.at(j);
+                    let h = JsonSchema.itemHash(item);
+                    let same = groups.getOr(h, null);
+                    if (same == null) { same = new Array<int>(); groups.set(h, same); }
+                    // the nearest earlier equal item, as the pairs were reported before
+                    let k = same.size() - 1;
+                    while (k >= 0 && !(v.at(same[k]) == item)) { k -= 1; }
+                    if (k >= 0) { self.add(out, path + "/${j}", "repeats item ${same[k]}", "uniqueItems"); }
+                    same.push(j);
                 }
             }
             if (n.contains != null) {

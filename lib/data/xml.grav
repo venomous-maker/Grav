@@ -17,6 +17,7 @@ import "../core/exception.grav"
 import "../text/string.grav"
 import "../text/strbuf.grav"
 import "../collections/array.grav"
+import "../collections/hashset.grav"
 import "encoding.grav"
 
 namespace std.data {
@@ -200,6 +201,7 @@ namespace std.data {
         private fn elementHere() -> XmlNode {
             self.advance(1);                                         // <
             let el = XmlNode.element(self.name());
+            let seen: HashSet<string> = null;
             while (true) {
                 self.skipSpace();
                 if (self.i >= self.n) { self.fail("unterminated tag <" + el.name + ">"); }
@@ -219,8 +221,16 @@ namespace std.data {
                     self.advance(1);
                 }
                 if (self.i >= self.n) { self.fail("unterminated attribute value"); }
-                if (el.hasAttr(an)) { self.fail("attribute " + an + " given twice"); }
-                el.setAttr(an, self.decode(self.s[start..self.i]));
+                // (past 16 attributes, the names seen go in a set: looking through all of
+                // them for each made thousands of attributes cost the square of their count)
+                if (seen == null && el.attrNames.size() >= 16) {
+                    seen = new HashSet<string>();
+                    for (x in el.attrNames) { seen.add(x); }
+                }
+                if (seen != null ? seen.contains(an) : el.hasAttr(an)) { self.fail("attribute " + an + " given twice"); }
+                if (seen != null) { seen.add(an); }
+                el.attrNames.push(an);
+                el.attrValues.push(self.decode(self.s[start..self.i]));
                 self.advance(1);
             }
             // content

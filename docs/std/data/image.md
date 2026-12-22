@@ -44,7 +44,9 @@ grey 1, with alpha 4
 - **Reading**: `Image.decode(bytes)` (the format is sniffed) and `Image.read(path)`.
   PNG reading covers every colour type, every bit depth (1 to 16; 16-bit becomes 8),
   palettes with transparency, and Adam7 interlacing. JPEGs are turned upright by their
-  EXIF orientation.
+  EXIF orientation. A file is refused before decoding when it declares more than
+  67108864 pixels (8192 × 8192): a few bytes can declare an image of gigabytes.
+  `decode(bytes, maxPixels)` and `read(path, maxPixels)` allow more, up to 268435456.
 - **Writing**: `png(level)` uses the row filter that compresses each row best. `jpeg(quality)`
   flattens transparency onto white and keeps full colour resolution from quality 90
   up. `write(path)` picks the format by extension.
@@ -94,8 +96,10 @@ or resizing to a larger one is a ValueError.
 **Static members**
 
 - `static fn create(width: int, height: int, channels: int = 4, color: long = 0x000000ff) -> Image` — A `width` x `height` image filled with `color` (0xRRGGBBAA).
-- `static fn decode(data: Bytes) -> Image` — A PNG or JPEG decoded (the format is sniffed); JPEGs are turned upright by their EXIF orientation. ValueError for anything else or damaged data.
+- `static fn decode(data: Bytes) -> Image` — A PNG or JPEG decoded (the format is sniffed); JPEGs are turned upright by their EXIF orientation. ValueError for anything else, damaged data, or an image of more than 67108864 pixels (8192 x 8192, 256 MiB as RGBA): a small file can declare a huge image. decode(data, maxPixels) allows more (or fewer).
+- `static fn decode(data: Bytes, maxPixels: long) -> Image` — decode, allowing at most `maxPixels` pixels (up to 268435456).
 - `static fn read(path: string) -> Image` — decode, from a file.
+- `static fn read(path: string, maxPixels: long) -> Image` — read, allowing at most `maxPixels` pixels (up to 268435456).
 - `static fn sniff(data: Bytes) -> string` — "png", "jpeg" or "" for data that is neither.
 - `static fn jpegAvailable() -> bool` — Whether JPEG support (libturbojpeg) could be loaded.
 - `static fn fromPixels(data: Bytes, width: int, height: int, channels: int) -> Image` — An image from raw pixel bytes.

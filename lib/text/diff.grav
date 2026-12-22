@@ -21,7 +21,9 @@ namespace std.text {
     #include <string.h>
 
     typedef struct { const char* s; int len; } GDTok;
-    typedef struct { const int* a; const int* b; int* vf; int* vb; char* da; char* db; int max; } GDCtx;
+    /* limit: how far one middle-snake search goes before it settles for the furthest point
+       it reached (see gd_sms) */
+    typedef struct { const int* a; const int* b; int* vf; int* vb; char* da; char* db; int max; int limit; } GDCtx;
 
     // Splits `s` into tokens: 0 lines (each with its "\n"), 1 words (word runs, space runs,
     // single punctuation), 2 characters (UTF-8 code points).
@@ -84,6 +86,7 @@ namespace std.text {
         int* vf = c->vf; int* vb = c->vb;
         vf[downOff + downK + 1] = aLo;
         vb[upOff + upK - 1] = aHi;
+        int bestX = aLo, bestY = bLo;
         for (int d = 0; d <= maxD; d++) {
             for (int k = downK - d; k <= downK + d; k += 2) {
                 int x;
@@ -95,10 +98,16 @@ namespace std.text {
                 int y = x - k;
                 while (x < aHi && y < bHi && c->a[x] == c->b[y]) { x++; y++; }
                 vf[downOff + k] = x;
+                if (x <= aHi && y <= bHi && x + y > bestX + bestY) { bestX = x; bestY = y; }
                 if (odd && upK - d < k && k < upK + d && vb[upOff + k] <= vf[downOff + k]) {
                     *sx = vf[downOff + k]; *sy = vf[downOff + k] - k; return;
                 }
             }
+            /* Too far apart to find the shortest edit script cheaply (as GNU diff): the
+               furthest point the forward search reached splits the work instead. The
+               script is still right, perhaps not the shortest; two texts with nothing in
+               common no longer cost time with the square of their length. */
+            if (d >= c->limit) { *sx = bestX; *sy = bestY; return; }
             for (int k = upK - d; k <= upK + d; k += 2) {
                 int x;
                 if (k == upK + d) x = vb[upOff + k - 1];
@@ -124,6 +133,11 @@ namespace std.text {
             if (bLo == bHi) { while (aLo < aHi) c->da[aLo++] = 1; return; }
             int x, y;
             gd_sms(c, aLo, aHi, bLo, bHi, &x, &y);
+            if ((x == aLo && y == bLo) || (x == aHi && y == bHi)) {   /* (no split: all of it changed) */
+                while (aLo < aHi) c->da[aLo++] = 1;
+                while (bLo < bHi) c->db[bLo++] = 1;
+                return;
+            }
             // the smaller half by recursion, the larger by the loop: the stack stays shallow
             if ((x - aLo) + (y - bLo) < (aHi - x) + (bHi - y)) { gd_lcs(c, aLo, x, bLo, y); aLo = x; bLo = y; }
             else { gd_lcs(c, x, aHi, y, bHi); aHi = x; bHi = y; }
@@ -141,6 +155,8 @@ namespace std.text {
         gd_intern(ta, na, tb, nb, ia, ib);
         GDCtx c;
         c.a = ia; c.b = ib; c.max = na + nb + 1;
+        c.limit = 256;
+        while ((long long)c.limit * c.limit < (long long)na + nb) c.limit *= 2;   /* about the square root, at least 256 */
         c.vf = (int*)malloc(sizeof(int) * (size_t)(2 * c.max + 2));
         c.vb = (int*)malloc(sizeof(int) * (size_t)(2 * c.max + 2));
         c.da = (char*)calloc((size_t)na + 1, 1);

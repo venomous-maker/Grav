@@ -831,7 +831,7 @@ namespace std.net {
         // or 404 when it cannot be read.
         static fn file(path: string) -> HttpResponse {
             if (!new File(path).exists()) { return HttpResponse.notFound(); }
-            let data = Bytes.fromBinary(new File(path).readBinary());
+            let data = new File(path).readBytes();
             return HttpResponse.bytes(Http.contentType(path), data);
         }
         // A response whose body `write` produces piece by piece (sent with chunked
@@ -1077,7 +1077,12 @@ namespace std.net {
                     if (sizeLine == "" || !Http.isHex(sizeLine)) { throw new NetError("bad chunk size: '" + Str.truncate(sizeLine, 40) + "'"); }
                     let n = %{ (long long)strtoll(sizeLine, 0, 16) %} as long;
                     if (n == 0) {
-                        while (conn.readLine(Http.maxLineBytes()) != "") {}   // trailers, up to a blank line
+                        // trailers, up to a blank line (64 at most: a peer could send them for ever)
+                        let trailers = 0;
+                        while (conn.readLine(Http.maxLineBytes()) != "") {
+                            trailers += 1;
+                            if (trailers > 64) { throw new NetError("more than 64 trailer lines"); }
+                        }
                         return out;
                     }
                     if (n < 0 || n > limit || out.size() + n > limit) { throw new NetError("body is larger than ${limit} bytes"); }

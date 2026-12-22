@@ -7,7 +7,9 @@ and read, compatible with `zip`/`unzip`, Python's `zipfile` and the rest (and
 so with `.docx`, `.xlsx` and `.jar` files, which are ZIPs). Reading checks each
 entry's CRC, inflates with a size limit (`maxEntryBytes`, 1 GiB by default) so
 a small archive cannot expand into gigabytes, and `extractTo` refuses names
-that would land outside its folder ("zip slip"). ZIP64 (over 4 GiB) is not
+that would land outside its folder ("zip slip"). `extractTo` also writes at most
+`maxTotalBytes` in all (1 GiB) and `maxEntries` entries (10000), and refuses
+entries that share their data (a few kilobytes repeated as thousands of files). ZIP64 (over 4 GiB) is not
 supported.
 
 ```grav
@@ -91,6 +93,8 @@ One file in an archive.
 **Fields**
 
 - `maxEntryBytes: long = 1 << 30` — The largest entry read() inflates (bytes).
+- `maxTotalBytes: long = 1 << 30` — The most bytes extractTo() writes in all (1 GiB by default), and the most entries it writes (10000): one small archive can stand for many gigabytes.
+- `maxEntries: int = 10000`
 
 **Methods**
 
@@ -101,6 +105,6 @@ One file in an archive.
 - `fn read(name: string) -> Bytes` — An entry's bytes (CRC-checked); ValueError when missing or corrupt.
 - `fn readText(name: string) -> string`
 - `fn readEntry(e: ZipEntry) -> Bytes`
-- `fn extractTo(dir: string) -> Array<string>` — Writes every entry under `dir` (folders made as needed); refuses names that would land outside it ("../", absolute paths). The paths written.
+- `fn extractTo(dir: string) -> Array<string>` — Writes every entry under `dir` (folders made as needed); refuses names that would land outside it ("../", absolute paths). The paths written. Before writing anything it checks the directory against maxEntries and maxTotalBytes, and refuses entries whose data overlaps another's (a way to make one compressed stream stand for thousands of files).
 
 <!-- api:end -->

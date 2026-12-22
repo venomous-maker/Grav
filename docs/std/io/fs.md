@@ -54,8 +54,10 @@ true
 read failed: true
 ```
 
-- `read`/`write`/`append` work with text; `readBinary`/`writeBinary` with raw
-  bytes (`binary`, see [`Bytes`](../data/bytes.md)).
+- `read`/`write`/`append` work with text; `readBytes` reads raw bytes into a
+  [`Bytes`](../data/bytes.md) buffer, freed with it, and `readBinary`/`writeBinary`
+  use the built-in `binary` (whose memory is never given back: prefer `readBytes`
+  for a file read again and again).
 - `write` replaces the file; `append` adds to its end. Both create it if needed.
 - `modified()` is the last change time in Unix seconds.
 - `Dir.list` returns names (not full paths), sorted.
@@ -144,7 +146,8 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn readLines() -> Array<string>` — Lines of the file (handles \n and \r\n); IOError when it cannot be read.
 - `fn lines() -> FileReader` — The lines one at a time, read as the loop asks for them: for files too big to hold. `for (line in new File("big.log").lines())`.
 - `fn writeLines(lines: Array<string>) -> bool` — Replaces the contents with the lines joined by "\n"; whether it worked.
-- `fn readBinary() -> binary` — The whole file as raw bytes (NUL-safe); IOError when it cannot be read.
+- `fn readBytes() -> Bytes` — The whole file as a Bytes buffer, which frees it with its last reference; IOError when it cannot be read, or holds more than the 2 GiB a Bytes can.
+- `fn readBinary() -> binary` — The whole file as raw bytes (NUL-safe); IOError when it cannot be read. Nothing frees a `binary`: its memory stays for the rest of the program, so for a large file, or one read again and again (a server's), use readBytes().
 - `fn writeBinary(data: binary) -> bool` — Replaces the file's contents with raw bytes; whether it worked.
 - `fn appendBinary(data: binary) -> bool` — Adds raw bytes at the end of the file; whether it worked.
 - `fn delete() -> bool` — Deletes the file; whether it worked.

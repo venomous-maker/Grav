@@ -88,6 +88,18 @@ What the server answered.
 - `fn text() -> string`
 - `fn ok() -> bool`
 
+### class ResponseTooLargeError extends NetError
+
+A response body past the client's maxResponseBytes.
+
+**Constructors**
+
+- `new ResponseTooLargeError(m: string)`
+
+**Methods**
+
+- `fn kind() -> string` — "ResponseTooLargeError".
+
 ### class Http2Stream
 
 A request in flight.
@@ -99,6 +111,7 @@ A request in flight.
 **Fields**
 
 - `id: int`
+- `tooLarge: bool = false`
 - `req: Http2Request`
 - `res: Http2Response = new Http2Response()`
 - `done: bool = false`
@@ -123,6 +136,7 @@ A request in flight.
 **Fields**
 
 - `userAgent: string = "grav-http2"` — A User-Agent sent with each request ("" for none).
+- `maxResponseBytes: int = 512 * 1024 * 1024` — A response body larger than this many bytes fails its request with ResponseTooLargeError (and the stream is cancelled), as HttpClient's maxResponseBytes. 512 MiB by default.
 
 **Methods**
 

@@ -69,6 +69,10 @@ namespace std.net {
         int ioTimeout;                                        /* setTimeoutMs's value (0 = none) */
         int crlf;                                             /* lines must end in CRLF and hold no NUL (an HTTP server's side) */
         char alpn[32];                                        /* the one the server chose, else "" */
+        long long base;                                       /* bytes moved off the buffer's front: base + pos is an offset in the stream */
+        struct {                                              /* how far an HTTP server has looked into the request at stream offset `at` */
+            long long at, clen, total; int off, phase, lines, chunked, expect, trailers;
+        } rdy;
     } GravSock;
 
     static GravSock* grav_sock_new(int fd) {
@@ -249,15 +253,15 @@ namespace std.net {
     }
     /* Frees the read buffer when nothing unread is in it; a read makes a new one. */
     static void grav_sock_shed(GravSock* s) {
-        if (s->buf && s->pos == s->len) { free(s->buf); s->buf = 0; s->cap = s->len = s->pos = 0; }
+        if (s->buf && s->pos == s->len) { s->base += s->pos; free(s->buf); s->buf = 0; s->cap = s->len = s->pos = 0; }
     }
     /* Makes room at the end of the read buffer (moving its contents down, or growing it). */
     static void grav_sock_room(GravSock* s) {
-        if (s->pos > 0 && s->pos == s->len) { s->pos = s->len = 0; }
+        if (s->pos > 0 && s->pos == s->len) { s->base += s->pos; s->pos = s->len = 0; }
         if (s->len == s->cap) {
             if (s->pos > 0) {
                 memmove(s->buf, s->buf + s->pos, (size_t)(s->len - s->pos));
-                s->len -= s->pos; s->pos = 0;
+                s->base += s->pos; s->len -= s->pos; s->pos = 0;
             }
             if (s->len == s->cap) {
                 s->cap = s->cap ? s->cap * 2 : 16384;

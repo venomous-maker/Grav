@@ -43,7 +43,7 @@ the data decompresses to more than the limit
   **Raw deflate** (no header, as in zip files): `deflateRaw` and `inflateRaw`.
 - **Any of them:** `decompress(data, maxBytes)` detects the format and stops
   with `ValueError` past `maxBytes`, so a small hostile input cannot expand into
-  gigabytes (`gunzip` and `inflate` allow up to 1 GiB).
+  gigabytes (`gunzip`, `inflate` and `inflateRaw` allow up to 64 MiB).
 - `isGzip(data)` and `isZlib(data)` look at the first bytes.
 - Corrupt or truncated input throws `ValueError` saying which. Without zlib,
   `Compress.available()` is false and the calls throw `StateError`.
@@ -91,8 +91,9 @@ the data decompresses to more than the limit
 - **Brotli** (`br`): `compress(data[, quality])`, `decompress(data[, maxBytes])`.
   Quality runs from 0 to 11, with 5 the default. Brotli is the smallest of the
   three for text, but slower to compress than gzip.
-- **Limits.** `decompress` stops with `ValueError` past `maxBytes` (1 GiB by
-  default), and on corrupt or truncated input.
+- **Limits.** `decompress` stops with `ValueError` past `maxBytes` (64 MiB by
+  default), and on corrupt or truncated input. Pass a larger `maxBytes` for
+  data you trust, or use the streaming readers.
 - **HTTP.** A server with `compress(true)` answers with the first of
   `server.encodings` the client accepts: `zstd` (level 3), then `br` (quality
   4), then `gzip` (level 5). `HttpClient` asks for every coding it can decode.
@@ -158,12 +159,12 @@ gzip, zlib and raw deflate compression.
 - `static fn libraryVersion() -> string` — The zlib version in use ("1.3.1"), "" without zlib.
 - `static fn gzip(data: Bytes) -> Bytes` — gzip-compressed (the .gz and HTTP "gzip" format) at the default level 6.
 - `static fn gzip(data: Bytes, level: int) -> Bytes` — gzip at a level from 1 (fastest) to 9 (smallest); 0 stores without compressing.
-- `static fn gunzip(data: Bytes) -> Bytes` — The bytes of gzip (or zlib) data, at most 1 GiB; ValueError when corrupt.
+- `static fn gunzip(data: Bytes) -> Bytes` — The bytes of gzip (or zlib) data; ValueError when corrupt or past 64 MiB (a megabyte of zeros compresses to a kilobyte: for more, decompress(data, maxBytes)).
 - `static fn deflate(data: Bytes) -> Bytes` — zlib-compressed (the HTTP "deflate" format).
 - `static fn deflate(data: Bytes, level: int) -> Bytes` — zlib at a level from 0 to 9.
 - `static fn deflateRaw(data: Bytes) -> Bytes` — Raw deflate, with no header or checksum (as in zip files).
-- `static fn inflate(data: Bytes) -> Bytes` — The bytes of zlib (or gzip) data.
-- `static fn inflateRaw(data: Bytes) -> Bytes` — The bytes of raw deflate data.
+- `static fn inflate(data: Bytes) -> Bytes` — The bytes of zlib (or gzip) data, at most 64 MiB (as gunzip).
+- `static fn inflateRaw(data: Bytes) -> Bytes` — The bytes of raw deflate data, at most 64 MiB (as gunzip).
 - `static fn decompress(data: Bytes, maxBytes: int) -> Bytes` — Decompresses gzip, zlib or raw deflate data (whichever it is), producing at most `maxBytes` bytes (ValueError beyond that).
 - `static fn gzipText(text: string) -> Bytes` — Text gzip-compressed.
 - `static fn gunzipText(data: Bytes) -> string` — gzip data decompressed to text.
@@ -232,7 +233,7 @@ gzip for text, and what browsers ask for as `br`.
 - `static fn available() -> bool` — Whether libbrotli could be loaded.
 - `static fn libraryVersion() -> string` — The library's version ("1.1.0").
 - `static fn compress(data: Bytes, quality: int = 5) -> Bytes` — Compresses at quality 0 (fastest) to 11 (smallest, and slow); 5 by default, about as fast as gzip and smaller.
-- `static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes` — Decompresses; ValueError when the data is corrupt, or would come to more than `maxBytes` (1 GiB by default).
+- `static fn decompress(data: Bytes, maxBytes: int = 1 << 26) -> Bytes` — Decompresses; ValueError when the data is corrupt, or would come to more than `maxBytes` (64 MiB by default).
 
 ### class Zstd
 
@@ -247,7 +248,7 @@ every level, and smaller than gzip.
 - `static fn available() -> bool` — Whether libzstd could be loaded.
 - `static fn libraryVersion() -> string` — The library's version ("1.5.7").
 - `static fn compress(data: Bytes, level: int = 3) -> Bytes` — Compresses at `level`: 1 (fastest) to 19 (smallest; up to 22 uses much more memory), 3 by default. Negative levels are faster still.
-- `static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes` — Decompresses (several frames one after another too); ValueError when the data is corrupt, or would come to more than `maxBytes` (1 GiB by default).
+- `static fn decompress(data: Bytes, maxBytes: int = 1 << 26) -> Bytes` — Decompresses (several frames one after another too); ValueError when the data is corrupt, or would come to more than `maxBytes` (64 MiB by default).
 - `static fn isZstd(data: Bytes) -> bool` — Whether the data starts like a zstd frame.
 
 <!-- api:end -->

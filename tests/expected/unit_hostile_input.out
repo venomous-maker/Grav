@@ -1,4 +1,4 @@
-running 18 tests
+running 31 tests
   ok    colliding keys do not slow a map down (issue #7)
   ok    a map nobody attacks keeps its order
   ok    a request's length is said once and one way (issues #9 to #12)
@@ -19,4 +19,17 @@ grav http: GET /boom: ValueError: password=hunter2 at /srv/app
   ok    a font's counts and offsets stay inside its tables (issue #84)
   ok    a tar extended header of 2^31 bytes is refused, not read forever (issue #54)
   ok    a gRPC server outlives a full descriptor table (issue #82)
-result: 18 passed, 0 failed
+  ok    Markdown: a line of # cannot hang, nor nesting or open brackets take quadratic time (#27, #28, #38)
+  ok    a regex search stays linear where the C library's is quadratic (#49)
+  ok    canonical ordering of a long run of marks is not quadratic (#75)
+  ok    diffing two unrelated texts is bounded (#25)
+  ok    uniqueItems and XML attributes are checked by hashing (#32, #33)
+  ok    BigInt parses at most 10000 digits unless asked (#24)
+  ok    decompression stops at 64 MiB unless asked for more (#23)
+  ok    an image's pixel count is checked before decoding (#22)
+  ok    a zip cannot expand past its limits or reuse its own data (#71)
+  ok    serving a file many times does not keep its bytes (#39)
+  ok    the server counts trailers and reads dripped chunks in linear time (#81)
+  ok    the client refuses endless 1xx answers and bodies that decode past its limit (#80, #50)
+  ok    an SMTP reply of endless lines is refused (#79)
+result: 31 passed, 0 failed

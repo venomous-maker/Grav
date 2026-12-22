@@ -36,7 +36,24 @@ namespace std.text {
         // Escape raw HTML and drop links to javascript:, data: and vbscript: (for text from users).
         public safe: bool = false
         constructor(safe: bool) { self.safe = safe; }
+        // Characters link parsing may still scan in this render (-1: no render running).
+        // Looking for the end of a link scans ahead, and a text of many `[`s without one
+        // would scan to its end from each: past 64 per character of input, a `[` is text.
+        private scanLeft: long = -1
+        // Quotes and lists being rendered, one inside another (a deeper one is text).
+        private nesting: int = 0
+        private fn begin(n: int) -> bool {
+            if (self.scanLeft >= 0) { return false; }
+            self.scanLeft = (n as long) * 64 + 1000000;
+            return true;
+        }
         fn toHtml(source: string) -> string {
+            let top = self.begin(source.length);
+            let r = self.html(source);
+            if (top) { self.scanLeft = -1; }
+            return r;
+        }
+        private fn html(source: string) -> string {
             let lines = Str.split(Str.replace(Str.replace(source, "\r\n", "\n"), "\t", "    "), "\n");
             let sb = new StringBuilder();
             self.blocks(lines, 0, lines.size(), sb);
@@ -71,10 +88,10 @@ namespace std.text {
                     continue;
                 }
                 // ATX heading
-                if (Str.startsWith(t, "#")) {
+                if (self.isAtx(t)) {
                     let level = 0;
                     while (level < t.length && t[level] as int == 35) { level += 1; }
-                    if (level <= 6 && (level == t.length || t[level] as int == 32)) {
+                    {
                         let text = Str.trim(t[level..]);
                         while (Str.endsWith(text, "#")) { text = Str.trimEnd(text[..text.length - 1]); }
                         sb.append("<h${level}>").append(self.inline(text)).append("</h${level}>\n");
@@ -85,7 +102,9 @@ namespace std.text {
                 // rule
                 if (self.isRule(t)) { sb.append("<hr>\n"); i += 1; continue; }
                 // quote
-                if (Str.startsWith(t, ">")) {
+                // (32 quotes and lists deep at most: each level copies the lines inside it,
+                // so a deeper one is text)
+                if (Str.startsWith(t, ">") && self.nesting < 32) {
                     let inner = new Array<string>();
                     while (i < to && Str.startsWith(Str.trim(lines[i]), ">")) {
                         let q = Str.trim(lines[i])[1..];
@@ -93,12 +112,14 @@ namespace std.text {
                         i += 1;
                     }
                     sb.append("<blockquote>\n");
+                    self.nesting += 1;
                     self.blocks(inner, 0, inner.size(), sb);
+                    self.nesting -= 1;
                     sb.append("</blockquote>\n");
                     continue;
                 }
                 // list
-                if (self.listMarker(line) != "") { i = self.list(lines, i, to, sb); continue; }
+                if (self.nesting < 32 && self.listMarker(line) != "") { i = self.list(lines, i, to, sb); continue; }
                 // table
                 if (Str.contains(t, "|") && i + 1 < to && self.isTableRule(Str.trim(lines[i + 1]))) { i = self.table(lines, i, to, sb); continue; }
                 // HTML block
@@ -108,11 +129,14 @@ namespace std.text {
                 }
                 // paragraph (a setext heading when the next line is === or ---)
                 let para = new Array<string>();
+                let first = i;
                 while (i < to) {
                     let l = lines[i];
                     let lt = Str.trim(l);
-                    if (lt == "" || Str.startsWith(lt, "#") || Str.startsWith(lt, ">") || Str.startsWith(lt, "```") || Str.startsWith(lt, "~~~")
-                        || (para.size() > 0 && (self.listMarker(l) != "" || self.isRule(lt)))) { break; }
+                    // (a line no block above took is text: the first line always joins, so
+                    // the loop moves on whatever it starts with)
+                    if (i > first && (lt == "" || self.isAtx(lt) || Str.startsWith(lt, ">") || Str.startsWith(lt, "```") || Str.startsWith(lt, "~~~")
+                        || (para.size() > 0 && (self.listMarker(l) != "" || self.isRule(lt))))) { break; }
                     if (para.size() > 0 && (self.isSetext(lt, "=") || self.isSetext(lt, "-"))) {
                         let level = self.isSetext(lt, "=") ? 1 : 2;
                         sb.append("<h${level}>").append(self.inline(Str.join(para, " "))).append("</h${level}>\n");
@@ -125,6 +149,12 @@ namespace std.text {
                 }
                 if (para.size() > 0) { sb.append("<p>").append(self.paragraph(para)).append("</p>\n"); }
             }
+        }
+        // `# Title`: one to six #s, then a space or the end of the line.
+        private fn isAtx(t: string) -> bool {
+            let level = 0;
+            while (level < t.length && t[level] as int == 35) { level += 1; }
+            return level >= 1 && level <= 6 && (level == t.length || t[level] as int == 32);
         }
         private fn paragraph(lines: Array<string>) -> string {
             let sb = new StringBuilder();
@@ -226,7 +256,9 @@ namespace std.text {
                     while (k < body.size() && self.listMarker(body[k]) == "" && !Str.startsWith(Str.trim(body[k]), "```")) { if (body[k] != "") { firstPart.push(body[k]); } k += 1; }
                     sb.append("<li>").append(checkbox).append(self.paragraph(firstPart)).append("\n");
                     let rest = body.slice(k, body.size());
+                    self.nesting += 1;
                     self.blocks(rest, 0, rest.size(), sb);
+                    self.nesting -= 1;
                     sb.append("</li>\n");
                 }
             }
@@ -273,7 +305,15 @@ namespace std.text {
 
         // ── inline ──────────────────────────────────────────────────────────────
         fn inline(text: string) -> string {
+            let top = self.begin(text.length);
+            let r = self.inlineRun(text);
+            if (top) { self.scanLeft = -1; }
+            return r;
+        }
+        private fn inlineRun(text: string) -> string {
             let sb = new StringBuilder();
+            let gtAt = 0;
+            let ltAt = 0;
             let n = text.length;
             let i = 0;
             while (i < n) {
@@ -313,8 +353,12 @@ namespace std.text {
                 }
                 // autolinks and raw tags
                 if (c == 60) {
-                    let close = Str.indexFrom(text, ">", i);
-                    if (close > i) {
+                    // (the next > and the next <, found once as i moves on: an autolink or
+                    // a tag holds no <, so a > past the next < closes nothing here)
+                    if (gtAt != -1 && gtAt <= i) { gtAt = Str.indexFrom(text, ">", i); }
+                    if (ltAt != -1 && ltAt <= i) { ltAt = Str.indexFrom(text, "<", i + 1); }
+                    let close = gtAt;
+                    if (close > i && (ltAt == -1 || ltAt > close)) {
                         let inside = text[i + 1..close];
                         if (Str.startsWith(inside, "http://") || Str.startsWith(inside, "https://") || Str.startsWith(inside, "mailto:")) {
                             sb.append("<a href=\"" + MarkdownRenderer.escape(self.url(inside, false)) + "\">" + MarkdownRenderer.escape(Str.startsWith(inside, "mailto:") ? inside[7..] : inside) + "</a>");
@@ -370,6 +414,14 @@ namespace std.text {
         }
         // The index after a [text](url "title") starting at `at`, or -1.
         private fn linkEnd(text: string, at: int) -> int {
+            if (self.scanLeft == 0) { return -1; }
+            let r = self.linkEndScan(text, at);
+            self.scanLeft = self.scanLeft > self.scanned ? self.scanLeft - self.scanned : 0;
+            return r;
+        }
+        private scanned: long = 0
+        private fn linkEndScan(text: string, at: int) -> int {
+            self.scanned = 0;
             let depth = 0;
             let k = at;
             while (k < text.length) {
@@ -379,6 +431,7 @@ namespace std.text {
                 if (c == 93) { depth -= 1; if (depth == 0) { break; } }
                 k += 1;
             }
+            self.scanned = (k - at) as long;
             if (k >= text.length || k + 1 >= text.length || text[k + 1] as int != 40) { return -1; }
             // the address may hold balanced brackets ("wiki/Grav_(language)"), as CommonMark allows
             let parens = 1;
@@ -389,9 +442,10 @@ namespace std.text {
                 if (c == 92) { j += 2; continue; }
                 if (c == 34) { quoted = !quoted; }
                 else if (!quoted && c == 40) { parens += 1; }
-                else if (!quoted && c == 41) { parens -= 1; if (parens == 0) { return j + 1; } }
+                else if (!quoted && c == 41) { parens -= 1; if (parens == 0) { self.scanned += (j - k) as long; return j + 1; } }
                 j += 1;
             }
+            self.scanned += (j - k) as long;
             return -1;
         }
         // [text, url, title] of the link starting at `at`.
@@ -450,6 +504,12 @@ namespace std.text {
         // The source made readable without markup: links as "text (url)",
         // emphasis and code marks dropped, headings and lists kept as lines.
         fn toText(source: string) -> string {
+            let top = self.begin(source.length);
+            let r = self.text(source);
+            if (top) { self.scanLeft = -1; }
+            return r;
+        }
+        private fn text(source: string) -> string {
             let out = new Array<string>();
             for (line in Str.split(Str.replace(source, "\r\n", "\n"), "\n")) {
                 let t = line;

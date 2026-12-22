@@ -43,7 +43,7 @@ true
 `appendUint(v, width)` and `readUint(at, width)` write and read big-endian
 (network order) unsigned numbers of 1 to 8 bytes. `toBinary()` and
 `Bytes.fromBinary(x)` convert to and from the built-in `binary` type, which is what
-`File.readBinary` returns. Sockets read and write `Bytes` directly
+`File.readBinary` returns (`File.readBytes` gives a `Bytes` directly). Sockets read and write `Bytes` directly
 ([TCP](../net/tcp.md)).
 
 ## API
@@ -61,10 +61,11 @@ true
 
 - `static fn fromString(s: string) -> Bytes` — The string's bytes.
 - `static fn fromBinary(x: binary) -> Bytes` — A copy of a binary value's bytes.
-- `static fn fromHex(hex: string) -> Bytes` — Parse hex digits ("48656c6c6f"); throws nothing, skips non-hex characters.
+- `static fn fromHex(hex: string) -> Bytes`
 
 **Methods**
 
+- `fn adopt(p: byte*, n: int)` — Parse hex digits ("48656c6c6f"); throws nothing, skips non-hex characters. Takes over `n` bytes at `p`, which malloc made: the buffer frees them (and drops what it held before).
 - `fn reserve(n: int)` — Makes room for at least n bytes in total.
 - `fn size() -> int` — The number of bytes.
 - `fn length() -> int` — The number of bytes (same as size()).

@@ -23,6 +23,13 @@ The syntax is POSIX extended regular expressions, from the C library:
 In a Grav string, a backslash must itself be escaped (`"\\."`), or use a raw
 string: `r"\.txt$"`.
 
+Searching takes time in proportion to the text, whatever the pattern: the C library's
+matcher can take time with the square of the text's length (`[ ]+$` over a long run of
+spaces that ends in something else), so for such patterns Grav first finds where the
+match starts with an automaton of its own, in one pass, and the C library then reads
+only the match. (A pattern with a back reference, which no such automaton can follow,
+still uses the C library alone.)
+
 Matching never changes a `Regex`: compile a pattern once and share it, even
 between threads matching at the same time.
 

@@ -50,7 +50,7 @@ idle connections: 1
 - **Settings:** default `headers`, `setBasicAuth(user, pw)` or credentials in the
   URL (`http://user:pw@host/`), `setBearerToken(token)`, `useCookies(true)` for a
   browser-like session, `maxRedirects` (0 to see redirects yourself),
-  `keepAlive`, `maxIdlePerHost`, `maxResponseBytes`.
+  `keepAlive`, `maxIdlePerHost`, `maxResponseBytes`, `maxDecodedBytes`.
 - **HTTPS** verifies the server's certificate against the system's trusted
   authorities and its host name. `withTls(ctx)` changes what is trusted, for
   example `TlsContext.client().trustPem(pem)` for a private CA or a self-signed
@@ -61,8 +61,11 @@ idle connections: 1
   `Cookie`...), except `Accept`, `Accept-Language`, `User-Agent`, `Range`,
   `If-Range`, `Content-Type`, `Content-Encoding` and `Content-Language`.
 - **Compression:** requests say `Accept-Encoding: gzip, deflate`, and compressed
-  responses are decoded before you see them (within `maxResponseBytes`);
+  responses are decoded before you see them (within `maxDecodedBytes`, 64 MiB by
+  default, since a little gzip can stand for gigabytes);
   `wasCompressed` tells which were. Set `decompress = false` to get the raw bytes.
+- **Hostile servers:** at most 16 informational (1xx) answers come before the real one,
+  and a body has at most 64 trailer lines; more is a `NetError`.
 - **HTTPS reconnects** resume the earlier TLS session with the server, which
   skips the certificate check and signature of a full handshake.
 - `HttpClient.fetch(url)` is a one-off GET; `close()` closes pooled connections.
@@ -91,6 +94,7 @@ An HTTP/1.1 client with a connection pool.
 - `keepAlive: bool` — Reuse connections between requests (on by default).
 - `maxIdlePerHost: int` — Idle connections kept per server.
 - `maxResponseBytes: int` — Responses larger than this many bytes throw NetError.
+- `maxDecodedBytes: int` — A compressed response (Content-Encoding) decoding to more than this many bytes, or than maxResponseBytes, throws (64 MiB by default): a few hundred kilobytes of gzip can stand for gigabytes.
 - `tls: TlsContext` — The TLS settings for https:// (null: verify against the system's CAs).
 - `decompress: bool` — Ask for compressed responses (zstd, br, gzip, deflate: those whose library could be loaded) and decompress them (on by default).
 

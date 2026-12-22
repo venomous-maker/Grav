@@ -51,6 +51,10 @@ namespace std.net {
         public maxIdlePerHost: int
         // Responses larger than this many bytes throw NetError.
         public maxResponseBytes: int
+        // A compressed response (Content-Encoding) decoding to more than this many bytes,
+        // or than maxResponseBytes, throws (64 MiB by default): a few hundred kilobytes of
+        // gzip can stand for gigabytes.
+        public maxDecodedBytes: int
         // The TLS settings for https:// (null: verify against the system's CAs).
         public tls: TlsContext
         // Ask for compressed responses (zstd, br, gzip, deflate: those whose library
@@ -72,6 +76,7 @@ namespace std.net {
             self.keepAlive = true;
             self.maxIdlePerHost = 8;
             self.maxResponseBytes = 512 * 1024 * 1024;
+            self.maxDecodedBytes = 64 * 1024 * 1024;
             self.tls = null;
             self.decompress = true;
             self.acceptEncoding = "";
@@ -277,7 +282,11 @@ namespace std.net {
                     }
                     let res = new HttpResponse(Format.toIntOr(parts.get(1), 0));
                     Http.readHeaders(conn, res.headers);
+                    let informational = 0;
                     while (res.status >= 100 && res.status < 200 && res.status != 101) {   // 100 Continue, 103 hints
+                        // (a server could send them for ever: 16 is far more than any sends)
+                        informational += 1;
+                        if (informational > 16) { throw new NetError("more than 16 informational (1xx) responses"); }
                         let next = conn.readLine(Http.maxLineBytes());
                         res = new HttpResponse(Format.toIntOr(Str.split(next, " ").getOr(1, "0"), 0));
                         Http.readHeaders(conn, res.headers);
@@ -355,13 +364,13 @@ namespace std.net {
             }
             return h;
         }
-        // A compressed body (zstd, br, gzip or deflate), decoded (within maxResponseBytes).
+        // A compressed body (zstd, br, gzip or deflate), decoded (within maxDecodedBytes).
         private fn decode(res: HttpResponse, from: string) {
             let enc = Str.lower(Str.trim(res.headers.get("Content-Encoding")));
             if (enc != "gzip" && enc != "x-gzip" && enc != "deflate" && enc != "br" && enc != "zstd") { return; }
             if (res.bodyBytes.isEmpty()) { return; }
             try {
-                res.bodyBytes = Http.decode(enc, res.bodyBytes, self.maxResponseBytes);
+                res.bodyBytes = Http.decode(enc, res.bodyBytes, self.maxDecodedBytes < self.maxResponseBytes ? self.maxDecodedBytes : self.maxResponseBytes);
             } catch (e: Exception) {
                 throw new NetError("cannot decode the " + enc + " response from " + from + ": " + e.message());
             }

@@ -411,7 +411,7 @@ test "Bytes and Str bounds cannot wrap past 2^31 (issues #29, #40 to #42)" {
 test "a JPEG's EXIF offset cannot leave its segment (issue #55)" {
     let path = Dir.temp() + "/grav-exif-${OS.pid()}.jpg"
     Image.create(16, 16, 3, 0x336699ff).write(path, 85)
-    let jpeg = Bytes.fromBinary(new File(path).readBinary())
+    let jpeg = new File(path).readBytes()
     for (off in [4294967294 as long, 4294967295 as long, 19 as long]) {
         let tiff = Bytes.fromString("II*")
         tiff.appendByte(0)
@@ -547,4 +547,184 @@ test "a gRPC server outlives a full descriptor table (issue #82)" {
     assertEq(c.call("/t.S/Echo", Bytes.fromString("still serving")).toString(), "still serving")
     server.stop()
     t.join()
+}
+
+// ── Resource exhaustion (issues #22 to #25, #27, #28, #32, #33, #38, #39, #49, #50,
+//    #71, #75, #78 to #81): each input below took seconds to minutes, or gigabytes,
+//    before. (#78, a gRPC answer over maxMessageBytes, is in tests/unit/grpc.grav.)
+fn quick(f: fn()) -> long { let t0 = Time.monotonicMs(); f(); return Time.monotonicMs() - t0 }
+
+test "Markdown: a line of # cannot hang, nor nesting or open brackets take quadratic time (#27, #28, #38)" {
+    assertEq(Markdown.toHtml("#p"), "<p>#p</p>")
+    assertEq(Markdown.toHtml("text\n#p\nmore"), "<p>text\n#p\nmore</p>")
+    assertEq(Markdown.toHtml("# p"), "<h1>p</h1>")
+    assert(quick(fn() { Markdown.toHtml(Str.repeat("[a](", 32000)) }) < 2000)
+    assert(quick(fn() { Markdown.toHtml(Str.repeat("> ", 32000) + "deep") }) < 2000)
+    assert(quick(fn() { Markdown.toHtml(Str.repeat("- ", 32000) + "deep") }) < 2000)
+    assert(quick(fn() { Markdown.toHtml(Str.repeat("<a", 128000)) }) < 2000)
+    assertEq(Markdown.inline("<b>x</b> <http://a.b>"), "<b>x</b> <a href=\"http://a.b\">http://a.b</a>")
+}
+
+test "a regex search stays linear where the C library's is quadratic (#49)" {
+    let spaces = Str.repeat(" ", 64000)
+    assert(quick(fn() { assert(new Regex("[ ]+$").find(spaces + "x") == null) }) < 2000)
+    assert(quick(fn() { assert(new Regex(" +x$").find(spaces + "y") == null) }) < 2000)
+    let m = new Regex("[ ]+$").find("ab" + spaces)
+    assertEq("${m.start} ${m.end}", "2 64002")
+    assertEq(new Regex("([0-9]{4})-([0-9]{2})").replaceAll(spaces + "2024-03", "$2/$1")[64000..], "03/2024")
+}
+
+test "canonical ordering of a long run of marks is not quadratic (#75)" {
+    let s = "a" + Str.repeat("̣́", 16000)
+    let n = ""
+    assert(quick(fn() { n = Unicode.nfd(s) }) < 2000)
+    assertEq(n, "a" + Str.repeat("̣", 16000) + Str.repeat("́", 16000))
+}
+
+test "diffing two unrelated texts is bounded (#25)" {
+    let a = new StringBuilder()
+    let b = new StringBuilder()
+    for (i in 0..64000) { a.append("a${i}\n"); b.append("b${i}\n") }
+    let ops = new Array<DiffOp>()
+    assert(quick(fn() { ops = Diff.lines(a.toString(), b.toString()) }) < 3000)
+    assert(!ops.isEmpty())
+}
+
+test "uniqueItems and XML attributes are checked by hashing (#32, #33)" {
+    let j = new StringBuilder()
+    j.append("[")
+    for (i in 0..80000) { j.append("${i},") }
+    j.append("1.0]")
+    let schema = JsonSchema.parse("{\"uniqueItems\":true}")
+    let doc = Json.parse(j.toString())
+    let errs = new Array<JsonSchemaError>()
+    assert(quick(fn() { errs = schema.validate(doc) }) < 2000)
+    assertEq(errs.size(), 1)
+    assertEq(schema.validate(Json.parse("[{\"a\":1,\"b\":2},{\"b\":2,\"a\":1}]")).size(), 1)
+    assertEq(schema.validate(Json.parse("[0,-0.0]")).size(), 1)
+    assertEq(schema.validate(Json.parse("[1,\"1\",true,null,[1],{\"a\":1}]")).size(), 0)
+    let x = new StringBuilder()
+    x.append("<r")
+    for (i in 0..40000) { x.append(" a${i}=\"v\"") }
+    let open = x.toString()
+    assert(quick(fn() { assertEq(Xml.parse(open + "/>").attr("a39999"), "v") }) < 2000)
+    assert(thrown(fn() { Xml.parse(open + " a7=\"w\"/>") }) != "")
+}
+
+test "BigInt parses at most 10000 digits unless asked (#24)" {
+    let long = Str.repeat("9", 10001)
+    assert(thrown(fn() { BigInt.parse(long) }) != "")
+    assert(BigInt.tryParse(long) == null)
+    assertEq(BigInt.parse(long, 10, 20000).toString().length, 10001)
+    assertEq(BigInt.parse(Str.repeat("f", 20000), 16).toString(16).length, 20000)
+}
+
+test "decompression stops at 64 MiB unless asked for more (#23)" {
+    let z = Compress.gzip(Bytes.fromString(Str.repeat("a", (1 << 26) + 1)), 1)
+    assert(thrown(fn() { Compress.gunzip(z) }) != "")
+    let small = Compress.gzip(Bytes.fromString(Str.repeat("a", 1000)))
+    assertEq(Compress.gunzip(small).size(), 1000)
+}
+
+test "an image's pixel count is checked before decoding (#22)" {
+    let png = Image.create(64, 64, 3, 0x336699ff).png()
+    assert(thrown(fn() { Image.decode(png, 1000 as long) }) != "")
+    assertEq(Image.decode(png).width, 64)
+}
+
+test "a zip cannot expand past its limits or reuse its own data (#71)" {
+    let w = new ZipWriter()
+    w.addText("a.txt", Str.repeat("x", 5000))
+    w.addText("b.txt", Str.repeat("y", 5000))
+    let data = w.toBytes()
+    let dir = Dir.temp() + "/grav-zip-${OS.pid()}"
+    let r = ZipReader.open(data)
+    r.maxTotalBytes = 6000
+    assert(thrown(fn() { r.extractTo(dir) }) != "")
+    let r2 = ZipReader.open(data)
+    r2.maxEntries = 1
+    assert(thrown(fn() { r2.extractTo(dir) }) != "")
+    // the second entry's directory record pointed at the first's data
+    let cd = 0
+    for (i in 0..data.size() - 4) { if (data.get(i) == 80 && data.get(i + 1) == 75 && data.get(i + 2) == 1 && data.get(i + 3) == 2) { cd = i } }
+    let bad = data.slice(0, cd + 42)
+    bad.appendUintLE(0, 4)
+    bad.append(data.slice(cd + 46, data.size()))
+    assert(thrown(fn() { ZipReader.open(bad).extractTo(dir) }) != "")
+}
+
+test "serving a file many times does not keep its bytes (#39)" {
+    let path = Dir.temp() + "/grav-big-${OS.pid()}.bin"
+    new File(path).write(Str.repeat("z", 1 << 20))
+    let rss = fn() -> long => %{ ({ long long grav_a = 0, grav_b = 0; FILE* grav_f = fopen("/proc/self/statm", "r"); if (grav_f) { if (fscanf(grav_f, "%lld %lld", &grav_a, &grav_b) != 2) grav_b = 0; fclose(grav_f); } grav_b * 4096; }) %} as long
+    for (i in 0..20) { HttpResponse.file(path) }
+    let before = rss()
+    for (i in 0..300) { assertEq(HttpResponse.file(path).bodyBytes.size(), 1 << 20) }
+    assert(rss() - before < 64 * 1024 * 1024)
+    new File(path).delete()
+}
+
+test "the server counts trailers and reads dripped chunks in linear time (#81)" {
+    let s = echo()
+    let p = s.port()
+    let head = "POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n"
+    assertEq(status(p, head + Str.repeat("X-T: 1\r\n", 3) + "\r\n"), "1 200 POST /a abc")
+    assertEq(status(p, head + Str.repeat("X-T: 1\r\n", 3000) + "\r\n")[..6], "1 400 ")
+    let t = TcpStream.connect("127.0.0.1", p)
+    t.setTimeoutMs(10000)
+    t.write("POST /a HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked\r\n\r\n")
+    let t0 = Time.monotonicMs()
+    for (i in 0..4000) { t.write(Str.repeat("1\r\nq\r\n", 10)) }
+    t.write("0\r\n\r\n")
+    t.shutdownWrite()
+    let all = t.readAll()
+    t.close()
+    assert(Str.contains(all, "200 OK"))
+    assert(Time.monotonicMs() - t0 < 5000)
+    s.stop()
+}
+
+// A server that answers every connection with `reply`, over and over.
+fn flood(reply: string, times: int) -> TcpListener {
+    let l = TcpListener.bind("127.0.0.1", 0)
+    Thread.spawn(fn() {
+        try {
+            let c = l.accept()
+            c.setTimeoutMs(5000)
+            try { for (i in 0..times) { c.write(reply) } } catch (e: Exception) {}   // (the client hung up: the point)
+            c.close()
+        } catch (e: Exception) {}   // (closed before anyone came)
+    })
+    return l
+}
+
+test "the client refuses endless 1xx answers and bodies that decode past its limit (#80, #50)" {
+    let l = flood("HTTP/1.1 102 Processing\r\n\r\n", 100000)
+    let c = new HttpClient()
+    c.timeoutMs = 5000
+    assert(quick(fn() { assert(thrown(fn() { c.get("http://127.0.0.1:${l.port()}/") }) != "") }) < 3000)
+    l.close()
+    let s = new HttpServer()
+    let bomb = Compress.gzip(Bytes.fromString(Str.repeat("0", 4 << 20)))
+    s.get("/z", fn(req: HttpRequest) -> HttpResponse {
+        let r = HttpResponse.bytes("text/plain", bomb)
+        r.headers.set("Content-Encoding", "gzip")
+        return r
+    })
+    s.start(0)
+    let d = new HttpClient()
+    d.maxDecodedBytes = 1 << 20
+    assert(thrown(fn() { d.get("http://127.0.0.1:${s.port()}/z") }) != "")
+    d.maxDecodedBytes = 8 << 20
+    assertEq(d.get("http://127.0.0.1:${s.port()}/z").bodyBytes.size(), 4 << 20)
+    s.stop()
+}
+
+test "an SMTP reply of endless lines is refused (#79)" {
+    let l = flood("220-hello\r\n", 100000)
+    let m = new EmailMessage().from("a@b.c").to("d@e.f").subject("s").text("t")
+    let c = new SmtpClient("127.0.0.1", l.port()).withSecurity("none")
+    c.timeoutMs = 5000
+    assert(quick(fn() { assert(thrown(fn() { c.send(m) }) != "") }) < 3000)
+    l.close()
 }

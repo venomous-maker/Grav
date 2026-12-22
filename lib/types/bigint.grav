@@ -383,9 +383,15 @@ namespace std.types {
         static fn zero() -> BigInt { return BigInt.of(0); }
         static fn one() -> BigInt { return BigInt.of(1); }
         // Parses digits in `base` (2 to 36; an optional sign; '_' between digits allowed);
-        // ValueError when the text is not a number.
-        static fn parse(text: string, base: int = 10) -> BigInt {
+        // ValueError when the text is not a number, or has more than 10000 digits in a base
+        // that is not a power of two: converting from one takes time with the square of the
+        // digits, so text from outside could keep a thread busy for seconds (as Python's
+        // int() limit). parse(text, base, maxDigits) allows more.
+        static fn parse(text: string, base: int = 10) -> BigInt { return BigInt.parse(text, base, 10000); }
+        // parse, allowing at most `maxDigits` digits (in any base that is not a power of two).
+        static fn parse(text: string, base: int, maxDigits: int) -> BigInt {
             if (base < 2 || base > 36) { throw new ValueError("a base is 2 to 36, not ${base}"); }
+            if (BigInt.tooLong(text, base, maxDigits)) { throw new ValueError("a base-${base} integer of more than ${maxDigits} digits"); }
             let rd: uint* = null;
             let rn = 0;
             let rneg = 0;
@@ -395,13 +401,19 @@ namespace std.types {
         }
         // parse, or null when the text is not a number.
         static fn tryParse(text: string, base: int = 10) -> BigInt? {
-            if (base < 2 || base > 36) { return null; }
+            if (base < 2 || base > 36 || BigInt.tooLong(text, base, 10000)) { return null; }
             let rd: uint* = null;
             let rn = 0;
             let rneg = 0;
             let ok = %{ grav_big_parse(text, base, &rd, &rn, &rneg) %} as int;
             if (ok == 0) { return null; }
             return BigInt.wrap(rd, rn, rneg != 0);
+        }
+        // Whether `text` has more than `maxDigits` digits for a base that is not a power of two.
+        private static fn tooLong(text: string, base: int, maxDigits: int) -> bool {
+            if ((base & (base - 1)) == 0 || text.length <= maxDigits) { return false; }
+            let digits = %{ ({ long long grav_c = 0; for (const char* grav_p = text; *grav_p; grav_p++) if (*grav_p != '_' && *grav_p != '-' && *grav_p != '+' && *grav_p != ' ') grav_c++; grav_c; }) %} as long;
+            return digits > (maxDigits as long);
         }
         // n! (a product tree: fast for large n).
         static fn factorial(n: int) -> BigInt {
@@ -454,7 +466,8 @@ namespace std.types {
         }
         // The nearest double (infinity past its range).
         fn toDouble() -> double { return %{ grav_big_to_double(self->d, self->n, self->neg) %} as double; }
-        // Decimal digits.
+        // Decimal digits. (Time grows with the square of the digits: about a second for
+        // 200000, which a number built from outside input should not reach.)
         fn toString() -> string { return %{ grav_big_to_string(self->d, self->n, self->neg, 10) %} as string; }
         // Digits in `base` (2 to 36, lowercase letters).
         fn toString(base: int) -> string {

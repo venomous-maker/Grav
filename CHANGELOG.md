@@ -12,6 +12,55 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Security
+
+Fixes to eighteen reports by @Steiner-254. Small inputs could take seconds to minutes of
+CPU, or gigabytes of memory, to read:
+
+- `Markdown`: a line such as `#p` no longer loops forever (#27); link brackets, `<` and
+  autolinks are scanned within a budget in proportion to the text (#28), and quotes and
+  lists nest at most 32 deep (#38).
+- `Regex` searches in linear time: for a pattern on which the C library's matcher takes
+  time with the square of the text (`[ ]+$` over 64000 spaces took 19 seconds), an
+  automaton finds where the match starts in one pass, and the C library reads only the
+  match (#49).
+- `Unicode.nfc`/`nfd` sort a long run of combining marks by counting, not by insertion
+  (32000 marks took 11 seconds; 13 ms now) (#75).
+- `Diff` gives up on finding the shortest edit past a bound that grows with the texts,
+  so two unrelated texts no longer take quadratic time; ordinary diffs are unchanged (#25).
+- `JsonSchema` checks `uniqueItems` by hashing (#33), and the XML parser checks an
+  element's attributes for duplicates with a set past 16 of them (#32).
+- `BigInt.parse` and `tryParse` take at most 10000 digits in a base that is not a power
+  of two; `parse(text, base, maxDigits)` allows more (#24).
+- `Compress.gunzip`, `inflate`, `inflateRaw` and the Brotli and Zstd `decompress`
+  defaults stop at 64 MiB, down from 1 GiB; pass `maxBytes` or use the streaming readers
+  for more (#23). `HttpClient` decodes a compressed response to at most `maxDecodedBytes`
+  (64 MiB) (#50).
+- `Image.decode` and `Image.read` refuse a file that declares more than 67108864 pixels
+  before allocating; new overloads take `maxPixels` (#22).
+- `ZipReader.extractTo` writes at most `maxTotalBytes` (1 GiB) and `maxEntries` (10000),
+  and refuses entries that share their data (#71).
+- `HttpResponse.file` reads with the new `File.readBytes`, whose buffer is freed:
+  serving a file used to keep every copy it read (#39).
+- `HttpServer` resumes reading a chunked body where it stopped instead of from the
+  start of the request, so a body dripped in tiny chunks costs linear time, and takes at
+  most 64 trailer lines (as the client does) (#81).
+- `HttpClient` takes at most 16 informational (1xx) answers before the real one (#80).
+- `Http2Client` has a `maxResponseBytes` (512 MiB) and cancels a stream past it with a
+  `ResponseTooLargeError`; `GrpcClient` sets it from `maxMessageBytes` and reports
+  `RESOURCE_EXHAUSTED` without dropping the connection (#78).
+- `SmtpClient` refuses a reply of more than 100 lines (#79).
+
+Programs that decompress more than 64 MiB in one call, or parse decimal numbers of more
+than 10000 digits, now need to say so (`maxBytes`, `maxDigits`).
+
+### Added
+
+- `File.readBytes()` and `Bytes.adopt(pointer, size)`.
+- `HttpClient.maxDecodedBytes`, `Http2Client.maxResponseBytes`, `ResponseTooLargeError`,
+  `ZipReader.maxTotalBytes` and `maxEntries`, `Image.decode(data, maxPixels)`,
+  `Image.read(path, maxPixels)` and `BigInt.parse(text, base, maxDigits)`.
+
 ## 1.21.4 (2026-12-22)
 
 ### Security

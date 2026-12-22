@@ -15,6 +15,7 @@ import "../text/string.grav"
 import "../collections/array.grav"
 import "path.grav"
 import "../core/iter.grav"
+import "../data/bytes.grav"
 
 namespace std.io {
 
@@ -170,7 +171,22 @@ namespace std.io {
             return self.write(lines.isEmpty() ? body : body + "\n");
         }
 
-        // The whole file as raw bytes (NUL-safe); IOError when it cannot be read.
+        // The whole file as a Bytes buffer, which frees it with its last reference; IOError
+        // when it cannot be read, or holds more than the 2 GiB a Bytes can.
+        public fn readBytes() -> Bytes {
+            let data = %{ grav_file_read_bytes(self->path) %} as binary
+            if (%{ data.data == 0 %} as bool) { self.readFailed() }
+            if (%{ data.len > 2147483647 %} as bool) {
+                %{ free((void*)data.data); %};
+                throw new IOError("${self.path} holds more than the 2147483647 bytes a Bytes can")
+            }
+            let out = new Bytes()
+            out.adopt(%{ (unsigned char*)data.data %} as byte*, %{ (int)data.len %} as int)
+            return out
+        }
+        // The whole file as raw bytes (NUL-safe); IOError when it cannot be read. Nothing
+        // frees a `binary`: its memory stays for the rest of the program, so for a large
+        // file, or one read again and again (a server's), use readBytes().
         public fn readBinary() -> binary {
             let data = %{ grav_file_read_bytes(self->path) %} as binary
             if (%{ data.data == 0 %} as bool) { self.readFailed() }

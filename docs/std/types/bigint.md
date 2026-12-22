@@ -49,7 +49,9 @@ true
 - **Bits**: `shiftLeft`, `shiftRight` (rounding toward negative infinity, as `>>`),
   `bitLength`, `testBit`, and `and`, `or`, `xor` for non-negative values.
 - **Conversions**: `BigInt.of(long)`, `parse(text, base)` (bases 2 to 36, an optional
-  sign, `_` between digits), `tryParse`, `toString(base)`, `toHex`, `toLong` and
+  sign, `_` between digits; at most 10000 digits in a base that is not a power of two,
+  since converting them takes time with the square of their number: `parse(text, base,
+  maxDigits)` allows more), `tryParse`, `toString(base)`, `toHex`, `toLong` and
   `toInt` (an `ArithmeticError` when the value does not fit; `fitsLong()` asks first),
   and `toDouble`.
 - **Speed**: the digits are 32-bit limbs handled in C. Multiplication is schoolbook
@@ -74,7 +76,8 @@ An integer of any size.
 - `static fn of(v: long) -> BigInt` — The value of a long.
 - `static fn zero() -> BigInt` — 0 and 1.
 - `static fn one() -> BigInt`
-- `static fn parse(text: string, base: int = 10) -> BigInt` — Parses digits in `base` (2 to 36; an optional sign; '_' between digits allowed); ValueError when the text is not a number.
+- `static fn parse(text: string, base: int = 10) -> BigInt` — Parses digits in `base` (2 to 36; an optional sign; '_' between digits allowed); ValueError when the text is not a number, or has more than 10000 digits in a base that is not a power of two: converting from one takes time with the square of the digits, so text from outside could keep a thread busy for seconds (as Python's int() limit). parse(text, base, maxDigits) allows more.
+- `static fn parse(text: string, base: int, maxDigits: int) -> BigInt` — parse, allowing at most `maxDigits` digits (in any base that is not a power of two).
 - `static fn tryParse(text: string, base: int = 10) -> BigInt?` — parse, or null when the text is not a number.
 - `static fn factorial(n: int) -> BigInt` — n! (a product tree: fast for large n).
 - `static fn binomial(n: int, k: int) -> BigInt` — n choose k.
@@ -89,7 +92,7 @@ An integer of any size.
 - `fn toLong() -> long` — The value as a long; ArithmeticError when it does not fit.
 - `fn toInt() -> int` — The value as an int; ArithmeticError when it does not fit.
 - `fn toDouble() -> double` — The nearest double (infinity past its range).
-- `fn toString() -> string` — Decimal digits.
+- `fn toString() -> string` — Decimal digits. (Time grows with the square of the digits: about a second for 200000, which a number built from outside input should not reach.)
 - `fn toString(base: int) -> string` — Digits in `base` (2 to 36, lowercase letters).
 - `fn toHex() -> string` — Hex digits (no prefix; a '-' for negative values).
 - `fn bitLength() -> int` — The number of bits in the magnitude (0 for 0).

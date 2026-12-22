@@ -361,6 +361,9 @@ namespace std.net {
                 code = Format.toIntOr(line[..3], 0);
                 lines.push(line.length > 4 ? line[4..] : "");
                 if (line.length == 3 || line[3] != '-') { break; }
+                // (an EHLO reply has a line per extension, a few dozen at most; a server
+                // could send lines for ever)
+                if (lines.size() >= 100) { throw new NetError("an SMTP reply of more than 100 lines"); }
             }
             return new SmtpReply(code, Str.join(lines, "\n"));
         }

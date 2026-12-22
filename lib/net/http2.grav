@@ -300,9 +300,17 @@ namespace std.net {
         fn ok() -> bool { return self.status >= 200 && self.status < 300; }
     }
 
+    // A response body past the client's maxResponseBytes.
+    class ResponseTooLargeError extends NetError {
+        constructor(m: string) { super(m); }
+        // "ResponseTooLargeError".
+        public fn kind() -> string { return "ResponseTooLargeError"; }
+    }
+
     // A request in flight.
     class Http2Stream {
         public id: int
+        public tooLarge: bool = false
         public req: Http2Request
         public res: Http2Response = new Http2Response()
         public done: bool = false
@@ -331,6 +339,10 @@ namespace std.net {
         private blockFrames: int = 0              // frames of the header block so far
         // A User-Agent sent with each request ("" for none).
         public userAgent: string = "grav-http2"
+        // A response body larger than this many bytes fails its request with
+        // ResponseTooLargeError (and the stream is cancelled), as HttpClient's
+        // maxResponseBytes. 512 MiB by default.
+        public maxResponseBytes: int = 512 * 1024 * 1024
 
         // Opens a connection to "https://host[:port]" (TLS, ALPN "h2") or
         // "http://host[:port]" (cleartext, prior knowledge). `ctx` null: the
@@ -507,7 +519,16 @@ namespace std.net {
             let from = 0;
             let to = p.size();
             if ((flags & 8) != 0 && p.size() > 0) { from = 1; to -= p.get(0); }
-            if (st != null && to > from) { st.res.body.append(p.slice(from, to)); }
+            if (st != null && to > from && !st.done) {
+                if (st.res.body.size() > self.maxResponseBytes - (to - from)) {
+                    st.error = "the response is larger than ${self.maxResponseBytes} bytes";
+                    st.tooLarge = true;
+                    st.done = true;
+                    self.frame(3, 0, id, Http2Client.u32(8));   // RST_STREAM CANCEL
+                } else {
+                    st.res.body.append(p.slice(from, to));
+                }
+            }
             // what was read may be sent again: the windows open by as much
             if (p.size() > 0) {
                 self.frame(8, 0, 0, Http2Client.u32(p.size() as long));
@@ -593,6 +614,7 @@ namespace std.net {
         }
         private fn finish(st: Http2Stream) -> Http2Response {
             self.streams.remove(st.id);
+            if (st.tooLarge) { throw new ResponseTooLargeError("HTTP/2 " + st.req.method + " " + st.req.path + ": " + st.error); }
             if (st.error != "") { throw new NetError("HTTP/2 " + st.req.method + " " + st.req.path + ": " + st.error); }
             st.res.stream = st.id;
             return st.res;

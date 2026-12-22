@@ -748,6 +748,8 @@ namespace std.net {
             body.append(GrpcConn.u32(request.size() as long));
             body.append(request);
             try {
+                // (an answer is one message: no more of it is kept than that, and its frame)
+                self.h2.maxResponseBytes = self.maxMessageBytes > 2147483647 - 5 ? 2147483647 : self.maxMessageBytes + 5;
                 let res = self.h2.request(new Http2Request("POST", method, headers, body));
                 self.lastMetadata = res.headers;
                 let out = GrpcClient.unwrap(res, self.maxMessageBytes);
@@ -756,6 +758,11 @@ namespace std.net {
             } catch (e: GrpcError) {
                 if (span != null) { span.setAttribute("rpc.grpc.status_code", e.code); span.setError(e.describeStatus()); span.end(); }
                 throw e;
+            } catch (e: ResponseTooLargeError) {
+                // (the stream was cancelled; the connection is still good)
+                let g = new GrpcError(GrpcStatus.RESOURCE_EXHAUSTED, "the answer is larger than ${self.maxMessageBytes} bytes");
+                if (span != null) { span.setAttribute("rpc.grpc.status_code", g.code); span.setError(g.describeStatus()); span.end(); }
+                throw g;
             } catch (e: Exception) {
                 if (span != null) { span.recordError(e); span.end(); }
                 // the connection is in an unknown state: the next call makes a new one

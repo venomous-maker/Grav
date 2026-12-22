@@ -274,18 +274,19 @@ namespace std.data {
         static fn gzip(data: Bytes) -> Bytes { return Compress.pack(data, 6, 31); }
         // gzip at a level from 1 (fastest) to 9 (smallest); 0 stores without compressing.
         static fn gzip(data: Bytes, level: int) -> Bytes { return Compress.pack(data, level, 31); }
-        // The bytes of gzip (or zlib) data, at most 1 GiB; ValueError when corrupt.
-        static fn gunzip(data: Bytes) -> Bytes { return Compress.unpack(data, 47, 1 << 30); }
+        // The bytes of gzip (or zlib) data; ValueError when corrupt or past 64 MiB (a megabyte
+        // of zeros compresses to a kilobyte: for more, decompress(data, maxBytes)).
+        static fn gunzip(data: Bytes) -> Bytes { return Compress.unpack(data, 47, 1 << 26); }
         // zlib-compressed (the HTTP "deflate" format).
         static fn deflate(data: Bytes) -> Bytes { return Compress.pack(data, 6, 15); }
         // zlib at a level from 0 to 9.
         static fn deflate(data: Bytes, level: int) -> Bytes { return Compress.pack(data, level, 15); }
         // Raw deflate, with no header or checksum (as in zip files).
         static fn deflateRaw(data: Bytes) -> Bytes { return Compress.pack(data, 6, -15); }
-        // The bytes of zlib (or gzip) data.
-        static fn inflate(data: Bytes) -> Bytes { return Compress.unpack(data, 47, 1 << 30); }
-        // The bytes of raw deflate data.
-        static fn inflateRaw(data: Bytes) -> Bytes { return Compress.unpack(data, -15, 1 << 30); }
+        // The bytes of zlib (or gzip) data, at most 64 MiB (as gunzip).
+        static fn inflate(data: Bytes) -> Bytes { return Compress.unpack(data, 47, 1 << 26); }
+        // The bytes of raw deflate data, at most 64 MiB (as gunzip).
+        static fn inflateRaw(data: Bytes) -> Bytes { return Compress.unpack(data, -15, 1 << 26); }
         // Decompresses gzip, zlib or raw deflate data (whichever it is), producing
         // at most `maxBytes` bytes (ValueError beyond that).
         static fn decompress(data: Bytes, maxBytes: int) -> Bytes {
@@ -698,8 +699,8 @@ namespace std.data {
             return out;
         }
         // Decompresses; ValueError when the data is corrupt, or would come to
-        // more than `maxBytes` (1 GiB by default).
-        static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes {
+        // more than `maxBytes` (64 MiB by default).
+        static fn decompress(data: Bytes, maxBytes: int = 1 << 26) -> Bytes {
             Brotli.require();
             let p = data.rawData();
             let n = data.size();
@@ -748,8 +749,8 @@ namespace std.data {
             return out;
         }
         // Decompresses (several frames one after another too); ValueError when the
-        // data is corrupt, or would come to more than `maxBytes` (1 GiB by default).
-        static fn decompress(data: Bytes, maxBytes: int = 1 << 30) -> Bytes {
+        // data is corrupt, or would come to more than `maxBytes` (64 MiB by default).
+        static fn decompress(data: Bytes, maxBytes: int = 1 << 26) -> Bytes {
             Zstd.require();
             let p = data.rawData();
             let n = data.size();

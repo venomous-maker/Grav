@@ -588,16 +588,33 @@ namespace std.text {
             }
             grav_uni_decomp(&b, c, form & 1);
         }
-        /* combining marks into canonical order (stable, by class) */
-        for (size_t a = 1; a < b.n; a++) {
-            int cc = grav_uni_ccc(b.v[a]);
-            if (!cc) continue;
-            size_t k = a;
-            while (k > 0) {
-                int pc = grav_uni_ccc(b.v[k - 1]);
-                if (pc <= cc) break;
-                uint32_t t = b.v[k]; b.v[k] = b.v[k - 1]; b.v[k - 1] = t; k--;
+        /* combining marks into canonical order (stable, by class), a run of marks at a
+           time: a short run by insertion, a long one by counting its classes, so that a
+           run of thousands of marks costs time with its length, not its square */
+        for (size_t a = 0; a < b.n;) {
+            if (!grav_uni_ccc(b.v[a])) { a++; continue; }
+            size_t e = a + 1;
+            while (e < b.n && grav_uni_ccc(b.v[e])) e++;
+            size_t len = e - a;
+            if (len <= 8) {
+                for (size_t x = a + 1; x < e; x++) {
+                    int cc = grav_uni_ccc(b.v[x]);
+                    size_t k = x;
+                    while (k > a && grav_uni_ccc(b.v[k - 1]) > cc) { uint32_t t = b.v[k]; b.v[k] = b.v[k - 1]; b.v[k - 1] = t; k--; }
+                }
+            } else {
+                size_t count[257] = {0};
+                unsigned char* cls = (unsigned char*)malloc(len);
+                uint32_t* tmp = (uint32_t*)malloc(len * sizeof(uint32_t));
+                if (cls && tmp) {
+                    for (size_t x = 0; x < len; x++) { cls[x] = (unsigned char)grav_uni_ccc(b.v[a + x]); count[cls[x] + 1]++; }
+                    for (int c = 1; c < 257; c++) count[c] += count[c - 1];
+                    for (size_t x = 0; x < len; x++) tmp[count[cls[x]]++] = b.v[a + x];
+                    memcpy(b.v + a, tmp, len * sizeof(uint32_t));
+                }
+                free(cls); free(tmp);
             }
+            a = e;
         }
         if (form & 4) {                                                /* marks dropped (stripAccents) */
             size_t o = 0;
