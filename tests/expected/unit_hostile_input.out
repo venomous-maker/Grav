@@ -1,4 +1,4 @@
-running 31 tests
+running 32 tests
   ok    colliding keys do not slow a map down (issue #7)
   ok    a map nobody attacks keeps its order
   ok    a request's length is said once and one way (issues #9 to #12)
@@ -21,6 +21,7 @@ grav http: GET /boom: ValueError: password=hunter2 at /srv/app
   ok    a gRPC server outlives a full descriptor table (issue #82)
   ok    Markdown: a line of # cannot hang, nor nesting or open brackets take quadratic time (#27, #28, #38)
   ok    a regex search stays linear where the C library's is quadratic (#49)
+  ok    a regex whose repeated groups can match nothing still answers
   ok    canonical ordering of a long run of marks is not quadratic (#75)
   ok    diffing two unrelated texts is bounded (#25)
   ok    uniqueItems and XML attributes are checked by hashing (#32, #33)
@@ -32,4 +33,4 @@ grav http: GET /boom: ValueError: password=hunter2 at /srv/app
   ok    the server counts trailers and reads dripped chunks in linear time (#81)
   ok    the client refuses endless 1xx answers and bodies that decode past its limit (#80, #50)
   ok    an SMTP reply of endless lines is refused (#79)
-result: 31 passed, 0 failed
+result: 32 passed, 0 failed

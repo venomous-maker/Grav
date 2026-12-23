@@ -30,6 +30,14 @@ match starts with an automaton of its own, in one pass, and the C library then r
 only the match. (A pattern with a back reference, which no such automaton can follow,
 still uses the C library alone.)
 
+Groups are filled in by the C library too, except in a pattern that repeats something
+able to match nothing (`(a*)*`, `(x?)+`, `(([0-9]*)\.?)+`): there the C library's walk
+for the groups can loop forever, so Grav's own matcher fills them in, by the same rules
+(a repetition goes round as often as it can, alternatives are tried left to right, and an
+empty last round gives back what the group held before). On a few contrived patterns of
+that kind a group can come out differently from the C library's answer; the match itself
+never does.
+
 Matching never changes a `Regex`: compile a pattern once and share it, even
 between threads matching at the same time.
 

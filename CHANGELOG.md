@@ -51,6 +51,15 @@ CPU, or gigabytes of memory, to read:
   `RESOURCE_EXHAUSTED` without dropping the connection (#78).
 - `SmtpClient` refuses a reply of more than 100 lines (#79).
 
+### Fixed
+
+- `Regex`: a pattern that repeats something able to match nothing, with groups (such as
+  `(((([a-c]{0,})|([^a])*){0,})+)`), could hang inside glibc's `regexec`, which never
+  finished filling in the groups. For such patterns glibc now finds the whole match only,
+  and Grav's own matcher, in time linear in the match, fills in the groups by glibc's
+  rules. On a few contrived patterns a group can differ from what glibc gave; the match
+  itself and every other pattern's groups are unchanged.
+
 Programs that decompress more than 64 MiB in one call, or parse decimal numbers of more
 than 10000 digits, now need to say so (`maxBytes`, `maxDigits`).
 

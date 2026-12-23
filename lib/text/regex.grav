@@ -30,20 +30,24 @@ namespace std.text {
        none; regexec then starts there and fills in the groups. Patterns this does not model
        exactly (back references, GNU escapes, collating elements, some case-insensitive
        ranges) have no NFA and go to regexec alone, as before. */
-    enum { GR_CHAR, GR_EPS, GR_SPLIT, GR_BOL, GR_EOL, GR_MATCH };
+    /* GR_OPEN, GR_CLOSE: a group starts or ends here (set: its number; out2: 1 when it is
+       an optional repetition of that group, as glibc's opt_subexp); they read nothing */
+    enum { GR_CHAR, GR_EPS, GR_SPLIT, GR_BOL, GR_EOL, GR_MATCH, GR_OPEN, GR_CLOSE };
+    #define GR_EMPTY_STEP(t) ((t) == GR_EPS || (t) == GR_OPEN || (t) == GR_CLOSE)
     typedef struct { int type, out1, out2, set; } GrState;
     /* first: the bytes a match can begin with; empty: a match can begin with no byte at all
        (an empty match, or $); anchored: every match starts at the text's beginning (^...) */
     typedef struct { int n, cap; GrState* st; int nsets, setcap; unsigned char (*sets)[32]; int start;
                      unsigned char first[256]; int empty, anchored, eol;   /* eol: $ is reached reading nothing */
                      int* seed; int nseed; int risky;
-                     int* follow; int* followAt; } GrNfa;   /* follow[followAt[s]..followAt[s+1]): what CHAR state s leads to */
+                     int* follow; int* followAt; int groups;
+                     int loops; } GrNfa;   /* loops: groups, and a repetition of something that can match nothing (see gr_captures) */   /* follow[followAt[s]..followAt[s+1]): what CHAR state s leads to */
     /* seed: the byte-reading states the start reaches reading nothing (a new start's
        threads, worked out once); risky: a loop in the pattern reads a byte a match can
        begin with, the one shape on which regexec's search takes quadratic time (with
        none, each attempt ends within the pattern's length), so only then is the NFA run */
-    typedef struct { int kind, a, b, set, min, max; } GrNode;   /* kind: 0 set 1 cat 2 alt 3 repeat 4 bol 5 eol 6 empty */
-    typedef struct { const char* p; int i, n, icase, bad; GrNode* nodes; int nn, ncap; GrNfa* nfa; } GrParse;
+    typedef struct { int kind, a, b, set, min, max; } GrNode;   /* kind: 0 set 1 cat 2 alt 3 repeat 4 bol 5 eol 6 empty 7 group (b: its number) */
+    typedef struct { const char* p; int i, n, icase, bad; GrNode* nodes; int nn, ncap; GrNfa* nfa; int groups; } GrParse;
     #define GR_MAX_STATES 4096
 
     static int gr_node(GrParse* g, int kind, int a, int b) {
@@ -121,10 +125,11 @@ namespace std.text {
         int c = (unsigned char)g->p[g->i];
         if (c == '(') {
             g->i++;
+            int number = ++g->groups;   /* (numbered by their opening parentheses) */
             int r = (g->i < g->n && g->p[g->i] == ')') ? gr_node(g, 6, -1, -1) : gr_regex(g);
             if (g->i >= g->n || g->p[g->i] != ')') { g->bad = 1; return -1; }
             g->i++;
-            return r;
+            return gr_node(g, 7, r, number);
         }
         if (c == '*' || c == '+' || c == '?' || c == '{' || c == ')') { g->bad = 1; return -1; }
         /* (^ and $ elsewhere than the pattern's ends also match next to a newline the match
@@ -194,7 +199,7 @@ namespace std.text {
         return f->n++;
     }
     /* Compiles node x; *end is an empty state whose out1 is to be joined to what follows. */
-    static int gr_compile(GrParse* g, int x, int* end) {
+    static int gr_compile(GrParse* g, int x, int* end, int opt) {
         GrNfa* f = g->nfa;
         if (g->bad) return -1;
         GrNode nd = g->nodes[x];
@@ -203,9 +208,13 @@ namespace std.text {
         case 0: s = gr_state(f, GR_CHAR, nd.set); e = gr_state(f, GR_EPS, -1); if (s < 0 || e < 0) break; f->st[s].out1 = e; *end = e; return s;
         case 4: case 5: s = gr_state(f, nd.kind == 4 ? GR_BOL : GR_EOL, -1); e = gr_state(f, GR_EPS, -1); if (s < 0 || e < 0) break; f->st[s].out1 = e; *end = e; return s;
         case 6: e = gr_state(f, GR_EPS, -1); if (e < 0) break; *end = e; return e;
-        case 1: s1 = gr_compile(g, nd.a, &e1); s2 = gr_compile(g, nd.b, &e2); if (s1 < 0 || s2 < 0) break; f->st[e1].out1 = s2; *end = e2; return s1;
+        case 7:
+            s = gr_state(f, GR_OPEN, nd.b); s1 = gr_compile(g, nd.a, &e1, 0); e = gr_state(f, GR_CLOSE, nd.b);
+            if (s < 0 || s1 < 0 || e < 0) break;
+            f->st[s].out1 = s1; f->st[s].out2 = opt; f->st[e1].out1 = e; f->st[e].out2 = opt; *end = e; return s;
+        case 1: s1 = gr_compile(g, nd.a, &e1, 0); s2 = gr_compile(g, nd.b, &e2, 0); if (s1 < 0 || s2 < 0) break; f->st[e1].out1 = s2; *end = e2; return s1;
         case 2:
-            s1 = gr_compile(g, nd.a, &e1); s2 = gr_compile(g, nd.b, &e2);
+            s1 = gr_compile(g, nd.a, &e1, 0); s2 = gr_compile(g, nd.b, &e2, 0);
             s = gr_state(f, GR_SPLIT, -1); e = gr_state(f, GR_EPS, -1);
             if (s1 < 0 || s2 < 0 || s < 0 || e < 0) break;
             f->st[s].out1 = s1; f->st[s].out2 = s2; f->st[e1].out1 = e; f->st[e2].out1 = e; *end = e; return s;
@@ -213,19 +222,19 @@ namespace std.text {
             int first = gr_state(f, GR_EPS, -1), last = first;
             if (first < 0) break;
             for (int k = 0; k < nd.min; k++) {
-                s1 = gr_compile(g, nd.a, &e1); if (s1 < 0) { g->bad = 1; return -1; }
+                s1 = gr_compile(g, nd.a, &e1, 0); if (s1 < 0) { g->bad = 1; return -1; }
                 f->st[last].out1 = s1; last = e1;
             }
             if (nd.max < 0) {            /* x* after the copies */
                 s = gr_state(f, GR_SPLIT, -1); e = gr_state(f, GR_EPS, -1);
-                s1 = gr_compile(g, nd.a, &e1);
+                s1 = gr_compile(g, nd.a, &e1, 1);
                 if (s < 0 || e < 0 || s1 < 0) break;
                 f->st[last].out1 = s; f->st[s].out1 = s1; f->st[s].out2 = e; f->st[e1].out1 = s;
                 *end = e; return first;
             }
             e = gr_state(f, GR_EPS, -1); if (e < 0) break;
             for (int k = nd.min; k < nd.max; k++) {   /* (x(x(x)?)?)? */
-                s = gr_state(f, GR_SPLIT, -1); s1 = gr_compile(g, nd.a, &e1);
+                s = gr_state(f, GR_SPLIT, -1); s1 = gr_compile(g, nd.a, &e1, 1);
                 if (s < 0 || s1 < 0) { g->bad = 1; return -1; }
                 f->st[last].out1 = s; f->st[s].out1 = s1; f->st[s].out2 = e; last = e1;
             }
@@ -234,6 +243,18 @@ namespace std.text {
         }
         g->bad = 1; return -1;
     }
+    /* Whether node x can match without reading. */
+    static int gr_nullable(const GrParse* g, int x) {
+        const GrNode* nd = &g->nodes[x];
+        switch (nd->kind) {
+        case 0: return 0;
+        case 1: return gr_nullable(g, nd->a) && gr_nullable(g, nd->b);
+        case 2: return gr_nullable(g, nd->a) || gr_nullable(g, nd->b);
+        case 3: return nd->min == 0 || gr_nullable(g, nd->a);
+        case 7: return gr_nullable(g, nd->a);
+        default: return 1;   /* ^ $ () */
+        }
+    }
     static void gr_free(GrNfa* f) { if (f) { free(f->st); free(f->sets); free(f->seed); free(f->follow); free(f->followAt); free(f); } }
     static GrNfa* gr_build(const char* pat, int icase) {
         GrParse g; memset(&g, 0, sizeof g);
@@ -241,12 +262,16 @@ namespace std.text {
         g.nfa = (GrNfa*)calloc(1, sizeof(GrNfa));
         int root = gr_regex(&g);
         if (g.i != g.n) g.bad = 1;
-        int end = -1, start = (!g.bad && root >= 0) ? gr_compile(&g, root, &end) : -1;
+        int end = -1, start = (!g.bad && root >= 0) ? gr_compile(&g, root, &end, 0) : -1;
         int m = start >= 0 ? gr_state(g.nfa, GR_MATCH, -1) : -1;
+        if (!g.bad && g.groups > 0)
+            for (int k = 0; k < g.nn; k++)
+                if (g.nodes[k].kind == 3 && g.nodes[k].max != 1 && gr_nullable(&g, g.nodes[k].a)) { g.nfa->loops = 1; break; }
         free(g.nodes);
         if (g.bad || start < 0 || m < 0) { gr_free(g.nfa); return 0; }
         g.nfa->st[end].out1 = m;
         g.nfa->start = start;
+        g.nfa->groups = g.groups;
         /* what the start reaches without reading: its byte sets, or a match or $ (empty) */
         GrNfa* f = g.nfa;
         int* seen = (int*)calloc((size_t)f->n, sizeof(int));
@@ -258,7 +283,7 @@ namespace std.text {
             if (s < 0 || seen[s]) continue;
             seen[s] = 1;
             GrState* st = &f->st[s];
-            if (st->type == GR_EPS) stack[sp++] = st->out1;
+            if (GR_EMPTY_STEP(st->type)) stack[sp++] = st->out1;
             else if (st->type == GR_SPLIT) { stack[sp++] = st->out1; stack[sp++] = st->out2; }
             else if (st->type == GR_BOL) bol = 1;   /* (seeds and `first` serve later starts, where ^ cannot match) */
             else if (st->type == GR_CHAR) { for (int c = 0; c < 256; c++) if (gr_has(f->sets[st->set], c)) f->first[c] = 1; }
@@ -308,7 +333,7 @@ namespace std.text {
                     if (s < 0 || mk[s] == s0 + 1) continue;
                     mk[s] = s0 + 1;
                     GrState* st = &f->st[s];
-                    if (st->type == GR_EPS) stack[sp++] = st->out1;
+                    if (GR_EMPTY_STEP(st->type)) stack[sp++] = st->out1;
                     else if (st->type == GR_SPLIT) { stack[sp++] = st->out2; stack[sp++] = st->out1; }
                     else if (st->type == GR_CHAR || st->type == GR_MATCH) {
                         if (total == cap) { cap *= 2; if (cap > 65536) { ok = 0; break; } fl = (int*)realloc(fl, sizeof(int) * (size_t)cap); }
@@ -344,7 +369,7 @@ namespace std.text {
             mark[s] = gen;
             const GrState* st = &f->st[s];
             switch (st->type) {
-            case GR_EPS: stack[sp++] = st->out1; break;
+            case GR_EPS: case GR_OPEN: case GR_CLOSE: stack[sp++] = st->out1; break;
             case GR_SPLIT: stack[sp++] = st->out2; stack[sp++] = st->out1; break;   /* (out1 first) */
             case GR_BOL: if (i == 0 && bol) stack[sp++] = st->out1; break;
             case GR_EOL: if (i == n) stack[sp++] = st->out1; break;
@@ -401,6 +426,96 @@ namespace std.text {
         if (buf != local) free(buf);
         return best;
     }
+    /* The groups of the match [s, e): the path through the pattern regexec reports, found
+       without it. glibc fills in groups by walking the match again, and on some patterns
+       (`(((a{0,})|b*){0,})+` and others whose repeated parts can match nothing) that walk
+       never ends, whatever the text; asked for the whole match alone, it never walks.
+       This is a Pike VM over the match only, with glibc's rules: at a choice the earlier
+       way wins (a repetition goes round again before it stops, an alternative is tried
+       left to right) among the ways that end at e; a repetition that comes back round
+       having read nothing stops; and a group that closes having read nothing, as an
+       optional repetition that already matched, takes back every group to what they were
+       when it last closed having read something (update_regs in glibc's regexec.c).
+       glibc's walk follows these rules only in part (it also weighs which ways can still
+       reach the end), so on such patterns a group can come out otherwise than regexec
+       would have put it; the whole match is always regexec's.
+       Each thread carries cur[2S] (groups now) and prev[2S] (at that last close). */
+    static void gr_cap_closure(const GrNfa* f, int s0, const int* c0, int i, int n, int bol, int S,
+                               int* list, int* lcaps, int* cnt, int* mark, int gen, int* stk, int* stkcaps, int* cur) {
+        int W = 4 * S, sp = 0;
+        stk[0] = s0; memcpy(stkcaps, c0, sizeof(int) * (size_t)W); sp = 1;
+        while (sp > 0) {
+            sp--;
+            int s = stk[sp];
+            memcpy(cur, stkcaps + (size_t)sp * W, sizeof(int) * (size_t)W);
+            while (s >= 0) {
+                const GrState* st = &f->st[s];
+                if (mark[s] == gen) {   /* back round a repetition having read nothing: on out of it */
+                    s = st->type == GR_SPLIT ? st->out2 : -1;
+                    if (s >= 0 && mark[s] == gen) s = -1;
+                    continue;
+                }
+                mark[s] = gen;
+                int g = st->set;
+                switch (st->type) {
+                case GR_EPS: s = st->out1; break;
+                case GR_SPLIT:
+                    stk[sp] = st->out2; memcpy(stkcaps + (size_t)sp * W, cur, sizeof(int) * (size_t)W); sp++;
+                    s = st->out1; break;
+                case GR_BOL: s = (i == 0 && bol) ? st->out1 : -1; break;
+                case GR_EOL: s = i == n ? st->out1 : -1; break;
+                case GR_OPEN:
+                    if (g < S) { cur[2 * g] = i; cur[2 * g + 1] = -1; }
+                    s = st->out1; break;
+                case GR_CLOSE:
+                    if (g < S) {
+                        if (cur[2 * g] < i) { cur[2 * g + 1] = i; memcpy(cur + 2 * S, cur, sizeof(int) * 2 * (size_t)S); }
+                        else if (st->out2 && cur[2 * S + 2 * g] != -1) memcpy(cur, cur + 2 * S, sizeof(int) * 2 * (size_t)S);
+                        else cur[2 * g + 1] = i;
+                    }
+                    s = st->out1; break;
+                default:   /* GR_CHAR, GR_MATCH: a thread */
+                    list[*cnt] = s; memcpy(lcaps + (size_t)*cnt * W, cur, sizeof(int) * (size_t)W); (*cnt)++;
+                    s = -1;
+                }
+            }
+        }
+    }
+    /* Fills out[2g], out[2g+1] for the groups g >= 1 of the match [s, e) of `text` (n bytes;
+       bol: ^ may match at 0). Returns 0 if no way through the pattern ends at e. */
+    static int gr_captures(const GrNfa* f, const char* text, int s, int e, int n, int bol, int* out) {
+        int S = f->groups + 1 < GRAV_RE_SLOTS ? f->groups + 1 : GRAV_RE_SLOTS, W = 4 * S, m = f->n;
+        size_t ints = (size_t)m * 2 /* lists */ + (size_t)m * 2 * W /* their groups */ + (size_t)m /* mark */
+                    + (size_t)(2 * m + 2) * (1 + W) /* stack */ + 2 * (size_t)W;
+        int* buf = (int*)malloc(sizeof(int) * ints);
+        if (!buf) return 0;
+        int *cl = buf, *nl = cl + m, *cc = nl + m, *nc = cc + (size_t)m * W, *mark = nc + (size_t)m * W;
+        int *stk = mark + m, *stkcaps = stk + 2 * m + 2, *cur = stkcaps + (size_t)(2 * m + 2) * W, *init = cur + W;
+        for (int k = 0; k < m; k++) mark[k] = -1;
+        for (int k = 0; k < W; k++) init[k] = -1;
+        int ccount = 0, ncount = 0, gen = 0, found = 0;
+        gr_cap_closure(f, f->start, init, s, n, bol, S, cl, cc, &ccount, mark, gen, stk, stkcaps, cur);
+        for (int i = s;; i++) {
+            if (i == e) {
+                for (int k = 0; k < ccount; k++) if (f->st[cl[k]].type == GR_MATCH) {
+                    for (int g = 1; g < S; g++) { out[2 * g] = cc[(size_t)k * W + 2 * g]; out[2 * g + 1] = cc[(size_t)k * W + 2 * g + 1]; }
+                    found = 1; break;
+                }
+                break;
+            }
+            int c = (unsigned char)text[i];
+            gen++; ncount = 0;
+            for (int k = 0; k < ccount; k++) {
+                const GrState* st = &f->st[cl[k]];
+                if (st->type == GR_CHAR && gr_has(f->sets[st->set], c))
+                    gr_cap_closure(f, st->out1, cc + (size_t)k * W, i + 1, n, bol, S, nl, nc, &ncount, mark, gen, stk, stkcaps, cur);
+            }
+            int* t = cl; cl = nl; nl = t; t = cc; cc = nc; nc = t; ccount = ncount;
+            if (ccount == 0) break;
+        }
+        free(buf);
+        return found;
+    }
     typedef struct { regex_t re; GrNfa* nfa; } GravRe;   /* (re first: a GravRe* is a regex_t*) */
 
     /* Compiles `pat`; on failure returns 0 and writes the reason into `err` (a counted string). */
@@ -434,7 +549,16 @@ namespace std.text {
         }
         m[0].rm_so = at;
         m[0].rm_eo = (regoff_t)n;
-        if (regexec((regex_t*)re, s, GRAV_RE_SLOTS, m, REG_STARTEND | (from > 0 ? REG_NOTBOL : 0)) != 0) return 0;
+        /* Where regexec's walk for the groups could loop forever, it finds the whole match
+           only, and gr_captures the groups (see there) */
+        int own = nfa && nfa->loops;
+        if (regexec((regex_t*)re, s, own ? 1 : GRAV_RE_SLOTS, m, REG_STARTEND | (from > 0 ? REG_NOTBOL : 0)) != 0) return 0;
+        if (own) {
+            for (int i = 0; i < 2 * GRAV_RE_SLOTS; i++) out[i] = -1;
+            out[0] = (int)m[0].rm_so; out[1] = (int)m[0].rm_eo;
+            gr_captures(nfa, s, out[0], out[1], n, from == 0, out);
+            return 1;
+        }
         for (int i = 0; i < GRAV_RE_SLOTS; i++) {
             out[2 * i] = m[i].rm_so < 0 ? -1 : (int)m[i].rm_so;
             out[2 * i + 1] = m[i].rm_eo < 0 ? -1 : (int)m[i].rm_eo;
