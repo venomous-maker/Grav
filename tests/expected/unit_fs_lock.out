@@ -1,0 +1,7 @@
+running 5 tests
+  ok    replace writes the whole file with only its owner's bits, over one that was there
+  ok    replace puts a file in place of a link, and never writes through it
+  ok    isOwned: a regular file of this user, not a folder or nothing
+  ok    one holder of a lock at a time, and the next gets it once it is released
+  ok    a lock that cannot be opened is refused at once, without waiting
+result: 5 passed, 0 failed

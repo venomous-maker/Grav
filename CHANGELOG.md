@@ -12,6 +12,16 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Added
+
+- `File.replace(data, mode)` replaces a file whole: a new file beside it (never one
+  that was there, never through a link, with its permission bits from the start) is
+  renamed over it, so a reader sees the old contents or the new, never part of either.
+  `File.isOwned()` says whether a path is a regular file of this user, before trusting
+  one in a shared folder. `FileLock.tryAcquire` and `acquire(path, waitMs)` hold an
+  exclusive lock across processes (flock), released by `release()` or when the lock
+  is dropped.
+
 ### Security
 
 Fixes to eighteen reports by @Steiner-254, where a value at the edge of its type, a

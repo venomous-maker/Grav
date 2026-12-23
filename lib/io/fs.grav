@@ -549,7 +549,6 @@ namespace std.io {
         }
     }
 
-    // Writes a file piece by piece through a buffer: for large or incremental output.
     // An exclusive lock that processes on this machine share, held on a file (created if
     // needed, readable by this user only): one process at a time gets past acquire.
     // Released by release(), or when it is no longer referenced, or when the process ends.
@@ -588,6 +587,7 @@ namespace std.io {
         }
     }
 
+    // Writes a file piece by piece through a buffer: for large or incremental output.
     class FileWriter {
         private f: byte*
         // The path being written.

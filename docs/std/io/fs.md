@@ -167,9 +167,9 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn append(data: string) -> bool` — Adds `data` at the end of the file (creating it); whether it worked.
 - `fn mode() -> int` — The file's permission bits (such as 0o644), or -1 when it does not exist.
 - `fn setMode(mode: int) -> bool` — Sets the file's permission bits (0o600, 0o644...); whether it worked.
-- `fn replace(data: string, mode: int) -> bool` — Replaces the contents whole, with permission bits `mode` from the start: written to a new file beside it, then renamed over it, so another process reading it at the same moment sees the old contents or the new, never part. Never follows a link, never reuses a file that was there; whether it worked.
-- `fn replace(data: string) -> bool` — replace, with bits only this user reads (0o600).
-- `fn isOwned() -> bool` — Whether it is a regular file (not a link to one) owned by this process's user: before trusting what is in a file kept where others can write.
+- `fn replace(data: string, mode: int) -> bool` — Replaces the contents whole, with permission bits `mode` (0o600: only this user) from the start: written to a new file beside it, then renamed over it, so another process reading it at the same moment sees the old contents or the new, never part. Never follows a link, never reuses a file that was there; whether it worked.
+- `fn replace(data: string) -> bool` — replace, with the usual bits for a file only this user reads (0o600).
+- `fn isOwned() -> bool` — Whether it is a regular file (not a link to one) owned by this process's user: before trusting what is in a file kept where others can write, such as the temporary folder.
 - `fn writeLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn appendLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn readLines() -> Array<string>` — Lines of the file (handles \n and \r\n); IOError when it cannot be read.
@@ -266,7 +266,17 @@ The files under a directory, recursively, found as they are asked for (see Dir.f
 
 ### class FileLock
 
-An exclusive lock that processes on this machine share, held on a file (created if needed, readable by this user only). Released by `release()`, when it is no longer referenced, or when the process ends.
+An exclusive lock that processes on this machine share, held on a file (created if
+needed, readable by this user only): one process at a time gets past acquire.
+Released by release(), or when it is no longer referenced, or when the process ends.
+
+  let lock = FileLock.acquire("/var/run/app/token.lock", 10000)
+  try { ... } finally { if (lock != null) { lock.release() } }
+
+**Static members**
+
+- `static fn tryAcquire(path: string) -> FileLock?` — The lock if no other process holds it; null at once when one does, or when the file cannot be opened (a folder that cannot be written, or a link).
+- `static fn acquire(path: string, waitMs: long) -> FileLock?` — Waits up to `waitMs` for the lock; null when the time runs out, and at once when the file cannot be opened (no point waiting: callers usually go on without the lock).
 
 **Fields**
 
@@ -274,8 +284,6 @@ An exclusive lock that processes on this machine share, held on a file (created 
 
 **Methods**
 
-- `static fn tryAcquire(path: string) -> FileLock?` — The lock if no other process holds it; null at once when one does, or when the file cannot be opened.
-- `static fn acquire(path: string, waitMs: long) -> FileLock?` — Waits up to `waitMs`; null when the time runs out, and at once when the file cannot be opened.
 - `fn held() -> bool` — Whether it is still held by this one.
 - `fn release()` — Lets the next process have it; again does nothing.
 
