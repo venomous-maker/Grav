@@ -1,0 +1,69 @@
+// File.replace, File.isOwned and FileLock: replacing a file whole and privately, trusting only
+// one's own regular files, and one process at a time past a lock.
+import "std"
+
+fn place(name: string) -> string {
+    let dir = Dir.temp() + "/grav_fs_lock_" + str(Process.pid())
+    Dir.create(dir)
+    return dir + "/" + name
+}
+
+test "replace writes the whole file with only its owner's bits, over one that was there" {
+    let p = place("token.json")
+    let f = new File(p)
+    assertEq(f.write("old", 0o644), true)
+    assertEq(f.replace("{\"token\":\"abc\"}"), true)
+    assertEq(f.read(), "{\"token\":\"abc\"}")
+    assertEq(f.mode(), 0o600)
+    assertEq(f.replace("public", 0o644), true)
+    assertEq(f.mode(), 0o644)
+    // nothing left beside it
+    assertEq(Dir.list(Path.dirname(p)).filter(fn(n: string) -> bool { return Str.endsWith(n, ".tmp") }).size(), 0)
+}
+
+test "replace puts a file in place of a link, and never writes through it" {
+    let target = place("elsewhere.txt")
+    let link = place("link.txt")
+    new File(target).write("theirs")
+    assertEq(Process.exec("ln -sf " + target + " " + link), 0)
+    assertEq(new File(link).isOwned(), false)
+    assertEq(new File(link).replace("mine"), true)
+    assertEq(new File(target).read(), "theirs")
+    assertEq(Dir.isLink(link), false)
+    assertEq(new File(link).isOwned(), true)
+}
+
+test "isOwned: a regular file of this user, not a folder or nothing" {
+    let p = place("own.txt")
+    new File(p).write("x")
+    assertEq(new File(p).isOwned(), true)
+    assertEq(new File(Path.dirname(p)).isOwned(), false)
+    assertEq(new File(place("missing.txt")).isOwned(), false)
+}
+
+test "one holder of a lock at a time, and the next gets it once it is released" {
+    let p = place("work.lock")
+    let first = FileLock.tryAcquire(p)
+    assertEq(first != null && first!.held(), true)
+    assertEq(new File(p).mode(), 0o600)
+    // another process cannot have it while this one holds it
+    let probe = "flock -n " + p + " true"
+    assertEq(Process.exec(probe) != 0, true)
+    let t0 = Time.monotonicMs()
+    // (and neither can a second open of it here)
+    assertEq(FileLock.acquire(p, 200) == null, true)
+    first!.release()
+    assertEq(first!.held(), false)
+    first!.release()
+    assertEq(Process.exec(probe), 0)
+    let again = FileLock.acquire(p, 1000)
+    assertEq(again != null, true)
+    again!.release()
+    assertEq(Time.monotonicMs() - t0 < 5000, true)
+}
+
+test "a lock that cannot be opened is refused at once, without waiting" {
+    let t0 = Time.monotonicMs()
+    assertEq(FileLock.acquire("/proc/no_such_folder/x.lock", 5000) == null, true)
+    assertEq(Time.monotonicMs() - t0 < 1000, true)
+}
