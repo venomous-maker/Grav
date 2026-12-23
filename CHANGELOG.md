@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.21.7 (2026-12-24)
+
 ### Added
 
 - `File.replace(data, mode)` replaces a file whole: a new file beside it (never one
