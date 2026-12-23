@@ -46,6 +46,9 @@ a%20b%2Fc /a%20b/c
   `decodePath` (leaves `+` alone).
 - **Queries:** `buildQuery(map)` (sorted, encoded), `parseQuery(text)`,
   `parseQueryAll(text)` for repeated names, `pairs(text)` in order.
+- A scheme is only at the start (a letter, then letters, digits, `+`, `-`, `.`, then
+  `://`): `//evil.example/?x=http://good.example` is on `evil.example`, and
+  `resolve("/login?next=http://x/")` is a path on the same host, as browsers read them.
 - `Url.parse` throws `ValueError` for a URL without a host or with a bad port;
   `Url.isValid(text)` checks first. `Url.defaultPort(scheme)` knows http, https,
   ws, wss, ftp, smtp and smtps.

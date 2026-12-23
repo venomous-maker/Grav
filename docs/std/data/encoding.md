@@ -54,6 +54,13 @@ bña
   `decodeBytes`, which returns [`Bytes`](bytes.md).
 - `Utf8.codePoints` gives -1 for a byte sequence that is not valid UTF-8, and
   `Utf8.isValid` checks a whole string.
+- UTF-8 is strict (RFC 3629): an overlong form (`C0 AF` for `/`), a surrogate or a
+  value past U+10FFFF is invalid, never a second spelling of another character, so
+  text that passed a check on its bytes cannot turn into `/` or `<` when decoded or
+  [normalized](../text/unicode.md) later.
+- `Base64.decodeBytesUrlStrict` reads only canonical URL-safe Base64 (no padding,
+  whitespace or spare bits), for formats where one value must have one spelling,
+  such as [JWTs](jwt.md).
 
 ## Base32
 
@@ -78,6 +85,7 @@ Base64: binary data as text (RFC 4648), standard or URL-safe.
 - `static fn encodeBytesUrl(b: Bytes) -> string` — Raw bytes as URL- and filename-safe Base64 (- and _, no padding), as JWTs and JWKs write them.
 - `static fn decode(s: string) -> string` — The text that Base64 `s` encodes (standard or URL-safe; padding and whitespace optional); ValueError when `s` is not Base64. Use decodeBytes for binary data.
 - `static fn decodeBytes(s: string) -> Bytes` — The bytes that Base64 `s` encodes; ValueError when `s` is not Base64.
+- `static fn decodeBytesUrlStrict(s: string) -> Bytes` — The bytes that canonical URL-safe Base64 `s` encodes: only A-Z a-z 0-9 - _, no padding, no whitespace and zero unused bits, so each byte string has exactly one encoding (as JWTs need); ValueError otherwise.
 - `static fn isValid(s: string) -> bool` — Whether `s` is valid Base64.
 
 ### class Base32
@@ -115,7 +123,7 @@ UTF-8 text by character (code point) rather than by byte.
 - `static fn codePoints(s: string) -> Array<int>` — The Unicode code point of each character (-1 for an invalid byte sequence).
 - `static fn fromCodePoint(cp: int) -> string` — The one-character string for a code point (U+FFFD for an invalid one).
 - `static fn fromCodePoints(cps: Array<int>) -> string` — The string made of these code points.
-- `static fn isValid(s: string) -> bool` — Whether `s` is well-formed UTF-8.
+- `static fn isValid(s: string) -> bool` — Whether `s` is well-formed UTF-8 (RFC 3629: no overlong forms, surrogates or values past U+10FFFF).
 - `static fn slice(s: string, start: int, end: int) -> string` — The characters from index `start` up to (not including) `end`, counted in characters.
 - `static fn reverse(s: string) -> string` — The characters in reverse order (unlike Str.reverse, which reverses bytes).
 

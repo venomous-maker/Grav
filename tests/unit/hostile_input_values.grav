@@ -1,0 +1,247 @@
+// Values chosen to hurt a program: numbers at the edge of their type, second spellings
+// of text, and parser disagreements. Each test is an attack that worked before (issues
+// #85 to #102).
+import "std"
+import "std/net"
+import "std/data"
+import "std/text"
+
+fn err(f: fn()) -> string { try { f() } catch (e: Exception) { return e.message() } return "no error" }
+
+// Sends raw bytes to a test server and returns the whole response.
+fn rawAll(s: HttpServer, raw: string) -> string {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.write(raw)
+    t.shutdownWrite()
+    let all = t.readAll()
+    t.close()
+    return all
+}
+
+fn hex(h: string) -> string { return Bytes.fromHex(h).toString() }
+
+test "a quoted header parameter may hold ';' and escapes (issue #85)" {
+    assertEq(Headers.param("form-data; name=\"a; filename=evil.php\"", "name"), "a; filename=evil.php")
+    assertEq(Headers.param("form-data; name=\"a; filename=evil.php\"", "filename"), "")
+    assertEq(Headers.param("form-data; name=\"f\"; filename=\"report; final.pdf\"", "filename"), "report; final.pdf")
+    assertEq(Headers.param("form-data; name=\"q\\\"x\"", "name"), "q\"x")
+    assertEq(Headers.param("multipart/form-data; boundary=\"a;b\"", "boundary"), "a;b")
+    assertEq(Headers.param("text/html; Charset = utf-8 ", "charset"), "utf-8")
+    assertEq(Headers.param("text/html", "charset"), "")
+    let s = new HttpServer()
+    s.post("/up", fn(req: HttpRequest) -> HttpResponse {
+        let out = new StringBuilder()
+        for (p in req.parts()) { out.append("[${p.name}|${p.filename}|${p.isFile()}]") }
+        return HttpResponse.text(out.toString())
+    })
+    s.start(0)
+    let body = "--a;b\r\nContent-Disposition: form-data; name=\"a; filename=evil.php\"\r\n\r\nv\r\n" +
+               "--a;b\r\nContent-Disposition: form-data; name=\"f\"; filename=\"report; final.pdf\"\r\n\r\nPDF\r\n--a;b--\r\n"
+    let res = rawAll(s, "POST /up HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=\"a;b\"\r\nContent-Length: ${body.length}\r\n\r\n" + body)
+    s.stop()
+    assert(Str.endsWith(res, "[a; filename=evil.php||false][f|report; final.pdf|true]"))
+}
+
+test "every answer of a named-origin CORS policy says Vary: Origin (issue #86)" {
+    let s = new HttpServer()
+    s.cors(Cors.allowOrigins(["https://app.example.com"]))
+    s.get("/p", fn(req: HttpRequest) => HttpResponse.text("42").cacheControl("public, max-age=300"))
+    s.start(0)
+    let ask = "GET /p HTTP/1.1\r\nHost: x\r\nConnection: close\r\n"
+    for (origin in ["", "Origin: https://evil.example\r\n", "Origin: https://app.example.com\r\n"]) {
+        let res = rawAll(s, ask + origin + "\r\n")
+        assertEq(Str.count(res, "\r\nVary: Origin\r\n"), 1)
+        assertEq(Str.contains(res, "Access-Control-Allow-Origin"), Str.contains(origin, "app.example.com"))
+    }
+    let pre = rawAll(s, "OPTIONS /p HTTP/1.1\r\nHost: x\r\nConnection: close\r\nOrigin: https://evil.example\r\nAccess-Control-Request-Method: PUT\r\n\r\n")
+    assert(Str.contains(pre, "Vary: Origin"))
+    assert(!Str.contains(pre, "Access-Control-Allow-Origin"))
+    s.stop()
+}
+
+fn countTo(lo: int, hi: int, st: int, inclusive: bool) -> int {
+    let c = 0
+    if (inclusive) { for (i in lo..=hi step st) { c += 1; if (c > 1000) { break } } }
+    else { for (i in lo..hi step st) { c += 1; if (c > 1000) { break } } }
+    return c
+}
+
+test "a range loop ends at a bound or step near the type's limit (issue #87)" {
+    let max = 2147483647
+    let min = -2147483647 - 1
+    assertEq(countTo(0, max, 1000000000, false), 3)
+    assertEq(countTo(0, max, 1000000000, true), 3)
+    assertEq(countTo(max - 2, max, 1, true), 3)
+    assertEq(countTo(min + 2, min, -1, true), 3)
+    assertEq(countTo(max, min, -1000000000, true), 5)
+    assertEq(countTo(min, max, max, true), 3)
+    let n = 0
+    for (i in max - 3..=max) { n += 1 }
+    assertEq(n, 4)
+    let lmax: long = 9223372036854775807
+    let m = 0
+    for (i in lmax - 2..=lmax) { m += 1 }
+    for (i in 0..lmax step 4611686018427387904) { m += 1 }
+    assertEq(m, 5)
+    // ordinary ranges are unchanged
+    assertEq(countTo(0, 10, 3, false), 4)
+    assertEq(countTo(0, 9, 3, true), 4)
+    assertEq(countTo(10, 0, -3, true), 4)
+    assertEq(countTo(5, 5, 1, true), 1)
+    assertEq(countTo(6, 5, 1, true), 0)
+    let seen = ""
+    for (i in 1..=9 step 2) { if (i == 5) { continue } seen = seen + "${i}" }
+    assertEq(seen, "1379")
+    let moved = ""
+    for (i in 0..=10 step 2) { moved = moved + "${i} "; if (i == 4) { i = 9 } }
+    assertEq(moved, "0 2 4 ")
+    assertEq(err(fn() { countTo(0, 10, 0, false) }), "a range's step cannot be 0")
+}
+
+test "a JWT has one spelling: padding, spaces and spare bits are refused (issue #88)" {
+    let key = JwtKey.hmac(Bytes.fromString("0123456789abcdef0123456789abcdef"))
+    let token = Jwt.sign(Json.parse("{\"sub\":\"mallory\",\"exp\":4102444800}"), key)
+    assertEq(Jwt.verify(token, key).getString("sub", ""), "mallory")
+    let n = token.length
+    for (t in [token + "=", token[..n - 6] + " " + token[n - 6..], token[..n - 6] + "\t" + token[n - 6..], token[..n - 1] + "+"]) {
+        assertEq(err(fn() { Jwt.verify(t, key) }), "a JWT's parts are Base64 JSON")
+    }
+    let others = 0
+    for (c in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") {
+        let t = token[..n - 1] + c
+        if (t != token && err(fn() { Jwt.verify(t, key) }) == "no error") { others += 1 }
+    }
+    assertEq(others, 0)
+    assertEq(Base64.decodeBytesUrlStrict("aGk").toString(), "hi")
+    assertEq(err(fn() { Base64.decodeBytesUrlStrict("aGl") }), "not canonical URL-safe Base64")
+    assertEq(err(fn() { Base64.decodeBytesUrlStrict("aGk=") }), "not canonical URL-safe Base64")
+}
+
+test "Decimal division and rounding round once and never overflow (issues #89, #90)" {
+    assertEq(str(Decimal.parse("0.6").div(Decimal.parse("2"), 0)), "0")
+    assertEq(str(Decimal.parse("0.5").div(Decimal.parse("2"), 0)), "0")
+    assertEq(str(Decimal.parse("1000.60").div(Decimal.parse("2"), 0)), "500")
+    assertEq(str(Decimal.parse("0.17").div(Decimal.parse("0.4"), 0)), "0")
+    assertEq(str(Decimal.parse("1.0").div(Decimal.parse("2"), 0)), "1")
+    assertEq(str(Decimal.parse("-1.0").div(Decimal.parse("2"), 0)), "-1")
+    assertEq(str(Decimal.parse("10").div(Decimal.parse("3"), 2)), "3.33")
+    let a = Decimal.parse("0.99999999999999999999999999999999999999")
+    assertEq(str(a.round(0)), "1")
+    assertEq(str(a.negate().round(0)), "-1")
+    assertEq(str(Decimal.parse("2.5").round(0)), "3")
+    assertEq(str(Decimal.parse("2.4999").round(0)), "2")
+}
+
+test "Math's integer functions end and are exact for every long (issues #91 to #94)" {
+    assertEq(Math.isPrime(9223372036854775783), true)
+    assertEq(Math.isPrime(9223372036854775807), false)
+    assertEq(Math.isPrime(4611686018427387847), true)
+    assertEq(Math.isPrime(1), false)
+    assertEq(Math.isPrime(2), true)
+    let primes = 0
+    for (i in 0..10000) { if (Math.isPrime(i)) { primes += 1 } }
+    assertEq(primes, 1229)
+    assertEq(str(Math.primeFactors(9223372036854775783)), "[9223372036854775783]")
+    assertEq(str(Math.primeFactors(9223371994482243049)), "[3037000493, 3037000493]")
+    assertEq(str(Math.primeFactors(9223372036854775807)), "[7, 7, 73, 127, 337, 92737, 649657]")
+    assertEq(str(Math.primeFactors(-12)), "[2, 2, 3]")
+    assertEq(Math.primeFactors(1).size(), 0)
+    assertEq(Math.isqrt(9223372030926249000), 3037000498)
+    assertEq(Math.isqrt(9223372030926249001), 3037000499)
+    assertEq(Math.isqrt(9223372036854775807), 3037000499)
+    assertEq(Math.isqrt(15), 3)
+    assertEq(Math.isqrt(16), 4)
+    assertEq(Math.nextPowerOfTwo(4611686018427387904), 4611686018427387904)
+    assertEq(Math.nextPowerOfTwo(5), 8)
+    assertEq(Math.nextPowerOfTwo(1), 1)
+    assertEq(err(fn() { Math.nextPowerOfTwo(4611686018427387905) }), "Math.nextPowerOfTwo: no power of two >= 4611686018427387905 fits in a long")
+    assertEq(err(fn() { Math.abs(-2147483647 - 1) }), "Math.abs: the absolute value of -2147483648 does not fit in an int")
+    assertEq(err(fn() { Integer.abs(-2147483647 - 1) }), "Math.abs: the absolute value of -2147483648 does not fit in an int")
+    let lmin: long = -9223372036854775807 - 1
+    assertEq(err(fn() { Math.abs(lmin) }), "Math.abs: the absolute value of -9223372036854775808 does not fit in a long")
+    assertEq(Math.abs(-5), 5)
+    assertEq(Math.abs(-2147483647), 2147483647)
+}
+
+test "an IP address is the whole text: no zone on IPv4, no brackets, no spaces (issue #95)" {
+    for (bad in [" 1.2.3.4", "1.2.3.4 ", "1.2.3.4\t", "1.2.3.4%eth0", "1.2.3.4%zzz", "127.0.0.1%.example.com", "[1.2.3.4]", "8.8.8.8%25@127.0.0.1:9000", "01.2.3.4", "fe80::1%", "fe80::1%a@b"]) {
+        assertEq(IpAddress.isValid(bad), false)
+    }
+    for (good in ["1.2.3.4", "::1", "[::1]", "fe80::1%eth0", "[fe80::1%25eth0]", "::ffff:10.0.0.1"]) {
+        assertEq(IpAddress.isValid(good), true)
+    }
+    assert(Cidr.parse(" 10.0.0.0/8").contains(IpAddress.parse("10.1.2.3")))
+}
+
+test "a URL's scheme is at its start, not in its query (issues #96, #97)" {
+    let u = Url.parse("//evil.example/?x=http://good.example")
+    assertEq(u.host, "evil.example")
+    assertEq(u.path, "/?x=http://good.example")
+    assertEq(Url.parse("//evil.example/x?u=https://good.example/").host, "evil.example")
+    assertEq(Url.parse("evil.example/?r=http://good.example").host, "evil.example")
+    assertEq(Url.parse("HTTPS://Good.example:81/a").scheme, "https")
+    assertEq(Url.parse("localhost:8080/x").port, 8080)
+    let base = Url.parse("http://127.0.0.1:9/start?next=x")
+    let r = base.resolve("/login?next=http://127.0.0.2:19972/admin")
+    assertEq(r.host, "127.0.0.1")
+    assertEq(r.path, "/login?next=http://127.0.0.2:19972/admin")
+    assertEq(base.resolve("https://other.example/a").host, "other.example")
+    assertEq(base.resolve("//cdn.example/x").host, "cdn.example")
+    assertEq(base.resolve("../up").path, "/up")
+}
+
+test "UTF-8 has one spelling: overlong forms, surrogates and values past U+10FFFF are invalid (issue #98)" {
+    for (h in ["c0af", "c1bf", "e080af", "eda080", "f4908080", "f88880808080", "41ff42", "c3"]) {
+        assertEq(Utf8.isValid(hex(h)), false)
+    }
+    for (h in ["2f", "c3a9", "e282ac", "f09f9880", "f48fbfbf", ""]) { assertEq(Utf8.isValid(hex(h)), true) }
+    let evil = hex("2e2ec0af2e2ec0af657463c0af706173737764")
+    for (form in [Unicode.nfc(evil), Unicode.nfkc(evil), Unicode.nfd(evil), Unicode.stripAccents(evil), Utf8.fromCodePoints(Utf8.codePoints(evil))]) {
+        assert(!Str.contains(form, "/"))
+    }
+    assert(!Str.contains(Unicode.nfc(hex("c0bc") + "img" + hex("c0be")), "<"))
+    assertEq(Unicode.nfc("cafe\u{301}"), "caf\u{e9}")
+}
+
+test "the XML writer writes only well-formed XML, and names are checked (issues #99, #100)" {
+    let feed = XmlNode.element("feed").add(XmlNode.element("title").addText("post\u{b}\u{1}\r & <b>" + hex("ff")))
+    assertEq(feed.toString(), "<feed><title>post\u{fffd}\u{fffd}&#13; &amp; &lt;b&gt;\u{fffd}</title></feed>")
+    assertEq(XmlNode.element("e").setAttr("a", "\"\t\n\u{1}").toString(), "<e a=\"&quot;&#9;&#10;\u{fffd}\"/>")
+    assertEq(Xml.parse(feed.toString()).children("title")[0].text(), "post\u{fffd}\u{fffd}\r & <b>\u{fffd}")
+    assertEq(err(fn() { XmlNode.element("note></note><approved>true</approved><note") }), "not an XML name: 'note></note><approved>true</approved><n…'")
+    assertEq(err(fn() { XmlNode.element("r").setAttr("x=\"1\" role=\"admin\" y", "z") }), "not an XML name: 'x=\"1\" role=\"admin\" y'")
+    let sneaky = XmlNode.element("r")
+    sneaky.name = "r a=\"1\""
+    assertEq(err(fn() { sneaky.toString() }), "not an XML name: 'r a=\"1\"'")
+    assertEq(Xml.isName("soap:Body") && Xml.isName("_a-1.b") && Xml.isName("caf\u{e9}"), true)
+    assertEq(Xml.isName("1a") || Xml.isName("-a") || Xml.isName("") || Xml.isName("a b"), false)
+    assertEq(err(fn() { Xml.parse("<a>x\u{b}</a>") }), "XML line 1: a character XML does not allow (byte 4)")
+    assertEq(err(fn() { Xml.parse("<a>&#1;</a>") }), "XML line 1: bad character reference &#1;")
+    assertEq(err(fn() { Xml.parse("<1a/>") }), "XML line 1: a name cannot start with a digit, '-' or '.'")
+}
+
+test "JSON is UTF-8: the reader refuses ill-formed text and the writer never writes it (issue #101)" {
+    assertEq(err(fn() { Json.parse("{\"name\":\"bob" + hex("ff") + "\"}") }), "JSON parse error at line 1, column 13: invalid UTF-8 in string")
+    assertEq(err(fn() { Json.parse("[\"" + hex("c0af") + "\"]") }), "JSON parse error at line 1, column 3: invalid UTF-8 in string")
+    assertEq(err(fn() { Json.parse("[\"a\\n" + hex("eda080") + "\"]") }), "JSON parse error at line 1, column 6: invalid UTF-8 in string")
+    assertEq(JsonValue.ofString("bob" + hex("ff")).toJson(), "\"bob\u{fffd}\"")
+    assertEq(JsonValue.ofString("a\"" + hex("c0af")).toJson(), "\"a\\\"\u{fffd}\u{fffd}\"")
+    let arr = Json.array()
+    arr.push(JsonValue.ofString("caf\u{e9} \u{1f600}"))
+    arr.push(JsonValue.ofString(hex("c3")))
+    assertEq(arr.toJson(), "[\"caf\u{e9} \u{1f600}\",\"\u{fffd}\"]")
+    assertEq(Json.parse("[\"caf\u{e9} \u{1f600}\"]").at(0).asString(), "caf\u{e9} \u{1f600}")
+}
+
+test "YAML quotes control characters and the line breaks of YAML 1.1 (issue #102)" {
+    let o = Json.object()
+    o.set("a", "\u{2028}- admin")
+    o.set("b", "x\u{1}y")
+    o.set("c", "<<")
+    o.set("d", "\u{85}z\u{2029}")
+    o.set("e", "del\u{7f}")
+    o.set("f", "plain text")
+    let y = Yaml.stringify(o)
+    assertEq(y, "a: \"\\L- admin\"\nb: \"x\\x01y\"\nc: \"<<\"\nd: \"\\Nz\\P\"\ne: \"del\\x7f\"\nf: plain text\n")
+    assertEq(Yaml.parse(y).toJson(), o.toJson())
+}

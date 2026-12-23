@@ -20,6 +20,7 @@ namespace std.net {
     #include <arpa/inet.h>
     #include <string.h>
     /* Parses text into 16 bytes (an IPv4 address in the first 4). Returns 4, 6 or 0. */
+    #include <ctype.h>
     static int grav_ip_parse(const char* text, unsigned char* out) {
         memset(out, 0, 16);
         if (inet_pton(AF_INET, text, out) == 1) return 4;
@@ -48,17 +49,27 @@ namespace std.net {
 
         constructor(raw: Bytes, family: int) { self.raw = raw; self.family = family; }
 
-        // Parses "10.0.0.1", "::1", "2001:db8::2" (an IPv6 zone like "%eth0" is
-        // dropped). ValueError for anything else.
+        // Parses "10.0.0.1", "::1", "2001:db8::2". The whole text must be the
+        // address: no spaces, and only an IPv6 address may be in [brackets] or carry
+        // a zone such as "%eth0" (letters, digits, '.', '-' and '_'), which is
+        // dropped. ValueError for anything else, so a check on the parsed address
+        // holds for the text too.
         static fn parse(text: string) -> IpAddress {
-            let t = Str.trim(text);
-            if (Str.startsWith(t, "[") && Str.endsWith(t, "]")) { t = t[1..t.length - 1]; }
+            let t = text;
+            let bracketed = Str.startsWith(t, "[") && Str.endsWith(t, "]") && t.length >= 2;
+            if (bracketed) { t = t[1..t.length - 1]; }
             let pct = Str.indexOf(t, "%");
+            let zone = pct >= 0 ? t[pct + 1..] : "";
             if (pct >= 0) { t = t[..pct]; }
             let b = new Bytes(16);
             for (i in 0..16) { b.appendByte(0) }
             let fam = %{ grav_ip_parse(t, b->data) %} as int;
-            if (fam == 0) { throw new ValueError("not an IP address: '" + text + "'"); }
+            let zoneOk = %{ ({ int ok = zone[0] != 0 && strlen(zone) <= 64;
+                for (const char* q = zone; *q && ok; q++) ok = isalnum((unsigned char)*q) || *q == '.' || *q == '-' || *q == '_';
+                ok; }) %} as bool;
+            if (fam == 0 || (fam == 4 && (bracketed || pct >= 0)) || (pct >= 0 && !zoneOk)) {
+                throw new ValueError("not an IP address: '" + text + "'");
+            }
             if (fam == 4) { b = b.slice(0, 4); }
             return new IpAddress(b, fam);
         }
@@ -138,7 +149,7 @@ namespace std.net {
         // for a bad address or prefix.
         static fn parse(text: string) -> Cidr {
             let slash = Str.indexOf(text, "/");
-            let ip = IpAddress.parse(slash >= 0 ? text[..slash] : text);
+            let ip = IpAddress.parse(Str.trim(slash >= 0 ? text[..slash] : text));
             let max = ip.isV4() ? 32 : 128;
             let bits = slash >= 0 ? Format.toIntOr(Str.trim(text[slash + 1..]), -1) : max;
             if (bits < 0 || bits > max) { throw new ValueError("bad prefix length in '" + text + "'"); }

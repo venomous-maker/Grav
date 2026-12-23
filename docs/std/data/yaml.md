@@ -60,6 +60,9 @@ limits:
 - **Writing.** `Yaml.stringify(value, indent)` writes block style, quoting text
   only when it would otherwise read back as something else (`"yes"` stays text
   in YAML 1.1 readers too), and writing multi-line text as a literal block.
+  Control characters, DEL, U+0085, U+2028 and U+2029 (line breaks to YAML 1.1
+  readers such as PyYAML) and `<<` are always quoted, with `\xNN`, `\N`, `\L` and
+  `\P` escapes, which the reader understands.
 - **Speed.** A 185 KB lock file parses in about 17 ms, about three times faster than
   PyYAML with libyaml.
 

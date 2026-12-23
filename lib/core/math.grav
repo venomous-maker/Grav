@@ -7,7 +7,80 @@ import "../collections/array.grav"
 
 namespace std.core {
 
-    %{ #include <math.h> %}
+    %{
+    #include <math.h>
+    /* 64-bit number theory without overflow: products go through unsigned __int128. */
+    static unsigned long long grav_math_mulmod(unsigned long long a, unsigned long long b, unsigned long long m) {
+        return (unsigned long long)(((unsigned __int128)a * b) % m);
+    }
+    static unsigned long long grav_math_powmod(unsigned long long b, unsigned long long e, unsigned long long m) {
+        unsigned long long r = 1; b %= m;
+        while (e) { if (e & 1) r = grav_math_mulmod(r, b, m); b = grav_math_mulmod(b, b, m); e >>= 1; }
+        return r;
+    }
+    /* Deterministic Miller-Rabin: these 12 bases decide every n below 2^64. */
+    static int grav_math_is_prime(unsigned long long n) {
+        static const unsigned long long small[] = {2, 3, 5, 7, 11, 13, 17, 19, 23, 29, 31, 37};
+        if (n < 2) return 0;
+        for (int i = 0; i < 12; i++) { if (n % small[i] == 0) return n == small[i]; }
+        if (n < 1369) return 1;
+        unsigned long long d = n - 1; int s = 0;
+        while ((d & 1) == 0) { d >>= 1; s++; }
+        for (int i = 0; i < 12; i++) {
+            unsigned long long x = grav_math_powmod(small[i], d, n);
+            if (x == 1 || x == n - 1) continue;
+            int comp = 1;
+            for (int r = 1; r < s; r++) { x = grav_math_mulmod(x, x, n); if (x == n - 1) { comp = 0; break; } }
+            if (comp) return 0;
+        }
+        return 1;
+    }
+    static unsigned long long grav_math_gcd(unsigned long long a, unsigned long long b) {
+        while (b) { unsigned long long t = a % b; a = b; b = t; }
+        return a;
+    }
+    /* A non-trivial factor of an odd composite n (Pollard's rho, Brent's variant). */
+    static unsigned long long grav_math_rho(unsigned long long n) {
+        for (unsigned long long c = 1; ; c++) {
+            unsigned long long y = 2, x = 2, q = 1, g = 1, ys = 2, r = 1, m = 128;
+            do {
+                x = y;
+                for (unsigned long long i = 0; i < r; i++) y = (grav_math_mulmod(y, y, n) + c) % n;
+                unsigned long long k = 0;
+                do {
+                    ys = y;
+                    for (unsigned long long i = 0; i < m && i < r - k; i++) {
+                        y = (grav_math_mulmod(y, y, n) + c) % n;
+                        q = grav_math_mulmod(q, x > y ? x - y : y - x, n);
+                    }
+                    g = grav_math_gcd(q, n);
+                    k += m;
+                } while (k < r && g == 1);
+                r <<= 1;
+            } while (g == 1);
+            if (g == n) {
+                do { ys = (grav_math_mulmod(ys, ys, n) + c) % n; g = grav_math_gcd(x > ys ? x - ys : ys - x, n); } while (g == 1);
+            }
+            if (g != n) return g;
+        }
+    }
+    /* Appends the prime factors of n (unsorted) to out; returns the new count. */
+    static int grav_math_factor(unsigned long long n, unsigned long long *out, int k) {
+        if (n == 1) return k;
+        if (grav_math_is_prime(n)) { out[k++] = n; return k; }
+        unsigned long long d = grav_math_rho(n);
+        k = grav_math_factor(d, out, k);
+        return grav_math_factor(n / d, out, k);
+    }
+    /* The largest r with r*r <= n, for any n >= 0. */
+    static long long grav_math_isqrt(long long n) {
+        unsigned long long u = (unsigned long long)n;
+        unsigned long long r = (unsigned long long)sqrtl((long double)u);
+        while ((unsigned __int128)r * r > u) r--;
+        while ((unsigned __int128)(r + 1) * (r + 1) <= u) r++;
+        return (long long)r;
+    }
+    %}
 
     class Math {
         static readonly PI: float = 3.141592653589793
@@ -85,9 +158,22 @@ namespace std.core {
         // The absolute value.
         static fn abs(x: float) -> float { return %{ fabs(x) %} as float; }
         // The absolute value.
-        static fn abs(x: int) -> int { return x < 0 ? -x : x; }
-        // The absolute value.
-        static fn abs(x: long) -> long { return x < 0 ? -x : x; }
+        // ArithmeticError for the smallest int, whose absolute value does not fit.
+        static fn abs(x: int) -> int {
+            if (x < 0) {
+                if (x == -2147483647 - 1) { throw new ArithmeticError("Math.abs: the absolute value of ${x} does not fit in an int"); }
+                return -x;
+            }
+            return x;
+        }
+        // The absolute value; ArithmeticError for the smallest long.
+        static fn abs(x: long) -> long {
+            if (x < 0) {
+                if (x == -9223372036854775807 - 1) { throw new ArithmeticError("Math.abs: the absolute value of ${x} does not fit in a long"); }
+                return -x;
+            }
+            return x;
+        }
         // The smaller of a and b.
         static fn min(a: float, b: float) -> float { return a < b ? a : b; }
         // The smaller of a and b.
@@ -128,12 +214,10 @@ namespace std.core {
         // The least common multiple (0 when either is 0).
         static fn lcm(a: long, b: long) -> long { return a == 0 || b == 0 ? 0 : Math.abs(a / Math.gcd(a, b) * b); }
         // Whether n is a prime number.
+        // Exact for every long (a deterministic Miller-Rabin test), and fast.
         static fn isPrime(n: long) -> bool {
             if (n < 2) { return false; }
-            if (n % 2 == 0) { return n == 2; }
-            let d: long = 3;
-            while (d * d <= n) { if (n % d == 0) { return false; } d += 2; }
-            return true;
+            return %{ grav_math_is_prime((unsigned long long)n) %} as bool;
         }
         // n! (1 for n <= 1; overflows past 20!).
         static fn factorial(n: int) -> long {
@@ -168,10 +252,7 @@ namespace std.core {
         // The integer square root: the largest r with r*r <= n (ValueError for negative n).
         static fn isqrt(n: long) -> long {
             if (n < 0) { throw new ValueError("Math.isqrt of a negative number"); }
-            let r = %{ (long long)sqrt((double)n) %} as long;
-            while (r * r > n) { r -= 1; }
-            while ((r + 1) * (r + 1) <= n) { r += 1; }
-            return r;
+            return %{ grav_math_isqrt(n) %} as long;
         }
         // Division rounding toward negative infinity: Math.floorDiv(-7, 2) == -4.
         static fn floorDiv(a: long, b: long) -> long {
@@ -195,11 +276,11 @@ namespace std.core {
         }
         // Whether n is a power of two (1, 2, 4, 8, ...).
         static fn isPowerOfTwo(n: long) -> bool { return n > 0 && (n & (n - 1)) == 0; }
-        // The smallest power of two >= n (1 for n <= 1).
+        // The smallest power of two >= n (1 for n <= 1); ArithmeticError past 2^62.
         static fn nextPowerOfTwo(n: long) -> long {
-            let p: long = 1;
-            while (p < n) { p *= 2; }
-            return p;
+            if (n <= 1) { return 1; }
+            if (n > (1 as long) << 62) { throw new ArithmeticError("Math.nextPowerOfTwo: no power of two >= ${n} fits in a long"); }
+            return %{ (long long)(1ULL << (64 - __builtin_clzll((unsigned long long)(n - 1)))) %} as long;
         }
         // The number of ways to choose k items from n ("n choose k"); 0 when k is out of range.
         static fn binomial(n: int, k: int) -> long {
@@ -216,16 +297,25 @@ namespace std.core {
             for (i in 0..n) { let t = a + b; a = b; b = t; }
             return a;
         }
-        // The prime factors of n in increasing order, with repeats: factors(12) == [2, 2, 3].
+        // The prime factors of |n| in increasing order, with repeats: factors(12) == [2, 2, 3].
+        // Fast for every long (trial division, then Pollard's rho).
         static fn primeFactors(n: long) -> Array<long> {
             let out = new Array<long>();
-            let m = n < 0 ? -n : n;
-            let d: long = 2;
-            while (d * d <= m) {
-                while (m % d == 0) { out.push(d); m /= d; }
-                d += d == 2 ? 1 : 2;
+            %{
+            unsigned long long m = n < 0 ? 0ULL - (unsigned long long)n : (unsigned long long)n;
+            unsigned long long fs[128]; int k = 0;
+            for (unsigned long long d = 2; d < 64 && d * d <= m; d += d == 2 ? 1 : 2) {
+                while (m % d == 0) { fs[k++] = d; m /= d; }
             }
-            if (m > 1) { out.push(m); }
+            if (m > 1) k = grav_math_factor(m, fs, k);
+            for (int i = 1; i < k; i++) {
+                unsigned long long v = fs[i]; int j = i - 1;
+                while (j >= 0 && fs[j] > v) { fs[j + 1] = fs[j]; j--; }
+                fs[j + 1] = v;
+            }
+            %}
+            let count = %{ k %} as int;
+            for (i in 0..count) { out.push(%{ (long long)fs[i] %} as long); }
             return out;
         }
     }

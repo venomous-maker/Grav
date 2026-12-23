@@ -91,8 +91,11 @@ namespace std.net {
             let hash = Str.indexOf(rest, "#");
             if (hash >= 0) { fragment = rest[hash + 1..]; rest = rest[..hash]; }
             let scheme = "http";
-            let sep = Str.indexOf(rest, "://");
-            if (sep >= 0) {
+            // A scheme is letters, digits, '+', '-' and '.' from the start, then "://":
+            // a "://" later on, in the path or the query, is part of them
+            // ("//evil.example/?x=http://good.example" is on evil.example).
+            let sep = Url.schemeEnd(rest);
+            if (sep >= 0 && Str.startsWith(rest[sep..], "://")) {
                 scheme = Str.lower(rest[..sep]);
                 rest = rest[sep + 3..];
             } else if (Str.startsWith(rest, "//")) {
@@ -226,7 +229,8 @@ namespace std.net {
         // The URL a link `ref` on this page points to (RFC 3986): an absolute URL,
         // "//host/x", "/abs/path", "rel/path", "../up", "?query" or "#frag".
         public fn resolve(ref: string) -> Url {
-            if (Str.contains(ref, "://")) { return Url.parse(ref); }
+            // Absolute only when it starts with a scheme: "/login?next=http://x/" is a path.
+            if (Url.schemeEnd(ref) >= 0) { return Url.parse(ref); }
             if (Str.startsWith(ref, "//")) { return Url.parse(self.scheme + ":" + ref); }
             let u = self.copy();
             u.fragment = "";
@@ -247,6 +251,17 @@ namespace std.net {
             }
             u.path = Url.removeDots(merged) + refQuery;
             return u;
+        }
+        // The index of the ':' after a scheme at the start of `s` (RFC 3986: a letter,
+        // then letters, digits, '+', '-' or '.'), or -1 when `s` does not start with one.
+        private static fn schemeEnd(s: string) -> int {
+            return %{ ({ const unsigned char* grav_p = (const unsigned char*)s; long long grav_r = -1;
+                if (isalpha(grav_p[0])) {
+                    long long grav_i = 1;
+                    while (isalnum(grav_p[grav_i]) || grav_p[grav_i] == '+' || grav_p[grav_i] == '-' || grav_p[grav_i] == '.') grav_i++;
+                    if (grav_p[grav_i] == ':') grav_r = grav_i;
+                }
+                grav_r; }) %} as int;
         }
         // "/a/./b/../c" -> "/a/c".
         private static fn removeDots(path: string) -> string {

@@ -76,6 +76,9 @@ true
   To read JSON straight into your own classes, see [JsonMap](json_map.md).
 - `Json.parse` throws `ValueError` with a line and column; `Json.tryParse` returns
   `null` instead. `Json.quote(s)` escapes a string as a JSON literal.
+- **UTF-8 only.** As RFC 8259 says, the parser refuses a string with ill-formed UTF-8
+  (`ValueError`), and `toJson` writes any ill-formed bytes in a string as U+FFFD, so
+  what Grav writes is always JSON that strict readers accept.
 - **Storage is compact.** Arrays and objects keep their numbers, booleans and
   strings inline (16 bytes each, plus the text of strings), and the parser shares
   repeated keys, so 100,000 three-field records take about 20 MB. Reading a scalar

@@ -129,8 +129,10 @@ namespace std.types {
         }
 
         // ── numbers ──────────────────────────────────────────────────────────────
-        static fn abs(n: int) -> int { return n < 0 ? 0 - n : n; }
-        static fn abs(n: long) -> long { return n < 0 ? 0 - n : n; }
+        // The absolute value; ArithmeticError for the smallest int or long, whose
+        // absolute value does not fit.
+        static fn abs(n: int) -> int { return Math.abs(n); }
+        static fn abs(n: long) -> long { return Math.abs(n); }
         // -1, 0 or 1.
         static fn sign(n: long) -> int { return n < 0 ? -1 : n > 0 ? 1 : 0; }
         static fn min(a: int, b: int) -> int { return a < b ? a : b; }

@@ -48,6 +48,10 @@ not an address -> false
   broadcast, and IPv6 outside 2000::/3 or in NAT64, 6to4 and Teredo, which lead to
   IPv4 addresses). IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`)
   are classified as the IPv4 address inside (`isV4Mapped`, `unmapped`).
+- `IpAddress.parse` and `isValid` take the whole text as the address: no spaces,
+  and only IPv6 may be in `[brackets]` or carry a zone (`fe80::1%eth0`), so
+  `8.8.8.8%25@127.0.0.1` is not "8.8.8.8" and a check on the address holds for the
+  text too.
 - `Cidr.parse("10.0.0.0/8")`: `contains(ip)`, `containsText(text)`, `prefix()`,
   `network()`, `toString()`. A bare address is a range of one.
 - With [`HttpServer`](http_server.md), `req.ip()` is the client's address:
@@ -67,7 +71,7 @@ An IPv4 or IPv6 address.
 
 **Static members**
 
-- `static fn parse(text: string) -> IpAddress` — Parses "10.0.0.1", "::1", "2001:db8::2" (an IPv6 zone like "%eth0" is dropped). ValueError for anything else.
+- `static fn parse(text: string) -> IpAddress` — Parses "10.0.0.1", "::1", "2001:db8::2". The whole text must be the address: no spaces, and only an IPv6 address may be in [brackets] or carry a zone such as "%eth0" (letters, digits, '.', '-' and '_'), which is dropped. ValueError for anything else, so a check on the parsed address holds for the text too.
 - `static fn isValid(text: string) -> bool` — Whether `text` is an IPv4 or IPv6 address.
 - `static fn fromBytes(b: Bytes) -> IpAddress` — An address from its 4 or 16 bytes.
 

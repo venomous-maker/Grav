@@ -555,6 +555,7 @@ void TypeChecker::checkForIn(ForInStmt &s) {
                 error(s.step->line, s.step->col, "a range 'step' cannot be 0");
         }
         s.iterKind = ForInKind::Range;
+        for (auto &st : s.body.statements) s.varAssigned = s.varAssigned || assignsName(*st, s.var);
         // The counter is as wide as the wider bound (`0..n` with a long n is long).
         s.varType = (lo.kind == TypeRef::Kind::Int && hi.kind == TypeRef::Kind::Int)
                         ? numericPromote(lo, hi)

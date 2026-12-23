@@ -434,6 +434,7 @@ struct ForInStmt : Stmt {
     ExprPtr step;           // optional `step` expression (ranges only)
     bool inclusive = false; // `..=` includes hi
     Block body;
+    bool varAssigned = false; // Range: the body may store into the counter
     // Filled by the checker.
     ForInKind iterKind = ForInKind::Range;
     TypeRef varType;        // loop variable type (range counter / element)

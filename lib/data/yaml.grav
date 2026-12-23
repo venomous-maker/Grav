@@ -23,6 +23,67 @@ import "encoding.grav"
 
 namespace std.data {
 
+    %{
+    /* The YAML escape for the character at p (len k), or 0 when it may be written
+       as it is: control characters and DEL, the characters YAML 1.1 readers take
+       for line breaks (U+0085, U+2028, U+2029), a byte-order mark, and characters
+       outside YAML's printable set (U+FFFE, U+FFFF, ill-formed UTF-8 as U+FFFD). */
+    static const char* grav_yaml_esc(const unsigned char* p, long long n, int* k, char* tmp) {
+        unsigned char c = p[0];
+        *k = 1;
+        if (c < 0x80) {
+            if (c == '\n') return "\\n";
+            if (c == '\r') return "\\r";
+            if (c == '\t') return "\\t";
+            if (c < 0x20 || c == 0x7F) { snprintf(tmp, 8, "\\x%02x", c); return tmp; }
+            return 0;
+        }
+        *k = grav_utf8_seq(p, n);
+        if (!*k) { *k = 1; return "\\ufffd"; }
+        if (*k == 2 && c == 0xC2 && p[1] == 0x85) return "\\N";
+        if (*k == 2 && c == 0xC2 && p[1] < 0xA0) { snprintf(tmp, 8, "\\x%02x", p[1]); return tmp; }  /* C1 controls */
+        if (*k == 3 && c == 0xE2 && p[1] == 0x80 && p[2] == 0xA8) return "\\L";
+        if (*k == 3 && c == 0xE2 && p[1] == 0x80 && p[2] == 0xA9) return "\\P";
+        if (*k == 3 && c == 0xEF && p[1] == 0xBB && p[2] == 0xBF) return "\\ufeff";
+        if (*k == 3 && c == 0xEF && p[1] == 0xBF && p[2] >= 0xBE) return p[2] == 0xBE ? "\\ufffe" : "\\uffff";
+        return 0;
+    }
+    /* Whether s holds a character that must be escaped (so cannot be plain). */
+    static int grav_yaml_needs_esc(const char* s) {
+        const unsigned char* p = (const unsigned char*)s;
+        long long n = (long long)strlen(s);
+        char tmp[8];
+        for (long long i = 0; i < n;) {
+            if (p[i] >= 0x20 && p[i] < 0x7F) { i++; continue; }
+            int k;
+            if (grav_yaml_esc(p + i, n - i, &k, tmp)) return 1;
+            i += k;
+        }
+        return 0;
+    }
+    /* s as a double-quoted YAML scalar. */
+    static const char* grav_yaml_quote(const char* s) {
+        const unsigned char* p = (const unsigned char*)s;
+        long long n = (long long)strlen(s);
+        size_t cap = (size_t)n + 16, o = 0;
+        char* out = grav_str_alloc(cap);
+        if (!out) abort();
+        out[o++] = '"';
+        char tmp[8];
+        for (long long i = 0; i < n;) {
+            if (o + 16 >= cap) { cap *= 2; out = grav_str_grow(out, cap); if (!out) abort(); }
+            int k;
+            const char* e = p[i] == '"' ? "\\\"" : p[i] == '\\' ? "\\\\" : grav_yaml_esc(p + i, n - i, &k, tmp);
+            if (p[i] == '"' || p[i] == '\\') k = 1;
+            if (e) { size_t m = strlen(e); memcpy(out + o, e, m); o += m; }
+            else { memcpy(out + o, p + i, (size_t)k); o += (size_t)k; }
+            i += k;
+        }
+        out[o++] = '"'; out[o] = 0;
+        return out;
+    }
+    %}
+
     class Yaml {
         // The first document (null as JsonValue when there is none); ValueError on bad input.
         static fn parse(text: string) -> JsonValue {
@@ -115,19 +176,7 @@ namespace std.data {
         // Text as a plain scalar when it reads back as the same string, else double-quoted.
         static fn quoteIfNeeded(s: string) -> string {
             if (YamlWriter.plainOk(s)) { return s; }
-            let out = new StringBuilder();
-            out.append("\"");
-            for (c in s as binary) {
-                if (c == 34) { out.append("\\\""); }
-                else if (c == 92) { out.append("\\\\"); }
-                else if (c == 10) { out.append("\\n"); }
-                else if (c == 13) { out.append("\\r"); }
-                else if (c == 9) { out.append("\\t"); }
-                else if (c < 32) { let hx = "0123456789abcdef"; out.append("\\x"); out.appendChar(hx[c >> 4] as int); out.appendChar(hx[c & 15] as int); }
-                else { out.appendChar(c as int); }
-            }
-            out.append("\"");
-            return out.toString();
+            return %{ grav_yaml_quote(s) %} as string;
         }
         private static fn plainOk(s: string) -> bool {
             if (s == "" || s != Str.trim(s)) { return false; }
@@ -137,7 +186,10 @@ namespace std.data {
                 if (!((c == 45 || c == 63 || c == 58) && s.length > 1 && Str.charAt(s, 1) != 32)) { return false; }
             }
             if (Str.contains(s, ": ") || Str.contains(s, " #") || Str.endsWith(s, ":")) { return false; }
-            if (Str.indexOfAny(s, "\n\r\t") >= 0) { return false; }
+            // control characters, and U+0085, U+2028 and U+2029, which YAML 1.1 readers
+            // take for line breaks ("\u{2028}- admin" would read as a list)
+            if (%{ grav_yaml_needs_esc(s) %} as bool) { return false; }
+            if (s == "<<") { return false; }                     // a merge key to YAML 1.1
             let probe = YamlParser.resolve(s);
             if (!probe.isString()) { return false; }
             return !YamlWriter.oldSchema(s);
@@ -620,6 +672,8 @@ namespace std.data {
                     else if (e == 32) { out.append(" "); }
                     else if (e == 78) { out.append("\u{0085}"); }
                     else if (e == 95) { out.append("\u{00a0}"); }
+                    else if (e == 76) { out.append("\u{2028}"); }
+                    else if (e == 80) { out.append("\u{2029}"); }
                     else if (e == 120 || e == 117 || e == 85) {
                         let digits = e == 120 ? 2 : (e == 117 ? 4 : 8);
                         let hex = self.src[self.pos..(self.pos + digits < self.n ? self.pos + digits : self.n)];

@@ -34,6 +34,41 @@ namespace std.net {
     #include <ctype.h>
     #include <strings.h>
     #include <time.h>
+    /* The value of parameter `key` in a header value such as
+       `form-data; name="a; b"; filename="x\"y.txt"` (RFC 9110 5.6.6): a `;` inside a
+       quoted string is text, and quotes and backslash escapes are removed. NULL when
+       the parameter is absent. */
+    static const char* grav_http_param(const char* v, const char* key) {
+        size_t klen = strlen(key);
+        const char* p = v;
+        while (*p && *p != ';') { if (*p == '"') { p++; while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; p++; } if (*p) p++; } else p++; }
+        while (*p == ';') {
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+            const char* ns = p;
+            while (*p && *p != '=' && *p != ';') p++;
+            const char* ne = p;
+            while (ne > ns && (ne[-1] == ' ' || ne[-1] == '\t')) ne--;
+            int match = (size_t)(ne - ns) == klen && strncasecmp(ns, key, klen) == 0;
+            if (*p != '=') continue;
+            p++;
+            while (*p == ' ' || *p == '\t') p++;
+            char* out = grav_str_new(strlen(p));
+            size_t o = 0;
+            if (*p == '"') {
+                p++;
+                while (*p && *p != '"') { if (*p == '\\' && p[1]) p++; out[o++] = *p++; }
+                if (*p == '"') p++;
+                while (*p && *p != ';') p++;
+            } else {
+                while (*p && *p != ';') out[o++] = *p++;
+                while (o > 0 && (out[o - 1] == ' ' || out[o - 1] == '\t')) o--;
+            }
+            out[o] = 0;
+            if (match) return out;
+        }
+        return NULL;
+    }
     /* 0 when `name: value` may be sent as a header line, 1 when the name is not
        a header name (empty, or with ':', a space or a line break), 2 when the
        value has a line break. */
@@ -226,20 +261,11 @@ namespace std.net {
             for (i, n in self.names) { sb.append(n).append(": ").append(self.values.get(i)).append("\n"); }
             return sb.toString();
         }
-        // A header value's main part and its `; key=value` parameters:
-        // "text/html; charset=utf-8" -> "text/html", {charset: "utf-8"} (keys lower case).
+        // One `; key=value` parameter of a header value ("" when absent), with the
+        // key matched in any case: param("text/html; charset=utf-8", "charset") is
+        // "utf-8". A quoted value may hold `;` and backslash escapes, as RFC 9110 says.
         static fn param(value: string, key: string) -> string {
-            for (i, part in Str.split(value, ";")) {
-                if (i == 0) { continue; }
-                let eq = Str.indexOf(part, "=");
-                if (eq < 0) { continue; }
-                if (Str.equalsIgnoreCase(Str.trim(part[..eq]), key)) {
-                    let v = Str.trim(part[eq + 1..]);
-                    if (Str.startsWith(v, "\"") && Str.endsWith(v, "\"") && v.length >= 2) { v = v[1..v.length - 1]; }
-                    return v;
-                }
-            }
-            return "";
+            return %{ ({ const char* r = grav_http_param(value, key); r ? r : ""; }) %} as string;
         }
         // The part of a header value before any ';' parameters, trimmed and lower case.
         static fn mainValue(value: string) -> string {

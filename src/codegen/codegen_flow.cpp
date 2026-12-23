@@ -265,21 +265,56 @@ void CodeGen::emitForIn(const ForInStmt &s) {
         std::string lt = s.inclusive ? " <= " : " < ";
         std::string gt = s.inclusive ? " >= " : " > ";
         forInMark(s);
-        std::string head = "for (" + vty + " " + s.var + " = " + emitExpr(*s.lo) + ", " + hi +
-                           " = " + emitExpr(*s.hi);
-        if (constStep) {
-            std::string cmp = stepVal >= 0 ? lt : gt;
-            std::string upd = stepVal == 1    ? s.var + "++"
-                              : stepVal == -1 ? s.var + "--"
-                                              : s.var + " += " + std::to_string(stepVal);
-            line(head + "; " + s.var + cmp + hi + "; " + upd + ") {");
+        // The counter never steps past the bound, so a bound or step near the
+        // type's limit cannot wrap it around into a loop without end. `lo..hi` by
+        // +1 or -1 cannot overflow and keeps the plain C loop. The other forms
+        // count iterations instead: the distance from lo to hi (exact in unsigned
+        // arithmetic for any two values) over the step is the index of the last
+        // one, and the counter moves in unsigned arithmetic, so it never
+        // overflows. A body that stores into the counter keeps it in charge: the
+        // next value is taken only while the distance left holds a whole step.
+        std::string i = s.var, U = "(unsigned long long)";
+        bool plain = constStep && !s.inclusive && (stepVal == 1 || stepVal == -1);
+        bool closeBlock = false;
+        if (plain) {
+            std::string head = "for (" + vty + " " + i + " = " + emitExpr(*s.lo) + ", " + hi + " = " + emitExpr(*s.hi);
+            line(head + "; " + i + (stepVal > 0 ? lt : gt) + hi + "; " + i + (stepVal > 0 ? "++" : "--") + ") {");
         } else {
-            std::string st = "__st" + n;
-            line(head + ", " + st + " = " + emitExpr(*s.step) + "; (" + st + " > 0 ? " + s.var +
-                 lt + hi + " : " + s.var + gt + hi + "); " + s.var + " += " + st + ") {");
+            std::string st = constStep ? "(" + std::to_string(stepVal) + "LL)" : "__st" + n;
+            std::string up = constStep ? (stepVal > 0 ? "1" : "0") : "(" + st + " > 0)";
+            std::string dist = "(" + up + " ? " + U + hi + " - " + U + i + " : " + U + i + " - " + U + hi + ")";
+            std::string mag = "(" + up + " ? " + U + st + " : 0ULL - " + U + st + ")";
+            std::string go = "(" + up + " ? " + i + lt + hi + " : " + i + gt + hi + ")";
+            line("{");
+            indent_++;
+            closeBlock = true;
+            line(vty + " " + i + " = " + emitExpr(*s.lo) + ", " + hi + " = " + emitExpr(*s.hi) + ";");
+            if (!constStep) {
+                line("long long " + st + " = " + emitExpr(*s.step) + ";");
+                line("if (" + st + " == 0) grav_fault_step();");
+            }
+            if (!s.varAssigned) {
+                std::string last = "grav_last" + n, k = "grav_k" + n;
+                line("if (" + go + ") {");
+                indent_++;
+                line("unsigned long long " + last + " = (" + dist + (s.inclusive ? "" : " - 1") + ") / " + mag + ";");
+                line("for (unsigned long long " + k + " = 0; " + k + " <= " + last + "; " + k + "++, " + i + " = (" +
+                     vty + ")(" + U + i + " + " + U + st + ")) {");
+            } else {
+                std::string g = "grav_go" + n;
+                std::string ahead = "(" + up + " ? " + i + " < " + hi + " : " + i + " > " + hi + ")";
+                std::string more = "(" + ahead + " && " + dist + (s.inclusive ? " >= " : " > ") + mag + ")";
+                line("for (int " + g + " = " + go + "; " + g + "; " + g + " = " + more + ", " + i + " = " + g + " ? (" +
+                     vty + ")(" + U + i + " + " + U + st + ") : " + i + ") {");
+            }
         }
         emitLoopBody(s.body, s.label);
         line("}");
+        if (closeBlock) {
+            if (!s.varAssigned) { indent_--; line("}"); }
+            indent_--;
+            line("}");
+        }
         popLoopLabel(labelId);
         forInEnd();
         return;

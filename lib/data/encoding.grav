@@ -135,25 +135,15 @@ namespace std.data {
         if (n >= 0) { b.data = d; b.len = n; }
         return b;
     }
-    /* UTF-8: the length of the sequence starting with byte c (1 for a stray byte). */
-    static int grav_u8_len(unsigned char c) {
-        if (c < 0x80) return 1;
-        if ((c & 0xE0) == 0xC0) return 2;
-        if ((c & 0xF0) == 0xE0) return 3;
-        if ((c & 0xF8) == 0xF0) return 4;
-        return 1;
-    }
     /* Decodes the code point at s[*i] and advances *i; -1 for an invalid sequence. */
     static int grav_u8_next(const char* s, long long n, long long* i) {
         const unsigned char* p = (const unsigned char*)s + *i;
-        int len = grav_u8_len(p[0]);
-        if (*i + len > n) { *i += 1; return -1; }
+        /* strict: an overlong form (C0 AF for '/'), a surrogate or a value past
+           U+10FFFF is invalid, never a second spelling of another character */
+        int len = grav_utf8_seq(p, n - *i);
+        if (!len) { *i += 1; return -1; }
         int cp = len == 1 ? p[0] : len == 2 ? p[0] & 0x1F : len == 3 ? p[0] & 0x0F : p[0] & 0x07;
-        if (len == 1 && p[0] >= 0x80) { *i += 1; return -1; }
-        for (int k = 1; k < len; k++) {
-            if ((p[k] & 0xC0) != 0x80) { *i += 1; return -1; }
-            cp = cp << 6 | (p[k] & 0x3F);
-        }
+        for (int k = 1; k < len; k++) cp = cp << 6 | (p[k] & 0x3F);
         *i += len;
         return cp;
     }
@@ -205,6 +195,19 @@ namespace std.data {
             let out = Bytes.fromBinary(bin)
             %{ free((void*)bin.data); %};
             return out
+        }
+        // The bytes that canonical URL-safe Base64 `s` encodes: only A-Z a-z 0-9 - _,
+        // no padding, no whitespace and zero unused bits, so each byte string has
+        // exactly one encoding (as JWTs need); ValueError otherwise.
+        static fn decodeBytesUrlStrict(s: string) -> Bytes {
+            let n = s.length
+            let ok = %{ ({ int ok = 1; for (long long i = 0; i < n; i++) { unsigned char c = (unsigned char)s[i];
+                if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_')) { ok = 0; break; } }
+                ok; }) %} as bool
+            if (!ok || n % 4 == 1) { throw new ValueError("not canonical URL-safe Base64") }
+            let b = Base64.decodeBytes(s)
+            if (Base64.encodeBytesUrl(b) != s) { throw new ValueError("not canonical URL-safe Base64") }
+            return b
         }
         // Whether `s` is valid Base64.
         static fn isValid(s: string) -> bool {
@@ -307,10 +310,10 @@ namespace std.data {
             for (cp in cps) { sb.append(Utf8.fromCodePoint(cp)) }
             return sb.toString()
         }
-        // Whether `s` is well-formed UTF-8.
+        // Whether `s` is well-formed UTF-8 (RFC 3629: no overlong forms, surrogates
+        // or values past U+10FFFF).
         static fn isValid(s: string) -> bool {
-            for (cp in Utf8.codePoints(s)) { if (cp < 0) { return false } }
-            return true
+            return %{ grav_utf8_bad(s, (long long)strlen(s)) < 0 %} as bool
         }
         // The characters from index `start` up to (not including) `end`, counted in characters.
         static fn slice(s: string, start: int, end: int) -> string {

@@ -22,6 +22,79 @@ import "encoding.grav"
 
 namespace std.data {
 
+    %{
+    #include <ctype.h>
+    /* XML 1.0's Char production: tab, newline, carriage return, U+0020-U+D7FF,
+       U+E000-U+FFFD and U+10000 up. The length of the allowed character at p, or 0. */
+    static int grav_xml_char(const unsigned char* p, long long n) {
+        if (p[0] < 0x80) return p[0] >= 0x20 || p[0] == 9 || p[0] == 10 || p[0] == 13 ? 1 : 0;
+        int k = grav_utf8_seq(p, n);
+        if (k == 3 && p[0] == 0xEF && p[1] == 0xBF && p[2] >= 0xBE) return 0;     /* U+FFFE, U+FFFF */
+        return k;
+    }
+    /* s escaped for element content (attr 0) or a double-quoted attribute (attr 1).
+       A character XML 1.0 forbids, even as a reference (a control character, or
+       ill-formed UTF-8), becomes U+FFFD, so the output is always well-formed. */
+    static const char* grav_xml_escape(const char* s, int attr) {
+        const unsigned char* p = (const unsigned char*)s;
+        long long n = (long long)strlen(s), i = 0;
+        for (; i < n; i++) {
+            unsigned char c = p[i];
+            if (c == '&' || c == '<' || c == '>' || c == '\r' || (attr && (c == '"' || c == '\n' || c == '\t'))) break;
+            if (c < 0x20 && c != '\t' && c != '\n') break;
+            if (c >= 0x80) { int k = grav_xml_char(p + i, n - i); if (!k) break; i += k - 1; }
+        }
+        if (i == n) return grav_str_retain(s);
+        size_t cap = (size_t)n * 2 + 16, o = 0;
+        char* out = grav_str_alloc(cap);
+        if (!out) abort();
+        for (i = 0; i < n; i++) {
+            if (o + 8 >= cap) { cap *= 2; out = grav_str_grow(out, cap); if (!out) abort(); }
+            unsigned char c = p[i];
+            const char* e = 0;
+            if (c == '&') e = "&amp;";
+            else if (c == '<') e = "&lt;";
+            else if (c == '>') e = "&gt;";
+            else if (c == '\r') e = "&#13;";
+            else if (attr && c == '"') e = "&quot;";
+            else if (attr && c == '\n') e = "&#10;";
+            else if (attr && c == '\t') e = "&#9;";
+            if (e) { size_t m = strlen(e); memcpy(out + o, e, m); o += m; continue; }
+            int k = grav_xml_char(p + i, n - i);
+            if (!k) { out[o++] = (char)0xEF; out[o++] = (char)0xBF; out[o++] = (char)0xBD; continue; }
+            memcpy(out + o, p + i, (size_t)k); o += (size_t)k; i += k - 1;
+        }
+        out[o] = 0;
+        return out;
+    }
+    /* Whether s is an XML Name: a letter, '_' or ':' (or any non-ASCII
+       character), then those, digits, '-' and '.'. */
+    static int grav_xml_name_ok(const char* s) {
+        const unsigned char* p = (const unsigned char*)s;
+        long long n = (long long)strlen(s);
+        if (n == 0) return 0;
+        for (long long i = 0; i < n; i++) {
+            unsigned char c = p[i];
+            if (c >= 0x80) { int k = grav_xml_char(p + i, n - i); if (!k) return 0; i += k - 1; continue; }
+            if (isalpha(c) || c == '_' || c == ':') continue;
+            if (i > 0 && (isdigit(c) || c == '-' || c == '.')) continue;
+            return 0;
+        }
+        return 1;
+    }
+    /* The index of the first byte XML 1.0 does not allow in a document, or -1. */
+    static long long grav_xml_bad(const char* s, long long n) {
+        const unsigned char* p = (const unsigned char*)s;
+        for (long long i = 0; i < n;) {
+            if (p[i] >= 0x20 && p[i] < 0x80) { i++; continue; }
+            int k = grav_xml_char(p + i, n - i);
+            if (!k) return i;
+            i += k;
+        }
+        return -1;
+    }
+    %}
+
     // An element (with a name, attributes and children) or a piece of text.
     class XmlNode {
         // "element" or "text".
@@ -35,7 +108,9 @@ namespace std.data {
         public childNodes: Array<XmlNode> = new Array<XmlNode>()
         constructor(kind: string) { self.kind = kind; }
 
-        static fn element(name: string) -> XmlNode { let n = new XmlNode("element"); n.name = name; return n; }
+        // An element; ValueError when `name` is not an XML name (a user's text as a
+        // name could otherwise add attributes or elements of its own).
+        static fn element(name: string) -> XmlNode { Xml.checkName(name); let n = new XmlNode("element"); n.name = name; return n; }
         static fn textNode(text: string) -> XmlNode { let n = new XmlNode("text"); n.value = text; return n; }
 
         fn isElement() -> bool { return self.kind == "element"; }
@@ -47,8 +122,10 @@ namespace std.data {
             return fallback;
         }
         fn hasAttr(name: string) -> bool { return self.attrNames.contains(name); }
-        // Sets an attribute (replacing one of the same name).
+        // Sets an attribute (replacing one of the same name); ValueError when `name`
+        // is not an XML name.
         fn setAttr(name: string, value: string) -> XmlNode {
+            Xml.checkName(name);
             for (i in 0..self.attrNames.size()) { if (self.attrNames[i] == name) { self.attrValues[i] = value; return self; } }
             self.attrNames.push(name);
             self.attrValues.push(value);
@@ -103,8 +180,10 @@ namespace std.data {
         private fn write(out: StringBuilder, indent: bool, depth: int) {
             if (!self.isElement()) { out.append(Xml.escape(self.value)); return; }
             if (indent && depth > 0) { out.append("\n").append(Str.repeat("  ", depth)); }
+            Xml.checkName(self.name);
             out.append("<").append(self.name);
             for (i in 0..self.attrNames.size()) {
+                Xml.checkName(self.attrNames[i]);
                 out.append(" ").append(self.attrNames[i]).append("=\"").append(Xml.escapeAttr(self.attrValues[i])).append("\"");
             }
             if (self.childNodes.isEmpty()) { out.append("/>"); return; }
@@ -120,15 +199,19 @@ namespace std.data {
     class Xml {
         // The document's root element; ValueError (with the line) when it is not well-formed.
         static fn parse(text: string) -> XmlNode { return new XmlParser(text).document(); }
-        // Text with &, < and > escaped (for element content).
-        static fn escape(s: string) -> string {
-            if (Str.indexOfAny(s, "&<>") < 0) { return s; }
-            return Str.replace(Str.replace(Str.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;");
-        }
-        // Text escaped for an attribute value in double quotes.
-        static fn escapeAttr(s: string) -> string {
-            if (Str.indexOfAny(s, "&<>\"\n\t") < 0) { return s; }
-            return Str.replace(Str.replace(Str.replace(Xml.escape(s), "\"", "&quot;"), "\n", "&#10;"), "\t", "&#9;");
+        // Text with &, <, > and carriage returns escaped (for element content). A
+        // character XML 1.0 does not allow at all (a control character other than
+        // tab, newline and carriage return, U+FFFE, U+FFFF or ill-formed UTF-8)
+        // becomes U+FFFD, so the output is always well-formed.
+        static fn escape(s: string) -> string { return %{ grav_xml_escape(s, 0) %} as string; }
+        // Text escaped for an attribute value in double quotes (also ", newline and tab).
+        static fn escapeAttr(s: string) -> string { return %{ grav_xml_escape(s, 1) %} as string; }
+        // Whether `name` is an XML name: a letter, '_' or ':' (or a non-ASCII
+        // character), then those, digits, '-' and '.'.
+        static fn isName(name: string) -> bool { return %{ grav_xml_name_ok(name) %} as bool; }
+        // ValueError unless `name` is an XML name.
+        static fn checkName(name: string) {
+            if (!Xml.isName(name)) { throw new ValueError("not an XML name: '" + Str.truncate(name, 40) + "'"); }
         }
     }
 
@@ -141,6 +224,14 @@ namespace std.data {
         constructor(text: string) { self.s = text; self.n = text.length; }
 
         fn document() -> XmlNode {
+            // a character XML 1.0 forbids (a control character, ill-formed UTF-8) anywhere
+            let src = self.s;
+            let srcLen = self.n;
+            let bad = %{ grav_xml_bad(src, srcLen) %} as int;
+            if (bad >= 0) {
+                self.line = 1 + Str.count(self.s[..bad], "\n");
+                self.fail("a character XML does not allow (byte ${bad})");
+            }
             // a byte-order mark, the declaration, comments and processing instructions
             if (self.startsWith("\u{feff}")) { self.i += 3; }
             self.misc();
@@ -187,6 +278,8 @@ namespace std.data {
                 self.i += 1;
             }
             if (self.i == start) { self.fail("expected a name"); }
+            let first = self.s[start];
+            if ((first >= 48 && first <= 57) || first == 45 || first == 46) { self.fail("a name cannot start with a digit, '-' or '.'"); }
             return self.s[start..self.i];
         }
         // Nesting deeper than this is refused (as JSON does): each level is a call,
@@ -292,7 +385,8 @@ namespace std.data {
                         cp = cp * (hex ? 16 : 10) + d;
                         if (cp > 0x10FFFF) { self.fail("bad character reference &" + ent + ";"); }
                     }
-                    if (digits == "" || cp == 0 || (cp >= 0xD800 && cp <= 0xDFFF)) { self.fail("bad character reference &" + ent + ";"); }
+                    let allowed = cp == 9 || cp == 10 || cp == 13 || (cp >= 0x20 && cp <= 0xD7FF) || (cp >= 0xE000 && cp <= 0xFFFD) || cp >= 0x10000;
+                    if (digits == "" || !allowed) { self.fail("bad character reference &" + ent + ";"); }
                     out.append(Utf8.fromCodePoint(cp));
                 }
                 else { self.fail("unknown entity &" + ent + "; (DTD entities are not accepted)"); }

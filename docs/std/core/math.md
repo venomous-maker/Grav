@@ -48,6 +48,11 @@ true
 - `isNaN`, `isInfinite` and `isFinite` check float results: `0.0 / 0.0` is NaN,
   `1.0 / 0.0` is infinite.
 - `factorial` overflows past 20!.
+- The integer functions are exact and fast for every `long`, near 2^63 too:
+  `isPrime` is a deterministic Miller-Rabin test, `primeFactors` uses Pollard's rho
+  after trial division, and `isqrt` never overflows. `nextPowerOfTwo` throws
+  `ArithmeticError` past 2^62, and `abs` of the smallest `int` or `long` throws it
+  too (its absolute value does not fit), so `abs(x) > limit` cannot be dodged.
 
 For random numbers see [`Random`](random.md).
 
@@ -156,8 +161,8 @@ Output:
 - `static fn trunc(x: float) -> float` — x without its fractional part (towards zero).
 - `static fn roundTo(x: float, digits: int) -> float` — Round to `digits` decimal places.
 - `static fn abs(x: float) -> float` — The absolute value.
-- `static fn abs(x: int) -> int` — The absolute value.
-- `static fn abs(x: long) -> long` — The absolute value.
+- `static fn abs(x: int) -> int` — The absolute value. ArithmeticError for the smallest int, whose absolute value does not fit.
+- `static fn abs(x: long) -> long` — The absolute value; ArithmeticError for the smallest long.
 - `static fn min(a: float, b: float) -> float` — The smaller of a and b.
 - `static fn min(a: int, b: int) -> int` — The smaller of a and b.
 - `static fn min(a: long, b: long) -> long` — The smaller of a and b.
@@ -173,7 +178,7 @@ Output:
 - `static fn isFinite(x: float) -> bool` — Whether x is neither infinite nor NaN.
 - `static fn gcd(a: long, b: long) -> long` — The greatest common divisor (always >= 0).
 - `static fn lcm(a: long, b: long) -> long` — The least common multiple (0 when either is 0).
-- `static fn isPrime(n: long) -> bool` — Whether n is a prime number.
+- `static fn isPrime(n: long) -> bool` — Whether n is a prime number. Exact for every long (a deterministic Miller-Rabin test), and fast.
 - `static fn factorial(n: int) -> long` — n! (1 for n <= 1; overflows past 20!).
 - `static fn infinity() -> float` — Positive infinity.
 - `static fn nan() -> float` — A NaN ("not a number") value.
@@ -188,10 +193,10 @@ Output:
 - `static fn mapRange(x: float, inLo: float, inHi: float, outLo: float, outHi: float) -> float` — x scaled from the range inLo..inHi to outLo..outHi.
 - `static fn isClose(a: float, b: float, tolerance: float) -> bool` — Whether a and b differ by at most `tolerance` (for comparing computed floats).
 - `static fn isPowerOfTwo(n: long) -> bool` — Whether n is a power of two (1, 2, 4, 8, ...).
-- `static fn nextPowerOfTwo(n: long) -> long` — The smallest power of two >= n (1 for n <= 1).
+- `static fn nextPowerOfTwo(n: long) -> long` — The smallest power of two >= n (1 for n <= 1); ArithmeticError past 2^62.
 - `static fn binomial(n: int, k: int) -> long` — The number of ways to choose k items from n ("n choose k"); 0 when k is out of range.
 - `static fn fib(n: int) -> long` — The n-th Fibonacci number (fib(0) == 0, fib(1) == 1; overflows past fib(92)).
-- `static fn primeFactors(n: long) -> Array<long>` — The prime factors of n in increasing order, with repeats: factors(12) == [2, 2, 3].
+- `static fn primeFactors(n: long) -> Array<long>` — The prime factors of |n| in increasing order, with repeats: factors(12) == [2, 2, 3]. Fast for every long (trial division, then Pollard's rho).
 
 ### class Stats
 

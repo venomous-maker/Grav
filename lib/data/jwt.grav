@@ -153,10 +153,12 @@ namespace std.data {
             let parts = Str.split(token, ".");
             if (parts.size() != 3) { throw new JwtException("a JWT has three parts"); }
             try {
-                let header = Json.parse(Base64.decode(parts[0]));
-                let claims = Json.parse(Base64.decode(parts[1]));
+                // Strict: one token has exactly one spelling, so a deny list keyed by
+                // the token string cannot be dodged with padding, spaces or spare bits.
+                let header = Json.parse(Base64.decodeBytesUrlStrict(parts[0]).toString());
+                let claims = Json.parse(Base64.decodeBytesUrlStrict(parts[1]).toString());
                 if (!header.isObject() || !claims.isObject()) { throw new JwtException("a JWT's header and claims are JSON objects"); }
-                return new JwtParts(header, claims, parts[0] + "." + parts[1], Base64.decodeBytes(parts[2]));
+                return new JwtParts(header, claims, parts[0] + "." + parts[1], Base64.decodeBytesUrlStrict(parts[2]));
             } catch (e: ValueError) {
                 throw new JwtException("a JWT's parts are Base64 JSON");
             }

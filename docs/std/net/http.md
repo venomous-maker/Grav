@@ -103,7 +103,7 @@ can end the event; an event name or id with a line break throws `ValueError`.
   `getAll`, `getInt`, `has`, `hasToken` (for comma lists like `Connection`),
   `set`, `add`, `setDefault`, `remove`, `keys`, `toMap`. A value containing a line
   break is refused with `ValueError`, so input placed in a header cannot add
-  headers of its own. `Headers.param(value, key)` reads a `; key=value` parameter.
+  headers of its own. `Headers.param(value, key)` reads a `; key=value` parameter (a quoted value may hold `;`, as in `filename="a; b.pdf"`).
 - **`Cookie`** builds a `Set-Cookie` header with its attributes:
   `new Cookie("sid", id).maxAge(3600).secure(true).withSameSite("Strict")`;
   `Cookie.parse(header)` reads one back. `toHeader` throws `ValueError` for a
@@ -160,7 +160,7 @@ HTTP headers: ordered, case-insensitive names, repeatable.
 
 **Static members**
 
-- `static fn param(value: string, key: string) -> string` — A header value's main part and its `; key=value` parameters: "text/html; charset=utf-8" -> "text/html", {charset: "utf-8"} (keys lower case).
+- `static fn param(value: string, key: string) -> string` — One `; key=value` parameter of a header value ("" when absent), with the key matched in any case: param("text/html; charset=utf-8", "charset") is "utf-8". A quoted value may hold `;` and backslash escapes, as RFC 9110 says.
 - `static fn mainValue(value: string) -> string` — The part of a header value before any ';' parameters, trimmed and lower case.
 
 **Methods**

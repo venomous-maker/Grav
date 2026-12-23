@@ -71,7 +71,7 @@ Whole numbers (see the top of this file).
 - `static fn padded(n: long, width: int) -> string` — Padded with zeros to `width` digits ("007"; a "-" comes first).
 - `static fn toChar(n: int) -> string` — The character with code point `n` ("A" for 65), as a UTF-8 string.
 - `static fn ordinal(n: long) -> string` — As an ordinal: "1st", "2nd", "3rd", "11th", "22nd".
-- `static fn abs(n: int) -> int`
+- `static fn abs(n: int) -> int` — The absolute value; ArithmeticError for the smallest int or long, whose absolute value does not fit.
 - `static fn abs(n: long) -> long`
 - `static fn sign(n: long) -> int` — -1, 0 or 1.
 - `static fn min(a: int, b: int) -> int`

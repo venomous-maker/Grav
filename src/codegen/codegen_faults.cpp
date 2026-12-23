@@ -32,6 +32,7 @@ void CodeGen::emitFaultSupport() {
 static GRAV_COLD GRAV_NORETURN void grav_fault_index_of(const char* what, long long i, long long n);
 #define grav_fault_index(i, n) grav_fault_index_of("array", (i), (n))
 static GRAV_COLD GRAV_NORETURN void grav_fault_div(void);
+static GRAV_COLD GRAV_NORETURN void grav_fault_step(void);
 static GRAV_COLD GRAV_NORETURN void grav_fault_null(const char* msg);
 static GRAV_COLD GRAV_NORETURN void grav_fault_enum(long long v, long long n, const char* name);
 static GRAV_COLD GRAV_NORETURN void grav_fault_cast(const GravTypeInfo* from, const GravTypeInfo* to);
@@ -88,6 +89,33 @@ static inline int grav_utf8_len(const char* p) {
     int n = c < 0x80 ? 1 : (c >> 5) == 6 ? 2 : (c >> 4) == 14 ? 3 : (c >> 3) == 30 ? 4 : 1;
     for (int k = 1; k < n; k++) if (((unsigned char)p[k] & 0xC0) != 0x80) return 1; /* malformed: one byte */
     return n;
+}
+/* The length of the well-formed UTF-8 sequence at p, with n bytes left, or 0 when
+   it is not one (RFC 3629: the shortest form, no surrogates, at most U+10FFFF). */
+static inline int grav_utf8_seq(const unsigned char* p, long long n) {
+    unsigned char c = p[0];
+    if (c < 0x80) return 1;
+    if (c < 0xC2 || c > 0xF4) return 0;
+    if (c < 0xE0) return n >= 2 && (p[1] & 0xC0) == 0x80 ? 2 : 0;
+    if (c < 0xF0) {
+        if (n < 3 || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) return 0;
+        if ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] >= 0xA0)) return 0;
+        return 3;
+    }
+    if (n < 4 || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80 || (p[3] & 0xC0) != 0x80) return 0;
+    if ((c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] >= 0x90)) return 0;
+    return 4;
+}
+/* The index of the first byte of s[0..n) that is not well-formed UTF-8, or -1. */
+static inline long long grav_utf8_bad(const char* s, long long n) {
+    const unsigned char* p = (const unsigned char*)s;
+    for (long long i = 0; i < n;) {
+        if (p[i] < 0x80) { i++; continue; }
+        int k = grav_utf8_seq(p + i, n - i);
+        if (!k) return i;
+        i += k;
+    }
+    return -1;
 }
 static inline const char* grav_str_slice(const char* p, int n) {
     if (n == 1) return grav_byte_strs + 2 * (unsigned char)p[0];   /* one byte: a permanent string, no allocation */
@@ -192,6 +220,9 @@ void CodeGen::emitFaultRaisers() {
     defs_ += "static GRAV_COLD GRAV_NORETURN void grav_fault_div(void) {\n"
              "    const char* msg = \"integer division by zero\";\n" +
              (div.empty() ? "    grav_panic(msg);\n" : div) + "}\n";
+    defs_ += "static GRAV_COLD GRAV_NORETURN void grav_fault_step(void) {\n"
+             "    const char* msg = \"a range's step cannot be 0\";\n" +
+             (value.empty() ? "    grav_panic(msg);\n" : value) + "}\n";
     defs_ += "static GRAV_COLD GRAV_NORETURN void grav_fault_null(const char* msg) {\n" +
              (state.empty() ? "    grav_panic(msg);\n" : state) + "}\n";
     defs_ += "static GRAV_COLD GRAV_NORETURN void grav_fault_enum(long long v, long long n, const char* name) {\n"

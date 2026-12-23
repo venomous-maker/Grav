@@ -1,0 +1,14 @@
+running 12 tests
+  ok    a quoted header parameter may hold ';' and escapes (issue #85)
+  ok    every answer of a named-origin CORS policy says Vary: Origin (issue #86)
+  ok    a range loop ends at a bound or step near the type's limit (issue #87)
+  ok    a JWT has one spelling: padding, spaces and spare bits are refused (issue #88)
+  ok    Decimal division and rounding round once and never overflow (issues #89, #90)
+  ok    Math's integer functions end and are exact for every long (issues #91 to #94)
+  ok    an IP address is the whole text: no zone on IPv4, no brackets, no spaces (issue #95)
+  ok    a URL's scheme is at its start, not in its query (issues #96, #97)
+  ok    UTF-8 has one spelling: overlong forms, surrogates and values past U+10FFFF are invalid (issue #98)
+  ok    the XML writer writes only well-formed XML, and names are checked (issues #99, #100)
+  ok    JSON is UTF-8: the reader refuses ill-formed text and the writer never writes it (issue #101)
+  ok    YAML quotes control characters and the line breaks of YAML 1.1 (issue #102)
+result: 12 passed, 0 failed

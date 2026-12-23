@@ -36,6 +36,9 @@ Creme brulee, Sao Paulo
 - `normalize(s, "NFC")` takes the form's name; `isNormalized(s, form)` says
   whether `s` is in it already. `stripAccents` removes accents and other
   combining marks, for slugs and accent-insensitive search.
+- Ill-formed UTF-8 (overlong forms, surrogates, values past U+10FFFF, cut-short
+  sequences) comes out as U+FFFD: normalizing never turns bytes that were not `/`,
+  `.` or `<` into those characters.
 - **Exact and quick.** The tables are Unicode 15.1's (checked against Python's
   `unicodedata` on every code point, in all four forms), about 30 KB, unpacked on
   first use, and left out of programs that never normalize. Pure ASCII text is

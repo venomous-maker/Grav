@@ -12,6 +12,51 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Security
+
+Fixes to eighteen reports by @Steiner-254, where a value at the edge of its type, a
+second spelling of the same text, or a parser disagreement got past a check:
+
+- Range loops never step past their end: `for (i in 0..=n)` with `n` the largest `int`,
+  or a step that would pass the type's limit, used to wrap around and run forever, so
+  a request-chosen bound or page size could pin every worker (#87). The loops count
+  their iterations in unsigned arithmetic; `lo..hi` by 1 keeps the plain C loop, and
+  speed is unchanged. A step of 0 is now a `ValueError` (it looped forever).
+- `Math.isPrime` (now a deterministic Miller-Rabin test), `primeFactors` (Pollard's
+  rho), `isqrt` and `nextPowerOfTwo` no longer hang or answer wrongly near 2^63
+  (#91, #92, #93); `nextPowerOfTwo` throws `ArithmeticError` past 2^62. `Math.abs` and
+  `Integer.abs` of the smallest `int` or `long` throw `ArithmeticError` instead of
+  returning it negative, which let `abs(x) > limit` guards through (#94).
+- `Decimal.div` rounds once (it rounded the dividend first, so `0.6 / 2` to 0 places
+  was 1), and rounding a 38-place amount no longer overflows to 0 (#89, #90).
+- `Jwt` reads each part as canonical URL-safe Base64 (no padding, spaces or spare
+  bits), so one token has one spelling and a deny list keyed by the token string
+  holds (#88); the new `Base64.decodeBytesUrlStrict` is the decoder.
+- `Headers.param` reads quoted values as RFC 9110 says (`;` inside quotes is text,
+  backslash escapes are removed), so multipart file names and boundaries agree with
+  other parsers (#85).
+- `Cors` with origins listed by name says `Vary: Origin` on every response, refused
+  and Origin-less ones too, so a shared cache cannot serve a response without CORS
+  headers to an allowed site (#86).
+- `IpAddress.parse` and `isValid` take the whole text as the address: no spaces, no
+  zone or brackets on IPv4, and a zone on IPv6 only of letters, digits, `.`, `-`
+  and `_`, so `8.8.8.8%25@127.0.0.1` no longer passes an "is public" check (#95).
+- `Url.parse` and `Url.resolve` find a scheme only at the start, so
+  `//evil.example/?x=http://good.example` is on evil.example (#96), and `HttpClient`
+  follows a relative redirect whose query holds a URL (#97).
+- UTF-8 is strict everywhere it is decoded (`Utf8`, `Unicode.nfc` and the other
+  forms): overlong forms, surrogates and values past U+10FFFF are invalid or U+FFFD,
+  so `C0 AF` can no longer pass a check and turn into `/` when normalized (#98).
+- The XML writer turns characters XML 1.0 forbids into U+FFFD and escapes carriage
+  returns, and element and attribute names must be XML names (`ValueError`
+  otherwise; new `Xml.isName` and `Xml.checkName`); the parser refuses forbidden
+  characters and character references too (#99, #100).
+- `Json.parse` refuses ill-formed UTF-8 in strings, and `toJson` writes it as U+FFFD,
+  so Grav always writes JSON that strict readers accept (#101).
+- `Yaml.stringify` quotes control characters, DEL, U+0085, U+2028, U+2029 and `<<`
+  (with `\x`, `\N`, `\L` and `\P` escapes, which `Yaml.parse` now reads too), which
+  YAML 1.1 readers took for line breaks or rejected (#102).
+
 ## 1.21.6 (2026-12-23)
 
 ### Security

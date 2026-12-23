@@ -162,6 +162,10 @@ Output:
   after it.
 - The start, end and step are worked out once, before the first round. Changing
   a variable used in them inside the loop does not change the loop.
+- The loop never steps past its end, even an end at the edge of the type:
+  `for (i in 0..=n)` with `n` the largest `int` runs `n + 1` times and stops, and so
+  does a large `step`. A step of 0 is a `ValueError` (a compile error when it is a
+  literal).
 
 Why does `0..5` exclude 5? Because it matches how indexes work: a list of 5
 elements has indexes `0..5`, and `for (i in 0..xs.size())` visits each exactly once.

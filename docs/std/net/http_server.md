@@ -85,7 +85,9 @@ and a line over 16 KB 431.
   `Cors.allowOrigins([...])` lists the allowed ones, with `allowCredentials`,
   `allowMethods`, `allowHeaderNames`, `exposeHeaderNames` and `maxAge`. Preflight
   OPTIONS requests are answered automatically. Credentials (cookies) are allowed
-  only for origins listed by name: `"*"` never covers them.
+  only for origins listed by name: `"*"` never covers them. With origins listed by
+  name every response says `Vary: Origin`, refused and Origin-less ones too, so a
+  shared cache cannot serve one origin's answer to another.
 - **Conditional requests:** a response with an `etag(...)` is answered
   `304 Not Modified` when the client already has that version (`If-None-Match`).
 - **Ranges:** a `Range: bytes=a-b` request for a tagged response gets
@@ -256,7 +258,7 @@ adds the Access-Control headers to responses.
 - `fn maxAge(seconds: int) -> Cors` — How long a preflight answer may be cached; returns this policy.
 - `fn allows(origin: string) -> bool` — Whether a request from `origin` is allowed.
 - `fn preflight(req: HttpRequest) -> HttpResponse` — The answer to a preflight request.
-- `fn decorate(req: HttpRequest, res: HttpResponse)` — Adds the response headers for an allowed origin.
+- `fn decorate(req: HttpRequest, res: HttpResponse)` — Adds the response headers for an allowed origin. When the answer depends on the Origin header (origins listed by name, or credentials) every response says `Vary: Origin`, refused and Origin-less ones too, so a shared cache never hands one origin's answer to another.
 
 ### class HttpServer
 

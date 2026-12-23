@@ -519,8 +519,9 @@ namespace std.net {
         // The answer to a preflight request.
         public fn preflight(req: HttpRequest) -> HttpResponse {
             let res = HttpResponse.noContent();
-            if (!self.allows(req.origin())) { return res; }
+            if (self.allowHeaders == "") { res.headers.add("Vary", "Access-Control-Request-Headers"); }
             self.decorate(req, res);
+            if (!self.allows(req.origin())) { return res; }
             res.headers.set("Access-Control-Allow-Methods", self.methods);
             let asked = req.header("Access-Control-Request-Headers");
             let headers = self.allowHeaders != "" ? self.allowHeaders : asked;
@@ -528,14 +529,17 @@ namespace std.net {
             res.headers.set("Access-Control-Max-Age", "${self.maxAgeSeconds}");
             return res;
         }
-        // Adds the response headers for an allowed origin.
+        // Adds the response headers for an allowed origin. When the answer depends on
+        // the Origin header (origins listed by name, or credentials) every response
+        // says `Vary: Origin`, refused and Origin-less ones too, so a shared cache
+        // never hands one origin's answer to another.
         public fn decorate(req: HttpRequest, res: HttpResponse) {
+            let any = self.origins.contains("*");
+            if (!any || self.credentials) { res.headers.add("Vary", "Origin"); }
             let origin = req.origin();
             if (!self.allows(origin)) { return; }
-            let any = self.origins.contains("*");
             let trusted = self.credentials && self.names(origin);          // (listed by name: "*" gives no credentials)
             res.headers.set("Access-Control-Allow-Origin", any && !trusted ? "*" : origin);
-            if (!any || self.credentials) { res.headers.add("Vary", "Origin"); }
             if (trusted) { res.headers.set("Access-Control-Allow-Credentials", "true"); }
             if (self.exposeHeaders != "") { res.headers.set("Access-Control-Expose-Headers", self.exposeHeaders); }
         }

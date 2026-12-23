@@ -147,7 +147,8 @@ namespace std.types {
         if (k > 38) return GI_FROM(0);
         grav_i128 p = grav_dec_pow10(k), q = GI_DIV(a, p), r = GI_MOD(a, p);
         if (GI_NEGATIVE(r)) r = GI_NEG(r);
-        if (!GI_LT(GI_ADD(r, r), p)) q = GI_ADD(q, GI_FROM(GI_NEGATIVE(a) ? -1 : 1));
+        /* r >= p - r, not r + r >= p: r + r overflows past 2^127. */
+        if (!GI_LT(r, GI_SUB(p, r))) q = GI_ADD(q, GI_FROM(GI_NEGATIVE(a) ? -1 : 1));
         return q;
     }
     /* The result of an operation: its value and scale, or ok = 0 on overflow. */
@@ -176,13 +177,14 @@ namespace std.types {
     }
     /* a / b to `scale` digits, rounded half away from zero (b is not 0). */
     static grav_dec_r grav_dec_div(long long h1, long long l1, int s1, long long h2, long long l2, int s2, int scale) {
-        grav_i128 a = grav_dec_join(h1, l1), b = grav_dec_join(h2, l2), n;
+        grav_i128 a = grav_dec_join(h1, l1), b = grav_dec_join(h2, l2), n = a;
         int e = scale + s2 - s1;
         if (e >= 0) {
-            n = a;
             for (int i = 0; i < e; i++) if (GI_MULO(n, GI_FROM(10), &n)) return grav_dec_bad();
         } else {
-            n = grav_dec_down(a, -e);
+            /* Scale the divisor up, not the dividend down, so the result rounds once.
+               A divisor past 128 bits is more than twice |a|: the result rounds to 0. */
+            for (int i = 0; i < -e; i++) if (GI_MULO(b, GI_FROM(10), &b)) return grav_dec_make(GI_FROM(0), scale);
         }
         grav_i128 q = GI_DIV(n, b), r = GI_MOD(n, b);
         if (GI_NEGATIVE(r)) r = GI_NEG(r);
