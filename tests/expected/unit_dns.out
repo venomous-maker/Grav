@@ -1,4 +1,5 @@
-running 2 tests
+running 3 tests
   ok    queries and answers on the wire
   ok    lookups against a fake server, over UDP and then TCP
-result: 2 passed, 0 failed
+  ok    only the server's answer to the question asked is taken (issue #51)
+result: 3 passed, 0 failed

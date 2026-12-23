@@ -358,7 +358,7 @@ namespace std.data {
         // Compressed output to the file at `path` (replaced); IOError when it cannot be opened.
         static fn toFile(path: string, level: int = 6) -> GzipWriter {
             let w = new GzipWriter(null, level);
-            let ok = %{ ({ FILE* grav_f = fopen(path, "wb"); ((GravZS*)w->zs)->f = grav_f; grav_f != 0; }) %} as bool;
+            let ok = %{ ({ FILE* grav_f = fopen(path, "wbe"); ((GravZS*)w->zs)->f = grav_f; grav_f != 0; }) %} as bool;
             if (!ok) { throw new IOError("cannot write '" + path + "'"); }
             return w;
         }
@@ -427,7 +427,7 @@ namespace std.data {
         // Reads the gzip file at `path`; IOError when it cannot be opened.
         static fn fromFile(path: string) -> GzipReader {
             let r = new GzipReader(null);
-            let ok = %{ ({ FILE* grav_f = fopen(path, "rb"); ((GravZS*)r->zs)->f = grav_f; grav_f != 0; }) %} as bool;
+            let ok = %{ ({ FILE* grav_f = fopen(path, "rbe"); ((GravZS*)r->zs)->f = grav_f; grav_f != 0; }) %} as bool;
             if (!ok) { throw new IOError("cannot read '" + path + "'"); }
             return r;
         }

@@ -109,7 +109,7 @@ A length of time, stored in milliseconds: Duration.ofMinutes(90) prints as "1h30
 **Static members**
 
 - `static fn ofMillis(n: long) -> Duration` — A duration of `n` milliseconds.
-- `static fn ofSeconds(n: long) -> Duration` — A duration of `n` seconds.
+- `static fn ofSeconds(n: long) -> Duration` — A duration of `n` seconds (ArithmeticError past the milliseconds a long holds, about 292 million years, as for the others: never wrapped).
 - `static fn ofMinutes(n: long) -> Duration` — A duration of `n` minutes.
 - `static fn ofHours(n: long) -> Duration` — A duration of `n` hours.
 - `static fn ofDays(n: long) -> Duration` — A duration of `n` days.

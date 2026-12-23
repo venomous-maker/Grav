@@ -103,11 +103,20 @@ namespace std.net {
             for (i in 0..self.raw.size()) { if (self.raw.get(i) != 0) { return false; } }
             return true;
         }
-        // A public (globally routed) address: none of the above.
+        // A public (globally routed) address: none of the above, nor any other range IANA
+        // keeps from the public internet (0/8, shared 100.64/10, 192.0.0/24, where some
+        // clouds answer metadata requests, benchmarking 198.18/15, the documentation
+        // ranges, 240/4 and broadcast; for IPv6, anything outside 2000::/3, and NAT64,
+        // 6to4, Teredo and the other translation and protocol prefixes, which can lead to
+        // an IPv4 address).
         public fn isPublic() -> bool {
             let a = self.unmapped();
-            return !(a.isLoopback() || a.isPrivate() || a.isLinkLocal() || a.isMulticast() || a.isUnspecified() ||
-                     a.inAny("100.64.0.0/10 192.0.2.0/24 198.51.100.0/24 203.0.113.0/24 2001:db8::/32"));
+            if (a.isLoopback() || a.isPrivate() || a.isLinkLocal() || a.isMulticast() || a.isUnspecified()) { return false; }
+            if (a.rawBytes().size() == 4) {
+                return !a.inAny("0.0.0.0/8 100.64.0.0/10 192.0.0.0/24 192.0.2.0/24 192.88.99.0/24 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24 240.0.0.0/4");
+            }
+            return a.inAny("2000::/3") &&
+                   !a.inAny("2001::/23 2001:db8::/32 2002::/16 3fff::/20 5f00::/16 64:ff9b::/96 64:ff9b:1::/48 100::/64 ::/96 fec0::/10");
         }
         // Whether the address is in one of the space-separated ranges.
         private fn inAny(ranges: string) -> bool {

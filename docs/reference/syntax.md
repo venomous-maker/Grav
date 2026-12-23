@@ -141,7 +141,7 @@ valid identifiers outside type positions.
 
 | Kind | Examples | Type |
 |------|----------|------|
-| integer | `42`, `-7`, `1_000_000`, `0xFF`, `0b1010` | `int`, or `long` if it does not fit |
+| integer | `42`, `-7`, `1_000_000`, `0xFF`, `0o755`, `0b1010` | `int`, or `long` if it does not fit |
 | float | `3.14`, `0.5`, `1.5e3`, `2.0` | `float` |
 | boolean | `true`, `false` | `bool` |
 | null | `null` | references and `T?` |

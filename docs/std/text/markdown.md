@@ -65,7 +65,7 @@ Thanks for joining. See the docs (https://x.io).
 
 **Static members**
 
-- `static fn escape(s: string) -> string`
+- `static fn escape(s: string) -> string` — Text with & < > " ' escaped for HTML: safe as element text and in an attribute quoted either way.
 
 **Fields**
 

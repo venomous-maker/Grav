@@ -24,6 +24,7 @@ import "../data/bytes.grav"
 import "../data/json.grav"
 import "../data/compress.grav"
 import "../data/encoding.grav"
+import "../sys/datetime.grav"
 import "tcp.grav"
 import "url.grav"
 
@@ -266,6 +267,8 @@ namespace std.net {
         public isHttpOnly: bool
         // "Lax", "Strict", "None" or "" (unset).
         public sameSite: string
+        // When it expires, in Unix seconds (an Expires attribute); -1 when not given.
+        public expires: long = -1
 
         constructor(name: string, value: string) {
             self.name = name; self.value = value; self.path = "/"; self.domain = "";
@@ -283,12 +286,24 @@ namespace std.net {
         public fn withDomain(d: string) -> Cookie { self.domain = d; return self; }
         // "Lax", "Strict" or "None" ("None" also needs secure(true) in browsers).
         public fn withSameSite(mode: string) -> Cookie { self.sameSite = mode; return self; }
-        // The Set-Cookie header value.
+        // The Set-Cookie header value. ValueError when the name is not a token (RFC 6265),
+        // or the value, path or domain holds a ';', a ',', a quote, a backslash, white space
+        // or a control character: written as they are, they would end the value and add
+        // attributes of their own ("en; Domain=example.com"). Encode such values first
+        // (Url.encode, Base64).
         public fn toHeader() -> string {
+            Cookie.check("name", self.name, true);
+            Cookie.check("value", self.value, false);
+            Cookie.check("path", self.path, false);
+            Cookie.check("domain", self.domain, false);
+            if (self.sameSite != "" && self.sameSite != "Lax" && self.sameSite != "Strict" && self.sameSite != "None") {
+                throw new ValueError("a cookie's SameSite is Lax, Strict or None, not '" + Str.truncate(self.sameSite, 40) + "'");
+            }
             let sb = new StringBuilder();
             sb.append(self.name).append("=").append(self.value);
             if (self.path != "") { sb.append("; Path=").append(self.path); }
             if (self.domain != "") { sb.append("; Domain=").append(self.domain); }
+            if (self.expires >= 0) { sb.append("; Expires=").append(new DateTime(self.expires).httpDate()); }
             if (self.maxAgeSeconds >= 0) { sb.append("; Max-Age=${self.maxAgeSeconds}"); }
             if (self.isSecure) { sb.append("; Secure"); }
             if (self.isHttpOnly) { sb.append("; HttpOnly"); }
@@ -296,6 +311,21 @@ namespace std.net {
             return sb.toString();
         }
         fn toString() -> string { return self.toHeader(); }
+        // Throws unless `s` is a token (`token`) or cookie text: printable ASCII and UTF-8
+        // without white space, '"', ',', ';' or '\\' (and, for a token, '=' and the other
+        // separators).
+        private static fn check(what: string, s: string, token: bool) {
+            let bad = %{ ({ const unsigned char* grav_p = (const unsigned char*)s; int grav_b = 0;
+                for (; *grav_p && !grav_b; grav_p++) {
+                    unsigned grav_c = *grav_p;
+                    grav_b = grav_c <= 32 || grav_c == 127 || grav_c == '"' || grav_c == ',' || grav_c == ';' || grav_c == '\\' ||
+                             (token && (grav_c >= 128 || strchr("()<>@:/[]?={}", (int)grav_c) != 0));
+                }
+                grav_b; }) %} as bool;
+            if (bad || (token && s == "")) {
+                throw new ValueError("a cookie's ${what} cannot hold white space, ';', ',', '\"', '\\' or control characters" + (token ? " (nor separators)" : "") + ": '" + Str.truncate(s, 40) + "'");
+            }
+        }
         // A Set-Cookie header value read back into a Cookie (unknown attributes are ignored).
         static fn parse(header: string) -> Cookie {
             let parts = Str.split(header, ";");
@@ -312,7 +342,19 @@ namespace std.net {
                 switch (k) {
                     case "path": c.path = v
                     case "domain": c.domain = v
-                    case "max-age": c.maxAgeSeconds = Format.toIntOr(v, -1)
+                    case "max-age": {
+                        // (zero or less: delete it now, RFC 6265 5.2.2)
+                        let t = Str.trim(v);
+                        let digits = Str.startsWith(t, "-") ? t[1..] : t;
+                        if (digits != "" && Str.isDigits(digits)) {
+                            let s = digits.length > 10 ? 2147483647 as long : Format.toLong(digits);
+                            c.maxAgeSeconds = Str.startsWith(t, "-") || s == 0 ? 0 : (s > 2147483647 ? 2147483647 : s as int);
+                        }
+                    }
+                    case "expires": {
+                        let d = DateTime.parseHttpDate(v);
+                        if (d != null) { c.expires = d.unix(); }
+                    }
                     case "secure": c.isSecure = true
                     case "httponly": c.isHttpOnly = true
                     case "samesite": c.sameSite = v
@@ -354,7 +396,7 @@ namespace std.net {
     static const char* grav_http_token(int n) {
         unsigned char b[64];
         if (n > 64) n = 64;
-        FILE* f = fopen("/dev/urandom", "rb");
+        FILE* f = fopen("/dev/urandom", "rbe");
         size_t got = f ? fread(b, 1, (size_t)n, f) : 0;
         if (f) fclose(f);
         for (size_t i = got; i < (size_t)n; i++) b[i] = (unsigned char)(rand() & 255);
@@ -502,6 +544,22 @@ namespace std.net {
         private ctxParent: byte*              // the server's context (its handle: no reference counted)
         private ctxTimeoutMs: int
 
+        // `p` with empty, "." and ".." segments resolved ("//api/./x/../y" is "/api/y"; ".."
+        // stops at the root): the path middleware checks is then the path the router
+        // matches, so a gate on "/api/" cannot be passed by writing "//api/".
+        static fn normalPath(p: string) -> string {
+            if (!Str.startsWith(p, "/") || (!Str.contains(p, "//") && !Str.contains(p, "/."))) { return p; }
+            let out = new Array<string>();
+            for (seg in Str.split(p, "/")) {
+                if (seg == "" || seg == ".") { continue; }
+                if (seg == "..") { if (!out.isEmpty()) { out.pop(); } continue; }
+                out.push(seg);
+            }
+            let last = Str.split(p, "/");
+            let tail = last.size() > 1 && (last[last.size() - 1] == "" || last[last.size() - 1] == "." || last[last.size() - 1] == "..");
+            let joined = "/" + Str.join(out, "/");
+            return tail && !out.isEmpty() ? joined + "/" : joined;
+        }
         constructor(method: string, target: string, version: string) {
             self.method = method;
             self.target = target;
@@ -512,7 +570,7 @@ namespace std.net {
             self.scheme = "http";
             let q = Str.indexOf(target, "?");
             let raw = q >= 0 ? target[..q] : target;
-            self.path = Str.contains(raw, "%") ? Url.decodePath(raw) : raw;   // (only escapes change in decoding)
+            self.path = HttpRequest.normalPath(Str.contains(raw, "%") ? Url.decodePath(raw) : raw);   // (only escapes change in decoding)
             self.queryText = q >= 0 ? target[q + 1..] : "";
             self.queryMap = null;
             self.params = null;                                                  // made when a route captures one
@@ -710,23 +768,48 @@ namespace std.net {
     class EventStream {
         private out: ResponseWriter
         constructor(out: ResponseWriter) { self.out = out; }
-        // Sends an event with this name and data (data may span lines).
+        // Sends an event with this name and data. The data may span lines (ended by "\n",
+        // "\r\n" or a lone "\r", as the browser reads them): each goes out as a data: line,
+        // so no text in it can end the event or start another. ValueError when the event
+        // name holds a line break.
         public fn send(event: string, data: string) {
             let sb = new StringBuilder();
+            EventStream.oneLine("event name", event);
             if (event != "") { sb.append("event: ").append(event).append("\n"); }
-            for (line in Str.split(data, "\n")) { sb.append("data: ").append(line).append("\n"); }
+            for (line in EventStream.lines(data)) { sb.append("data: ").append(line).append("\n"); }
             sb.append("\n");
             self.out.write(sb.toString());
+        }
+        // `s` split at "\r\n", "\r" and "\n".
+        private static fn lines(s: string) -> Array<string> {
+            if (!Str.contains(s, "\r")) { return Str.split(s, "\n"); }
+            return Str.split(Str.replace(Str.replace(s, "\r\n", "\n"), "\r", "\n"), "\n");
+        }
+        private static fn oneLine(what: string, s: string) {
+            if (Str.contains(s, "\n") || Str.contains(s, "\r")) { throw new ValueError("an event stream's ${what} cannot hold a line break"); }
         }
         // Sends a message with no event name.
         public fn data(text: string) { self.send("", text); }
         // Sends an event with an id (clients resume from it with Last-Event-ID).
+        // ValueError when the id or event name holds a line break.
         public fn sendWithId(id: string, event: string, data: string) {
-            self.out.write("id: " + id + "\n");
-            self.send(event, data);
+            EventStream.oneLine("id", id);
+            EventStream.oneLine("event name", event);
+            let sb = new StringBuilder();
+            sb.append("id: ").append(id).append("\n");
+            if (event != "") { sb.append("event: ").append(event).append("\n"); }
+            for (line in EventStream.lines(data)) { sb.append("data: ").append(line).append("\n"); }
+            sb.append("\n");
+            self.out.write(sb.toString());
         }
-        // Sends a comment line (keeps idle connections open through proxies).
-        public fn comment(text: string) { self.out.write(": " + text + "\n\n"); }
+        // Sends a comment (keeps idle connections open through proxies); each of its
+        // lines is a comment line.
+        public fn comment(text: string) {
+            let sb = new StringBuilder();
+            for (line in EventStream.lines(text)) { sb.append(": ").append(line).append("\n"); }
+            sb.append("\n");
+            self.out.write(sb.toString());
+        }
         // Tells the client how long to wait before reconnecting.
         public fn retry(ms: int) { self.out.write("retry: ${ms}\n\n"); }
     }
@@ -977,6 +1060,22 @@ namespace std.net {
 
     // Reading and writing HTTP messages on a TcpStream (shared by server and client).
     class Http {
+        // `s` with each control character written as \n, \r, \t or \xNN: text a client
+        // chose (a decoded URL, a header, an exception's message) made safe for a log
+        // line, which it can then neither end nor fill with terminal escape codes.
+        static fn printable(s: string) -> string {
+            return %{ ({ const unsigned char* grav_p = (const unsigned char*)s; size_t grav_n = 0, grav_k = 0;
+                for (; grav_p[grav_k]; grav_k++) grav_n += (grav_p[grav_k] < 32 || grav_p[grav_k] == 127) ? 4 : 1;
+                char* grav_o = grav_str_new(grav_n); size_t grav_j = 0;
+                for (grav_k = 0; grav_p[grav_k]; grav_k++) {
+                    unsigned grav_c = grav_p[grav_k];
+                    if (grav_c >= 32 && grav_c != 127) { grav_o[grav_j++] = (char)grav_c; continue; }
+                    grav_o[grav_j++] = '\\';
+                    if (grav_c == '\n') grav_o[grav_j++] = 'n'; else if (grav_c == '\r') grav_o[grav_j++] = 'r'; else if (grav_c == '\t') grav_o[grav_j++] = 't';
+                    else { grav_o[grav_j++] = 'x'; grav_o[grav_j++] = "0123456789abcdef"[grav_c >> 4]; grav_o[grav_j++] = "0123456789abcdef"[grav_c & 15]; }
+                }
+                grav_o[grav_j] = 0; (const char*)grav_o; }) %} as string;
+        }
         // The longest request line or header line accepted (bytes).
         static fn maxLineBytes() -> int { return 16384; }
         // The Content-Type for a file name, from its extension ("application/octet-stream"
@@ -1063,6 +1162,35 @@ namespace std.net {
                 }
             }
             if (sized && coded) { throw new NetError("both Content-Length and Transfer-Encoding"); }
+        }
+        // Throws NetError unless the request names one host in one valid way: at most one
+        // Host header (one is required in HTTP/1.1), holding a host name, IPv4 address or
+        // [IPv6] address and an optional :port, nothing else (RFC 9112 3.2). A proxy that
+        // read another Host than the server, or a link built from "user@evil.example" by
+        // req.url(), would name another site.
+        static fn checkHost(headers: Headers, required: bool) {
+            let seen = 0;
+            let value = "";
+            for (i in 0..headers.size()) {
+                let name = headers.nameAt(i);
+                if (name.length == 4 && Str.equalsIgnoreCase(name, "Host")) { seen += 1; value = headers.valueAt(i); }
+            }
+            if (seen > 1) { throw new NetError("more than one Host"); }
+            if (seen == 0) { if (required) { throw new NetError("an HTTP/1.1 request needs a Host header"); } return; }
+            let ok = %{ ({ const char* grav_h = value; const char* grav_e = grav_h + strlen(grav_h); int grav_ok = grav_h < grav_e;
+                if (grav_ok && *grav_h == '[') {
+                    const char* grav_c = strchr(grav_h, ']');
+                    grav_ok = grav_c && grav_c > grav_h + 1 && strspn(grav_h + 1, "0123456789abcdefABCDEF:.") == (size_t)(grav_c - grav_h - 1);
+                    grav_h = grav_ok ? grav_c + 1 : grav_e;
+                } else if (grav_ok) {
+                    size_t grav_n = strspn(grav_h, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-._~");
+                    grav_ok = grav_n > 0; grav_h += grav_n;
+                }
+                if (grav_ok && grav_h < grav_e) {
+                    grav_ok = *grav_h == ':' && strspn(grav_h + 1, "0123456789") == strlen(grav_h + 1) && strlen(grav_h + 1) <= 5;
+                }
+                grav_ok; }) %} as bool;
+            if (!ok) { throw new NetError("bad Host: " + Str.truncate(value, 60)); }
         }
         // The body described by `headers` (chunked or Content-Length, at most
         // `limit` bytes). With `untilClose`, a body with neither is read until the

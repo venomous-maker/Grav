@@ -1639,7 +1639,7 @@ class Workspace {
   parameterHints(file, from, to) {
     const text = this.text(file) || "";
     const raws = splitLines(text), masked = splitLines(mask(text)), out = [];
-    const LITERAL = /^(?:-?\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?|0[xXbB]\w+|r?"(?:[^"\\]|\\.)*"|r?"{3}[\s\S]*|'(?:[^'\\]|\\.)+'|true|false|null)$/;
+    const LITERAL = /^(?:-?\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?|0[xXbBoO]\w+|r?"(?:[^"\\]|\\.)*"|r?"{3}[\s\S]*|'(?:[^'\\]|\\.)+'|true|false|null)$/;
     const NOT_CALLS = new Set([...KEYWORDS, "print", "println", "str", "assert", "assertEq", "panic", "typename", "nameof", "sizeof", "reflect", "env"]);
     for (let i = Math.max(0, from); i <= Math.min(to, masked.length - 1); i++) {
       const m = masked[i], raw = raws[i];

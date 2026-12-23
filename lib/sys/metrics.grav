@@ -64,7 +64,7 @@ namespace std.sys {
     }
     // A "Key:   value" number from /proc/self/status (kB values in bytes); -1 when absent.
     static double grav_m_status(const char* key) {
-        FILE* f = fopen("/proc/self/status", "r");
+        FILE* f = fopen("/proc/self/status", "re");
         if (!f) return -1;
         char line[256]; size_t k = strlen(key); double v = -1;
         while (fgets(line, sizeof line, f)) {
@@ -88,13 +88,13 @@ namespace std.sys {
     static double grav_m_max_fds(void) { struct rlimit r; return getrlimit(RLIMIT_NOFILE, &r) == 0 ? (double)r.rlim_cur : -1; }
     // The process start time (unix seconds), from /proc/self/stat and the boot time.
     static double grav_m_start_time(void) {
-        FILE* f = fopen("/proc/self/stat", "r");
+        FILE* f = fopen("/proc/self/stat", "re");
         if (!f) return -1;
         char buf[1024]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
         char* p = strrchr(buf, ')'); if (!p) return -1;
         unsigned long long start = 0; int field = 2;
         for (char* t = strtok(p + 1, " "); t; t = strtok(NULL, " ")) { if (++field == 22) { start = strtoull(t, NULL, 10); break; } }
-        FILE* s = fopen("/proc/stat", "r"); if (!s) return -1;
+        FILE* s = fopen("/proc/stat", "re"); if (!s) return -1;
         char line[256]; double btime = -1;
         while (fgets(line, sizeof line, s)) if (strncmp(line, "btime ", 6) == 0) { btime = strtod(line + 6, NULL); break; }
         fclose(s);

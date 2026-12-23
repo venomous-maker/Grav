@@ -456,6 +456,7 @@ namespace std.data {
             }
             self.i += len;
             if (cp > 0x10FFFF || (cp >= 0xD800 && cp <= 0xDFFF)) { self.fail("not a Unicode scalar value"); }
+            if (cp == 0) { self.fail("\\u0000: a string cannot hold a NUL"); }
             return Utf8.fromCodePoint(cp);
         }
     }

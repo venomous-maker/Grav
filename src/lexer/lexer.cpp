@@ -146,20 +146,21 @@ Token Lexer::scanNumber() {
               : (c >= 'A' && c <= 'F') ? c - 'A' + 10 : 99;
         return v < base ? v : -1;
     };
-    // 0x1F (hex) and 0b1010 (binary); `_` may separate digits: 1_000_000.
-    if (peek() == '0' && (peekNext() == 'x' || peekNext() == 'X' || peekNext() == 'b' || peekNext() == 'B')) {
+    // 0x1F (hex), 0o755 (octal) and 0b1010 (binary); `_` may separate digits: 1_000_000.
+    if (peek() == '0' && (peekNext() == 'x' || peekNext() == 'X' || peekNext() == 'b' || peekNext() == 'B' ||
+                          peekNext() == 'o' || peekNext() == 'O')) {
         advance();
         char prefix = advance();
-        int base = (prefix == 'x' || prefix == 'X') ? 16 : 2;
+        int base = (prefix == 'x' || prefix == 'X') ? 16 : (prefix == 'o' || prefix == 'O') ? 8 : 2;
         unsigned long long v = 0;
         int n = 0;
         while (peek() == '_' || digitOf(peek(), base) >= 0 ||
-               (base == 2 && std::isalnum(static_cast<unsigned char>(peek())))) {
+               (base != 16 && std::isalnum(static_cast<unsigned char>(peek())))) {
             char c = advance();
             if (c == '_') continue;
             int d = digitOf(c, base);
-            if (d < 0) throw GravError("lex", line_, col_, std::string("invalid digit '") + c + "' in a " +
-                                                             (base == 16 ? "hex" : "binary") + " literal");
+            if (d < 0) throw GravError("lex", line_, col_, std::string("invalid digit '") + c + "' in " +
+                                                             (base == 16 ? "a hex" : base == 8 ? "an octal" : "a binary") + " literal");
             v = v * base + static_cast<unsigned>(d);
             ++n;
         }

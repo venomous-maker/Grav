@@ -1,0 +1,249 @@
+// More of what a client, a peer or a document can send to hurt a program: each test is
+// an attack that worked before (issues #30 to #74).
+import "std"
+import "std/net"
+import "std/data"
+import "std/text"
+
+fn err(f: fn()) -> string { try { f() } catch (e: Exception) { return e.message() } return "no error" }
+
+class Account {
+    public name: string = ""
+    protected role: string = "user"
+    public readonly id: long = 7
+    public qty: int = 0
+    constructor() {}
+    fn roleOf() -> string { return self.role }
+}
+
+// A test server, and `ask`, which sends raw bytes and returns "status line | body".
+fn rawAsk(s: HttpServer, raw: string) -> string {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.write(raw)
+    t.shutdownWrite()
+    let all = t.readAll()
+    t.close()
+    let body = Str.indexOf(all, "\r\n\r\n")
+    return Str.split(all, "\r\n")[0] + " | " + (body >= 0 ? all[body + 4..] : "")
+}
+
+fn wsFrame(b0: int, payload: Bytes, mask: bool) -> Bytes {
+    let f = new Bytes()
+    f.appendByte(b0).appendByte((mask ? 128 : 0) | payload.size())
+    if (mask) { f.appendUint(0, 4) }
+    return f.append(payload)
+}
+
+test "middleware sees the path the router matches (issue #30)" {
+    let s = new HttpServer()
+    s.use(fn(req: HttpRequest) -> HttpResponse { return Str.startsWith(req.path, "/admin") ? HttpResponse.text(403, "gate") : null })
+    s.get("/admin/x", fn(req: HttpRequest) => HttpResponse.text("secret"))
+    s.start(0)
+    for (p in ["/admin/x", "//admin/x", "/./admin/x", "/x/../admin/x", "/%2Fadmin/x"]) {
+        assertEq(rawAsk(s, "GET " + p + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"), "HTTP/1.1 403 Forbidden | gate")
+    }
+    s.stop()
+    assertEq(HttpRequest.normalPath("/a/./b/../c"), "/a/c")
+    assertEq(HttpRequest.normalPath("/../../etc"), "/etc")
+    assertEq(HttpRequest.normalPath("/x/"), "/x/")
+}
+
+test "a WebSocket opens only from an allowed origin, and its framing rules hold (issues #31, #44)" {
+    let s = new HttpServer()
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) {
+        assertEq(ws.request.path, "/ws")
+        ws.messages(fn(m: WsMessage) { ws.send("echo " + m.text()) })
+    })
+    s.start(0)
+    let up = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:${s.port()}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+    assertEq(rawAsk(s, up + "Origin: https://evil.example\r\n\r\n"), "HTTP/1.1 403 Forbidden | ")
+    assert(Str.startsWith(rawAsk(s, up + "Origin: http://127.0.0.1:${s.port()}\r\n\r\n"), "HTTP/1.1 101"))
+    // what the server answers a frame with: "msg <text>" or "close <code>"
+    let send = fn(f: Bytes) -> string {
+        let t = TcpStream.connect("127.0.0.1", s.port())
+        t.write(up + "\r\n")
+        while (t.readLine() != "") {}
+        t.writeBytes(f)
+        t.setTimeoutMs(5000)
+        let h = t.readExactly(2)
+        let body = t.readExactly(h.get(1) & 127)
+        t.close()
+        return (h.get(0) & 15) == 8 ? "close ${body.readUint(0, 2)}" : "msg " + body.toString()
+    }
+    let hi = Bytes.fromString("hi")
+    assertEq(send(wsFrame(0x81, hi, true)), "msg echo hi")
+    assertEq(send(wsFrame(0x81, hi, false)), "close 1002")                  // not masked
+    assertEq(send(wsFrame(0xC1, hi, true)), "close 1002")                   // RSV1
+    assertEq(send(wsFrame(0x83, hi, true)), "close 1002")                   // unknown opcode
+    assertEq(send(wsFrame(0x09, new Bytes(), true)), "close 1002")          // a fragmented ping
+    assertEq(send(wsFrame(0x81, Bytes.fromHex("c328"), true)), "close 1007")   // not UTF-8
+    assertEq(send(wsFrame(0x81, Bytes.fromHex("eda080"), true)), "close 1007") // a surrogate
+    assertEq(send(wsFrame(0x01, Bytes.fromString("a"), true).append(wsFrame(0x81, Bytes.fromString("b"), true))), "close 1002")
+    assertEq(send(wsFrame(0x01, Bytes.fromString("a"), true).append(wsFrame(0x80, Bytes.fromString("b"), true))), "msg echo ab")
+    s.stop()
+    // with a Cors policy, its origins decide
+    let c = new HttpServer().cors(Cors.allowOrigins(["https://app.example"]))
+    WebSocket.route(c, "/ws", fn(ws: WebSocket) {})
+    c.start(0)
+    let up2 = "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n"
+    assert(Str.startsWith(rawAsk(c, up2 + "Origin: https://app.example\r\n\r\n"), "HTTP/1.1 101"))
+    assertEq(rawAsk(c, up2 + "Origin: http://127.0.0.1\r\n\r\n"), "HTTP/1.1 403 Forbidden | ")
+    c.stop()
+}
+
+test "a request names one host, one valid way (issue #35)" {
+    let s = new HttpServer()
+    s.get("/", fn(req: HttpRequest) => HttpResponse.text(req.host()))
+    s.start(0)
+    let ask = fn(hosts: string) -> string { return rawAsk(s, "GET / HTTP/1.1\r\n" + hosts + "Connection: close\r\n\r\n") }
+    assertEq(ask("Host: a\r\nHost: b\r\n"), "HTTP/1.1 400 Bad Request | more than one Host")
+    assertEq(ask("Host: user@evil.example\r\n"), "HTTP/1.1 400 Bad Request | bad Host: user@evil.example")
+    assertEq(ask("Host: a/b\r\n"), "HTTP/1.1 400 Bad Request | bad Host: a/b")
+    assertEq(ask("Host: \r\n"), "HTTP/1.1 400 Bad Request | bad Host: ")
+    assertEq(ask("Host: a.example:99999999\r\n"), "HTTP/1.1 400 Bad Request | bad Host: a.example:99999999")
+    assertEq(ask("Host: a.example:8080\r\n"), "HTTP/1.1 200 OK | a.example:8080")
+    assertEq(ask("Host: [::1]:80\r\n"), "HTTP/1.1 200 OK | [::1]:80")
+    assertEq(rawAsk(s, "GET / HTTP/1.0\r\n\r\n"), "HTTP/1.1 200 OK | ")
+    s.stop()
+}
+
+test "a URL with a backslash before its path is refused (issue #36)" {
+    assert(Str.startsWith(err(fn() { Url.parse("http://good.example\\@evil.example/") }), "URL has a backslash"))
+    assert(Str.startsWith(err(fn() { Url.parse("http://good.example\\x/") }), "URL has a backslash"))
+    assert(!Url.isValid("http://a b/"))
+    assertEq(Url.parse("http://u:p@h.example:81/x").host, "h.example")
+}
+
+test "control characters in the server's error log are escaped (issue #57)" {
+    assertEq(Http.printable("a\nb\r\u{1b}[31m\tz\u{7f}"), "a\\nb\\r\\x1b[31m\\tz\\x7f")
+    assertEq(Http.printable("plain é"), "plain é")
+}
+
+test "cookies cannot add attributes, and the client jar keeps them as browsers do (issues #52, #70, #74)" {
+    assert(Str.startsWith(err(fn() { new Cookie("lang", "en; Domain=evil.example").toHeader() }), "a cookie's value cannot hold"))
+    assert(Str.startsWith(err(fn() { new Cookie("a=b", "x").toHeader() }), "a cookie's name cannot hold"))
+    assert(Str.startsWith(err(fn() { new Cookie("", "x").toHeader() }), "a cookie's name cannot hold"))
+    assert(Str.startsWith(err(fn() { new Cookie("a", "x").withPath("/\r\nX: y").toHeader() }), "a cookie's path cannot hold"))
+    assert(Str.startsWith(err(fn() { new Cookie("a", "x").withDomain("a.example; Secure").toHeader() }), "a cookie's domain cannot hold"))
+    assert(Str.startsWith(err(fn() { new Cookie("a", "x").withSameSite("Lax; Domain=x").toHeader() }), "a cookie's SameSite"))
+    assertEq(new Cookie("a", "x").toHeader(), "a=x; Path=/; HttpOnly; SameSite=Lax")
+    let c = Cookie.parse("s=1; Max-Age=-5; Path=/p; Expires=Wed, 21 Oct 2015 07:28:00 GMT")
+    assertEq(c.maxAgeSeconds, 0)
+    assertEq(c.expires, 1445412480 as long)
+    let s = new HttpServer()
+    s.get("/set", fn(req: HttpRequest) -> HttpResponse {
+        let past = new Cookie("past", "1")
+        past.expires = 1445412480 as long
+        return HttpResponse.text("ok").setCookie(new Cookie("sec", "1").secure(true)).setCookie(new Cookie("p", "2").withPath("/only"))
+            .setCookie(new Cookie("kept", "3")).setCookie(new Cookie("gone", "1").maxAge(0)).setCookie(past)
+    })
+    s.get("/drop", fn(req: HttpRequest) => HttpResponse.text("ok").header("Set-Cookie", "kept=; Max-Age=-1; Path=/"))
+    s.get("/echo", fn(req: HttpRequest) => HttpResponse.text(req.headers.get("Cookie")))
+    s.get("/only/x", fn(req: HttpRequest) => HttpResponse.text(req.headers.get("Cookie")))
+    s.get("/onlyx", fn(req: HttpRequest) => HttpResponse.text(req.headers.get("Cookie")))
+    s.start(0)
+    let cl = new HttpClient().useCookies(true)
+    cl.get(s.baseUrl() + "/set")
+    assertEq(cl.get(s.baseUrl() + "/echo").body(), "kept=3")            // not Secure over http, not /only, not expired
+    assertEq(cl.get(s.baseUrl() + "/only/x").body(), "p=2; kept=3")
+    assertEq(cl.get(s.baseUrl() + "/onlyx").body(), "kept=3")
+    cl.get(s.baseUrl() + "/drop")
+    assertEq(cl.get(s.baseUrl() + "/echo").body(), "")                  // a negative Max-Age deletes it
+    s.stop()
+}
+
+test "isPublic leaves out every special-purpose range (issue #53)" {
+    for (a in ["0.1.2.3", "192.0.0.8", "198.18.0.1", "198.19.255.255", "240.0.0.1", "255.255.255.255", "64:ff9b::7f00:1",
+               "2002:7f00:1::", "2001::1", "fec0::1", "100::1", "::7f00:1", "2001:db8::1", "::ffff:10.0.0.1"]) {
+        assert(!IpAddress.parse(a).isPublic(), a)
+    }
+    for (a in ["8.8.8.8", "1.1.1.1", "2606:4700::1111", "::ffff:8.8.8.8"]) { assert(IpAddress.parse(a).isPublic(), a) }
+}
+
+test "an event stream's fields cannot start another event (issue #68)" {
+    let s = new HttpServer()
+    s.get("/ev", fn(req: HttpRequest) => HttpResponse.eventStream(fn(ev: EventStream) {
+        ev.send("tick", "a\rdata: forged\r\nb\n\nevent: x")
+        ev.comment("c\nevent: x")
+        let refused = 0
+        try { ev.sendWithId("1\nevent: y", "t", "d") } catch (e: ValueError) { refused += 1 }
+        try { ev.send("t\revent: y", "d") } catch (e: ValueError) { refused += 1 }
+        ev.data("refused ${refused}")
+    }))
+    s.start(0)
+    let body = new HttpClient().get(s.baseUrl() + "/ev").body()
+    assertEq(body, "event: tick\ndata: a\ndata: data: forged\ndata: b\ndata: \ndata: event: x\n\n: c\n: event: x\n\ndata: refused 2\n\n")
+    s.stop()
+}
+
+test "HTML sanitizing is bounded in depth, and Markdown.escape covers quotes (issues #48, #69)" {
+    let deep = Html.sanitize(Str.repeat("<div>", 200) + "<a href=\"http://e.x\">y")
+    assertEq(Str.count(deep, "<div>"), 128)
+    assertEq(Str.count(deep, "</div>"), 128)
+    assertEq(Str.count(deep, "<a"), 0)
+    assert(Str.contains(deep, "y"))
+    assertEq(Markdown.escape("a'b\"c<d>&"), "a&#39;b&quot;c&lt;d&gt;&amp;")
+    assertEq(Markdown.toHtml("it's *fine*"), "<p>it's <em>fine</em></p>")
+}
+
+test "numbers out of range, NULs and fields not meant for input are refused (issues #56, #60, #65, #67)" {
+    assertEq(err(fn() { Json.parse("2147483648").asInt() }), "2147483648 is outside the int range")
+    assertEq(Json.parse("{\"q\":2147483648}").getInt("q", -1), -1)
+    assertEq(err(fn() { Json.parse("1e30").asLong() }), "1e+30 is outside the long range")
+    assert(Str.contains(err(fn() { JsonMap.read::<Account>("{\"name\":\"a\",\"qty\":2147483648}") }), "a whole number from -2147483648 to 2147483647"))
+    let a = JsonMap.read::<Account>("{\"name\":\"a\",\"role\":\"admin\",\"id\":99,\"qty\":3}")
+    assertEq("${a.name} ${a.roleOf()} ${a.id} ${a.qty}", "a user 7 3")
+    assertEq(JsonMap.write(a), "{\"name\":\"a\",\"id\":7,\"qty\":3}")
+    let schema = JsonSchema.forClass(reflect(Account)).toJson()
+    assert(Str.contains(schema, "\"readOnly\":true"))
+    assert(Str.contains(schema, "\"required\":[\"name\",\"qty\"]"))
+    assert(Str.contains(err(fn() { Json.parse("{\"role\\u0000\":\"admin\"}") }), "a string cannot hold a NUL"))
+    assert(Str.contains(err(fn() { Yaml.parse("a: \"x\\0y\"") }), "a string cannot hold a NUL"))
+    assert(Str.contains(err(fn() { Toml.parse("a = \"x\\u0000y\"") }), "a string cannot hold a NUL"))
+    assertEq(Url.decode("role%00x%41"), "role%00xA")
+}
+
+test "formats, dates and durations are checked in full (issues #37, #58, #59)" {
+    for (s in ["2026-+1-+5", "2026- 1- 5"]) { assert(!JsonFormats.check("date", s), s) }
+    assert(JsonFormats.check("date", "2026-01-05"))
+    for (s in [":::", "1::2:3:4:5:6:7:8", "1:2:3:4:5:6:7", "1:::2", "1:2::3:", "1::2::3"]) { assert(!JsonFormats.check("ipv6", s), s) }
+    for (s in ["::", "1::", "::1", "1:2:3:4:5:6:7:8", "::ffff:1.2.3.4"]) { assert(JsonFormats.check("ipv6", s), s) }
+    for (s in ["2025-02-30", "2025-02-29", "2025-04-31", "2025-01-01T10:00:00+99:99", "2025-01-01T23:59:60Z"]) {
+        assert(Str.startsWith(err(fn() { DateTime.parse(s) }), "not a date"), s)
+    }
+    assertEq(err(fn() { DateTime.parse("2024-02-29") }), "no error")
+    assertEq(err(fn() { DateTime.parse("2025-01-01T10:00:00+05:30") }), "no error")
+    assertEq(err(fn() { DateTime.parse("2025-02-31", "%Y-%m-%d") }), "'2025-02-31' does not match '%Y-%m-%d'")
+    assertEq(err(fn() { Duration.parse("213503982334d") }), "not a duration: '213503982334d' is too long")
+    assertEq(err(fn() { Duration.ofDays(213503982334 as long) }), "213503982334 x 86400000 ms is too long for a Duration")
+    assertEq(Duration.parse("1h30m").ms, 5400000 as long)
+}
+
+test "files get the mode asked for, logs one line per entry, children no descriptors (issues #34, #72, #73)" {
+    let dir = Dir.temp() + "/grav-hostile-${Process.pid()}"
+    Dir.create(dir, 0o700)
+    assertEq(new File(dir).mode(), 0o700)
+    let f = new File(dir + "/secret")
+    f.write("token", 0o600)
+    assertEq(f.mode(), 0o600)
+    assertEq(f.read(), "token")
+    assert(f.setMode(0o640))
+    assertEq(f.mode(), 0o640)
+    let old = Process.setUmask(0o077)
+    new File(dir + "/after").write("y")
+    assertEq(new File(dir + "/after").mode(), 0o600)
+    Process.setUmask(old)
+    let log = new Logger("auth").toFile(dir + "/a.log", 0o600)
+    log.timestamps = false
+    log.with("user", "bob\nFORGED line").info("login\r\nfake")
+    assertEq(new File(dir + "/a.log").mode(), 0o600)
+    let text = new File(dir + "/a.log").read()
+    assertEq(Str.count(text, "\n"), 1)
+    assert(Str.contains(text, "login\\r\\nfake"))
+    assert(Str.contains(text, "user=\"bob\\nFORGED line\""))
+    // a child sees 0, 1, 2 and the descriptor ls opens, whatever this process has open
+    let l = TcpListener.bind("127.0.0.1", 0)
+    assertEq(Str.trim(new Command("sh").arg("-c").arg("ls /proc/self/fd | wc -l").output()), "4")
+    l.close()
+    Dir.removeAll(dir)
+}

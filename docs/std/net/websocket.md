@@ -49,6 +49,17 @@ closed: true, code 4000, reason: see you
 - `wss://` URLs use TLS; `WebSocket.connect(url, timeoutMs, ctx)` takes a
   [`TlsContext`](tls.md) for servers the system does not trust, and a server
   started with `HttpServer.startTls` serves `wss://` on its routes.
+- **Origins.** A browser opens a WebSocket from any site, with the user's cookies,
+  so `route` checks the `Origin` header: with a [`Cors`](http_server.md) policy on
+  the server, the origins it allows may connect; without one, only the server's own
+  (the `Origin`'s host is the `Host` header). Clients that send no `Origin` (not
+  browsers) are let in; anything else gets 403. `route(server, path, handler,
+  allowOrigin)` decides with a function of the request instead, and in the handler
+  `ws.request` is the upgrade request (its headers, cookies and address).
+- **Framing.** The server closes with 1002 a frame that breaks RFC 6455 (unmasked
+  from a client, reserved bits, unknown opcodes, a control frame fragmented or longer
+  than 125 bytes, a new message inside a fragmented one), and with 1007 a text
+  message that is not UTF-8.
 
 ## API
 
@@ -88,7 +99,9 @@ A WebSocket connection (either end).
 - `static fn connect(url: string, timeoutMs: int) -> WebSocket` — Opens a WebSocket to `url` (ws:// or wss://), waiting at most `timeoutMs` (NetError on failure).
 - `static fn connect(url: string, timeoutMs: int, tls: TlsContext) -> WebSocket` — Opens a WebSocket; for wss://, `tls` says which servers to trust (null: the system's CAs).
 - `static fn accept(req: HttpRequest, conn: TcpStream) -> WebSocket` — Complete the server side of the handshake for an upgrade request.
-- `static fn route(server: HttpServer, path: string, handler: fn(WebSocket))` — Serve WebSockets on `path` of an HttpServer: `handler` runs on the connection's thread; the socket is closed when it returns.
+- `static fn route(server: HttpServer, path: string, handler: fn(WebSocket))` — Serve WebSockets on `path` of an HttpServer: `handler` runs on the connection's thread; the socket is closed when it returns. A browser opens a WebSocket from any site, with the user's cookies, so the Origin header is checked: with a Cors policy on the server (HttpServer.cors), only the origins it allows may connect; without one, only the server's own (Origin's host is the Host header). Clients that send no Origin (not browsers) are let in. Other requests get 403. To decide otherwise, use the form with `allowOrigin`.
+- `static fn route(server: HttpServer, path: string, handler: fn(WebSocket), allowOrigin: fn(HttpRequest) -> bool)` — As route(server, path, handler), with `allowOrigin` deciding which requests may connect (it sees the request; Origin is req.origin()).
+- `static fn sameOrCors(server: HttpServer, req: HttpRequest) -> bool` — Whether `req` may open a WebSocket by the default rule of route().
 
 **Fields**
 
@@ -96,6 +109,7 @@ A WebSocket connection (either end).
 - `closeReason: string` — The reason text the peer sent with its close, or "".
 - `maxMessageBytes: int` — Messages larger than this (bytes) close the connection with 1009.
 - `path: string` — The request path (server side) or URL (client side).
+- `request: HttpRequest = null` — The upgrade request (server side: its headers, cookies, remote address and context, for the handler to check who is connecting); null on the client side.
 
 **Methods**
 

@@ -1,4 +1,4 @@
-running 7 tests
+running 8 tests
   ok    IP addresses: parsing, kinds and canonical text
   ok    CIDR ranges
   ok    Unix sockets carry lines
@@ -6,4 +6,5 @@ running 7 tests
   ok    SMTP: STARTTLS, login and a multipart message
   ok    SMTP refuses to log in without TLS, and reports server errors
   ok    SMTP: an address that would add commands to the envelope is refused (issue #3)
-result: 7 passed, 0 failed
+  ok    SMTP: replies injected before the TLS handshake are refused (issue #46)
+result: 8 passed, 0 failed

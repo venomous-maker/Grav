@@ -72,13 +72,13 @@ namespace std.net {
                 let res = self.client.send("POST", self.url, Bytes.fromString(body), "application/json", h);
                 if (res.status >= 300) {
                     self.failed += spans.size() as long;
-                    IO.eprint("grav trace: the collector at ${self.url} answered ${res.status}: " + Str.truncate(res.body(), 200));
+                    IO.eprint("grav trace: the collector at ${self.url} answered ${res.status}: " + Http.printable(Str.truncate(res.body(), 200)));
                     return;
                 }
                 self.sent += spans.size() as long;
             } catch (e: Exception) {
                 self.failed += spans.size() as long;
-                IO.eprint("grav trace: cannot send spans to ${self.url}: " + e.message());
+                IO.eprint("grav trace: cannot send spans to ${self.url}: " + Http.printable(e.message()));
             }
         }
         fn shutdown() {}

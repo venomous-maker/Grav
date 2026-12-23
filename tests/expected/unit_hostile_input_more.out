@@ -1,0 +1,14 @@
+running 12 tests
+  ok    middleware sees the path the router matches (issue #30)
+  ok    a WebSocket opens only from an allowed origin, and its framing rules hold (issues #31, #44)
+  ok    a request names one host, one valid way (issue #35)
+  ok    a URL with a backslash before its path is refused (issue #36)
+  ok    control characters in the server's error log are escaped (issue #57)
+  ok    cookies cannot add attributes, and the client jar keeps them as browsers do (issues #52, #70, #74)
+  ok    isPublic leaves out every special-purpose range (issue #53)
+  ok    an event stream's fields cannot start another event (issue #68)
+  ok    HTML sanitizing is bounded in depth, and Markdown.escape covers quotes (issues #48, #69)
+  ok    numbers out of range, NULs and fields not meant for input are refused (issues #56, #60, #65, #67)
+  ok    formats, dates and durations are checked in full (issues #37, #58, #59)
+  ok    files get the mode asked for, logs one line per entry, children no descriptors (issues #34, #72, #73)
+result: 12 passed, 0 failed

@@ -267,6 +267,10 @@ namespace std.text {
                 while (depth > at) { depth--; gh_puts(&b, "</"); gh_puts(&b, stack[depth]); gh_putc(&b, '>'); }
                 continue;
             }
+            /* past 128 open elements a tag is dropped (its text kept): written without being
+               remembered, it would never be closed, and an open <a> or <div> takes over the
+               page after the fragment */
+            if (depth >= 128 && !gh_void(t.name)) continue;
             gh_putc(&b, '<'); gh_puts(&b, t.name);
             int isa = strcmp(t.name, "a") == 0;
             for (int k = 0; k < t.nattr; k++) {
@@ -290,7 +294,7 @@ namespace std.text {
             if (isa && nofollow) gh_puts(&b, " rel=\"nofollow noopener noreferrer\"");
             if (gh_void(t.name)) { gh_putc(&b, '>'); continue; }
             gh_putc(&b, '>');
-            if (depth < 128) { strcpy(stack[depth++], t.name); }
+            strcpy(stack[depth++], t.name);
         }
         gh_text(&b, s + run, n - run);
         while (depth > 0) { depth--; gh_puts(&b, "</"); gh_puts(&b, stack[depth]); gh_putc(&b, '>'); }

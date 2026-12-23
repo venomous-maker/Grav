@@ -51,7 +51,7 @@ namespace std.collections {
     static uint64_t grav_hk[2];
     static pthread_once_t grav_hk_once = PTHREAD_ONCE_INIT;
     static void grav_hk_init(void) {
-        FILE* f = fopen("/dev/urandom", "rb");
+        FILE* f = fopen("/dev/urandom", "rbe");
         size_t got = f ? fread(grav_hk, 1, sizeof grav_hk, f) : 0;
         if (f) fclose(f);
         if (got != sizeof grav_hk) {                          /* (no such device: addresses and the clock) */

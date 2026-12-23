@@ -45,7 +45,7 @@ test "a JSON call round trips, with metadata both ways" {
     t.join()
 }
 
-test "errors arrive as their status and message" {
+test "errors arrive as their status and message; an unexpected one's text stays on the server (issue #43)" {
     let schema = ProtoSchema.parse(proto())
     let server = shopServer(schema)
     let t = startServer(server)
@@ -58,9 +58,12 @@ test "errors arrive as their status and message" {
     try { c.call("/shop.Orders/Missing", new Bytes()) } catch (e: GrpcError) { got.push(e.describeStatus()) }
     try { c.call("/shop.Orders/Get", Bytes.fromHex("ff")) } catch (e: GrpcError) { got.push(GrpcStatus.name(e.code)) }
     assertEq(got[0], "NOT_FOUND: no order 0 — désolé")
-    assertEq(got[1], "INTERNAL: ValueError: unlucky")
+    assertEq(got[1], "INTERNAL: internal error")
     assertEq(got[2], "UNIMPLEMENTED: no method /shop.Orders/Missing")
     assertEq(got[3], "INVALID_ARGUMENT")
+    server.showErrors = true
+    try { c.callJson(schema, "/shop.Orders/Get", "shop.GetOrder", "shop.Order", Json.parse("{\"id\": 13}")) }
+    catch (e: GrpcError) { assertEq(e.describeStatus(), "INTERNAL: ValueError: unlucky") }
     // the connection is still good after errors
     assertEq(c.call("/shop.Orders/Echo", Bytes.fromString("still here")).toString(), "still here")
     c.close()

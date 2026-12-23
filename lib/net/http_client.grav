@@ -64,7 +64,7 @@ namespace std.net {
         private acceptKnown: bool
         private pool: HashMap<string, Array<TcpStream>>
         private poolLock: Mutex
-        private jar: HashMap<string, HashMap<string, string>>
+        private jar: HashMap<string, Array<Cookie>>             // host -> its cookies (one per name and path)
         private jarLock: Mutex
         private useJar: bool
         private auth: string
@@ -83,7 +83,7 @@ namespace std.net {
             self.acceptKnown = false;
             self.pool = new HashMap<string, Array<TcpStream>>();
             self.poolLock = new Mutex();
-            self.jar = new HashMap<string, HashMap<string, string>>();
+            self.jar = new HashMap<string, Array<Cookie>>();
             self.jarLock = new Mutex();
             self.useJar = false;
             self.auth = "";
@@ -105,17 +105,58 @@ namespace std.net {
         }
         // Sends "Authorization: Bearer <token>" with every request; returns this client.
         public fn setBearerToken(token: string) -> HttpClient { self.auth = "Bearer " + token; return self; }
-        // Remembers cookies servers set and sends them back (per host), like a
-        // browser session; returns this client.
+        // Remembers cookies servers set and sends them back (per host), as a browser
+        // does: by their Path, Secure (https only), Expires and Max-Age; returns this
+        // client.
         public fn useCookies(on: bool) -> HttpClient { self.useJar = on; return self; }
-        // The cookies remembered for `host` (name -> value).
+        // The cookies remembered for `host` and not expired (name -> value), whatever
+        // their paths.
         public fn cookiesFor(host: string) -> HashMap<string, string> {
             self.jarLock.lock();
             let out = new HashMap<string, string>();
+            let now = DateTime.now().unix();
             let m = self.jar.getOr(Str.lower(host), null);
-            if (m != null) { m.forEach(fn(k: string, v: string) { out.put(k, v); }); }
+            if (m != null) { for (c in m) { if (c.expires < 0 || c.expires > now) { out.put(c.name, c.value); } } }
             self.jarLock.unlock();
             return out;
+        }
+        // The Cookie header for a request to `url`, as a browser would send it (RFC 6265
+        // 5.4): cookies of its host that have not expired, whose Path is the URL's path or
+        // above it, and, for those set Secure, only over https or wss.
+        private fn cookieHeader(url: Url) -> string {
+            self.jarLock.lock();
+            let m = self.jar.getOr(Str.lower(url.host), null);
+            let picked = new Array<Cookie>();
+            if (m != null) {
+                let now = DateTime.now().unix();
+                let secure = url.scheme == "https" || url.scheme == "wss";
+                let path = url.path == "" ? "/" : url.path;
+                let q = Str.indexOf(path, "?");
+                if (q >= 0) { path = path[..q]; }
+                for (c in m) {
+                    if (c.expires >= 0 && c.expires <= now) { continue; }
+                    if (c.isSecure && !secure) { continue; }
+                    if (!HttpClient.pathMatches(path, c.path)) { continue; }
+                    picked.push(c);
+                }
+            }
+            self.jarLock.unlock();
+            // longer paths first, as browsers send them (an insertion sort: a jar holds few)
+            let pairs = new Array<string>();
+            let lens = new Array<int>();
+            for (c in picked) {
+                let at = lens.size();
+                while (at > 0 && lens[at - 1] < c.path.length) { at -= 1; }
+                pairs.insert(at, c.name + "=" + c.value);
+                lens.insert(at, c.path.length);
+            }
+            return Str.join(pairs, "; ");
+        }
+        // Whether a request path is within a cookie path (RFC 6265 5.1.4).
+        private static fn pathMatches(path: string, cookiePath: string) -> bool {
+            if (path == cookiePath) { return true; }
+            if (!Str.startsWith(path, cookiePath)) { return false; }
+            return Str.endsWith(cookiePath, "/") || path[cookiePath.length] == '/';
         }
         // Trusts servers verified by `ctx` for https:// (e.g. one that trusts a
         // private CA); returns this client.
@@ -299,7 +340,7 @@ namespace std.net {
                                    (parts.get(0) == "HTTP/1.1" || res.headers.hasToken("Connection", "keep-alive"));
                     if (ctx != null) { conn.clearContext(); }
                     if (reusable) { self.giveBack(key, conn); } else { conn.close(); }
-                    if (self.useJar) { self.remember(url.host, res); }
+                    if (self.useJar) { self.remember(url, res); }
                     return res;
                 } catch (e: Exception) {
                     conn.close();
@@ -350,12 +391,8 @@ namespace std.net {
                 }
             }
             if (self.useJar) {
-                let cookies = self.cookiesFor(url.host);
-                if (cookies.size() > 0) {
-                    let pairs = new Array<string>();
-                    cookies.forEach(fn(k: string, v: string) { pairs.push(k + "=" + v); });
-                    h.set("Cookie", Str.join(pairs, "; "));
-                }
+                let cookie = self.cookieHeader(url);
+                if (cookie != "") { h.set("Cookie", cookie); }
             }
             let n = body == null ? 0 : body.size();
             if (n > 0 || method == "POST" || method == "PUT" || method == "PATCH") {
@@ -417,17 +454,39 @@ namespace std.net {
             self.poolLock.unlock();
             if (!keep) { conn.close(); }
         }
-        private fn remember(host: string, res: HttpResponse) {
+        // Keeps the cookies a response from `url` sets: a Max-Age of 0 or less, or an
+        // Expires in the past, removes one; a cookie without Path applies to the folder of
+        // the URL's path (RFC 6265 5.1.4); its expiry is kept as an absolute time. A
+        // Secure cookie is taken only over https or wss, and a host keeps at most 180.
+        private fn remember(url: Url, res: HttpResponse) {
             let set = res.headers.getAll("Set-Cookie");
             if (set.isEmpty()) { return; }
+            let now = DateTime.now().unix();
+            let path = url.path == "" ? "/" : url.path;
+            let q = Str.indexOf(path, "?");
+            if (q >= 0) { path = path[..q]; }
+            let slash = Str.lastIndexOf(path, "/");
+            let folder = slash <= 0 ? "/" : path[..slash];
             self.jarLock.lock();
-            let k = Str.lower(host);
-            if (!self.jar.containsKey(k)) { self.jar.put(k, new HashMap<string, string>()); }
+            let k = Str.lower(url.host);
+            if (!self.jar.containsKey(k)) { self.jar.put(k, new Array<Cookie>()); }
             let m = self.jar.get(k);
             for (line in set) {
                 let c = Cookie.parse(line);
                 if (c.name == "") { continue; }
-                if (c.maxAgeSeconds == 0) { m.remove(c.name); } else { m.put(c.name, c.value); }
+                if (!Str.startsWith(c.path, "/")) { c.path = folder; }
+                // (a Secure cookie only from a secure origin)
+                if (c.isSecure && url.scheme != "https" && url.scheme != "wss") { continue; }
+                let at = -1;
+                for (i in 0..m.size()) { if (m[i].name == c.name && m[i].path == c.path) { at = i; break; } }
+                if (c.maxAgeSeconds == 0 || (c.maxAgeSeconds < 0 && c.expires >= 0 && c.expires <= now)) {
+                    if (at >= 0) { m.removeAt(at); }
+                    continue;
+                }
+                if (c.maxAgeSeconds > 0) { c.expires = now + (c.maxAgeSeconds as long); }
+                if (at >= 0) { m[at] = c; continue; }
+                if (m.size() >= 180) { m.removeAt(0); }              // (at most 180 a host: the oldest go)
+                m.push(c);
             }
             self.jarLock.unlock();
         }

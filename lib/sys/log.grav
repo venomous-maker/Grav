@@ -5,7 +5,9 @@
 //   let db = Log.named("db").with("host", "localhost")
 //   db.warn("slow query")                       // ... WARN  [db] slow query host=localhost
 //
-// Each line is written whole (lines from different threads never mix) and flushed.
+// Each line is written whole (lines from different threads never mix) and flushed;
+// a control character in it (a line break in a message or field) is written escaped
+// (\n, \x1b), so one entry is always one line.
 // The starting level is Info, or the GRAV_LOG environment variable (debug, info,
 // warn, error, off).
 import "../core/exception.grav"
@@ -18,12 +20,35 @@ namespace std.sys {
     %{
     #include <stdio.h>
     #include <stdlib.h>
+    #include <fcntl.h>
+    #include <unistd.h>
+    #include <sys/stat.h>
+    /* Writes `line` as one line: a control character in it (a line break, an escape
+       sequence for the terminal) is written as \n, \r, \t or \xNN, so text from outside
+       can neither start a forged line nor drive the terminal of whoever reads the log. */
     static void grav_log_write(void* f, const char* line) {
         FILE* out = f ? (FILE*)f : stderr;
         fflush(stdout);
-        flockfile(out); fputs(line, out); fputc('\n', out); fflush(out); funlockfile(out);
+        flockfile(out);
+        for (const unsigned char* p = (const unsigned char*)line; *p; p++) {
+            unsigned c = *p;
+            if (c >= 32 && c != 127) { putc_unlocked((int)c, out); continue; }
+            if (c == '\n') fputs("\\n", out);
+            else if (c == '\r') fputs("\\r", out);
+            else if (c == '\t') fputs("\\t", out);
+            else fprintf(out, "\\x%02x", c);
+        }
+        fputc('\n', out); fflush(out); funlockfile(out);
     }
-    static void* grav_log_open(const char* path) { return fopen(path, "a"); }
+    /* perm >= 0: the log file's permission bits (also when it was there). */
+    static void* grav_log_open(const char* path, int perm) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, perm >= 0 ? (mode_t)perm : (mode_t)0666);
+        if (fd < 0) return 0;
+        if (perm >= 0 && fchmod(fd, (mode_t)perm) != 0) { close(fd); return 0; }
+        FILE* f = fdopen(fd, "a");
+        if (!f) close(fd);
+        return f;
+    }
     static void grav_log_close(void* f) { if (f) fclose((FILE*)f); }
     %}
 
@@ -57,8 +82,11 @@ namespace std.sys {
 
         // Also send this logger's lines to the file at `path` (appending) instead of
         // standard error; IOError when it cannot be opened.
-        public fn toFile(path: string) -> Logger {
-            let f = %{ (unsigned char*)grav_log_open(path) %} as byte*
+        public fn toFile(path: string) -> Logger { return self.toFile(path, -1) }
+        // toFile, with the file's permission bits set to `mode` (such as 0o600 or 0o640),
+        // also when it was there already: for logs with personal data.
+        public fn toFile(path: string, mode: int) -> Logger {
+            let f = %{ (unsigned char*)grav_log_open(path, mode) %} as byte*
             if (f == null) { throw new IOError("cannot open log file '${path}'") }
             if (self.ownsFile) { %{ grav_log_close(self->file); %}; }
             self.file = f
@@ -79,7 +107,9 @@ namespace std.sys {
         }
         private static fn fieldText(v: any) -> string {
             let s = str(v)
-            if (Str.contains(s, " ") || Str.contains(s, "\"") || s == "") { return __repr(s) }
+            // (quoted when it holds a space, a quote or a control character: a line break
+            // in a value would otherwise end the line, see grav_log_write)
+            if (Str.contains(s, " ") || Str.contains(s, "\"") || s == "" || %{ ({ const unsigned char* grav_p = (const unsigned char*)s; while (*grav_p >= 32 && *grav_p != 127) grav_p++; *grav_p != 0; }) %} as bool) { return __repr(s) }
             return s
         }
         // Whether a message at `l` would be written.

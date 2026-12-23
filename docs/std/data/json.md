@@ -129,8 +129,8 @@ boolean out of one gives a fresh JsonValue (scalars cannot be changed anyway).
 - `fn isObject() -> bool` — Whether this is an object.
 - `fn asBool() -> bool` — The boolean (TypeError when this is not a boolean).
 - `fn asFloat() -> double` — The number as a double (TypeError when this is not a number).
-- `fn asLong() -> long` — The number as a long, fraction dropped (TypeError when this is not a number).
-- `fn asInt() -> int` — The number as an int (TypeError when this is not a number).
+- `fn asLong() -> long` — The number as a long, fraction dropped (TypeError when this is not a number; ValueError when it is outside the long range).
+- `fn asInt() -> int` — The number as an int (TypeError when this is not a number; ValueError when it is outside -2147483648 to 2147483647, rather than wrapping).
 - `fn asString() -> string` — The string (TypeError when this is not a string).
 - `fn asArray() -> Array<JsonValue>` — The elements, as a new Array (TypeError when this is not an array). Nested arrays and objects in it are shared with this one.
 - `fn size() -> int` — Elements of an array or members of an object (0 for anything else).
@@ -147,8 +147,8 @@ boolean out of one gives a fresh JsonValue (scalars cannot be changed anyway).
 - `fn keys() -> Array<string>` — An object's keys, in insertion order.
 - `fn path(dotted: string) -> JsonValue` — A path through nested objects and arrays: "server.ports.0".
 - `fn getString(key: string, fallback: string) -> string` — Lookups with a fallback (when absent or of another type).
-- `fn getInt(key: string, fallback: int) -> int` — Member `key` as an int, or `fallback` when it is missing or not a number.
-- `fn getLong(key: string, fallback: long) -> long` — Member `key` as a long, or `fallback` when it is missing or not a number.
+- `fn getInt(key: string, fallback: int) -> int` — Member `key` as an int, or `fallback` when it is missing, not a number, or outside the int range (never wrapped).
+- `fn getLong(key: string, fallback: long) -> long` — Member `key` as a long, or `fallback` when it is missing, not a number, or outside the long range.
 - `fn getFloat(key: string, fallback: double) -> double` — Member `key` as a double, or `fallback` when it is missing or not a number.
 - `fn getBool(key: string, fallback: bool) -> bool` — Member `key` as a bool, or `fallback` when it is missing or not a boolean.
 - `fn set(key: string, value: JsonValue) -> JsonValue` — Set member `key` of an object (replacing an existing one in place).

@@ -47,8 +47,9 @@ Ada owes 1250 for 2 x A1
 JSON field 'lines[0].qty' must be a whole number, not "two"
 ```
 
-- **What is mapped.** A class's public fields (not private ones, not
-  `@JsonIgnore` ones) of these types: `string`, `int`, `long`, `double`,
+- **What is mapped.** A class's public fields (not private or protected ones, not
+  `@JsonIgnore` ones; `readonly` ones are written but never read, and
+  `JsonSchema.forClass` marks them `readOnly`) of these types: `string`, `int`, `long`, `double`,
   `bool`, `T?`, `JsonValue`, `any`, other such classes, and `Array<T>` and
   `HashMap<string, T>` of any of these. The class needs a constructor without
   arguments.
@@ -57,7 +58,8 @@ JSON field 'lines[0].qty' must be a whole number, not "two"
   `customer_name`).
 - **Reading.** A missing key leaves the field's default; `null` sets a nullable
   or object field to null and leaves others alone; a value of the wrong kind is
-  a `ValueError` naming the field's path. `JsonMap.into(value, reflect(Order))`
+  a `ValueError` naming the field's path, as is a number outside an `int`
+  field's range. `JsonMap.into(value, reflect(Order))`
   reads a parsed value, `JsonMap.update(obj, value)` changes only the fields
   given, and `JsonMap.intoList(array, reflect(Line))` reads a list.
 - **Writing.** `JsonMap.write(obj)` gives compact text, `JsonMap.from(obj)` a
@@ -99,6 +101,7 @@ How one type is read and written. kind: 0 string, 1 int, 2 long, 3 float
 - `field: FieldInfo`
 - `key: string`
 - `type: JsonType`
+- `isReadonly: bool = false` — A readonly field: written out, never set from JSON.
 
 ### class JsonPlan
 

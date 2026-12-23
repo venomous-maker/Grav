@@ -56,6 +56,7 @@ syn keyword gravBuiltin free panic assert assertEq exit cwd env sizeof
 syn match gravNumber "\<\d\%(_\=\d\)*\>"
 syn match gravNumber "\<0[xX]\x\%(_\=\x\)*\>"
 syn match gravNumber "\<0[bB][01]\%(_\=[01]\)*\>"
+syn match gravNumber "\<0[oO]\o\%(_\=\o\)*\>"
 syn match gravFloat  "\<\d\%(_\=\d\)*\.\d\+\%([eE][-+]\=\d\+\)\=\>"
 syn match gravFloat  "\<\d\%(_\=\d\)*[eE][-+]\=\d\+\>"
 

@@ -212,3 +212,30 @@ test "SMTP: an address that would add commands to the envelope is refused (issue
     let ok = new EmailMessage().from("Ada Lovelace <ada+news@example.co.uk>").to("o'brien@x.test").cc("\"Q\" <q.r_s-t@sub.x.test>")
     assertEq(ok.allRecipients().join(","), "o'brien@x.test,q.r_s-t@sub.x.test")
 }
+
+test "SMTP: replies injected before the TLS handshake are refused (issue #46)" {
+    if (!Tls.available()) { return }
+    let ctx = TlsContext.selfSigned("localhost")
+    let l = TcpListener.bind("127.0.0.1", 0)
+    let t = Thread.spawn(fn() {
+        let c = l.accept()
+        try {
+            c.write("220 fake\r\n")
+            c.readLine()
+            c.write("250-fake\r\n250-STARTTLS\r\n250 AUTH PLAIN\r\n")
+            c.readLine()
+            // an attacker on the path adds a reply of its own in the clear
+            c.write("220 go ahead\r\n235 ok\r\n")
+            Tls.startServer(c, ctx)
+        } catch (e: Exception) {}                   // (the client hangs up)
+        c.close()
+    })
+    let why = ""
+    try {
+        new SmtpClient("localhost", l.port()).withTls(TlsContext.client().trustPem(ctx.certificatePem()))
+            .login("ada", "pw").send(new EmailMessage().from("ada@example.com").to("bob@example.com").subject("s").text("t"))
+    } catch (e: NetError) { why = e.message() }
+    t.join()
+    l.close()
+    assert(Str.startsWith(why, "data arrived in the clear before the TLS handshake"))
+}

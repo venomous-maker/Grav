@@ -94,6 +94,8 @@ is written (chunked encoding): `w.write(text)` goes out at once.
 `HttpResponse.eventStream(fn(ev: EventStream) { ... })` is the same for
 [server-sent events](https://html.spec.whatwg.org/multipage/server-sent-events.html):
 `ev.send(event, data)`, `ev.data(text)`, `ev.sendWithId`, `ev.comment`, `ev.retry`.
+Data is split into `data:` lines at every `\n`, `\r\n` and `\r`, so no text in it
+can end the event; an event name or id with a line break throws `ValueError`.
 
 ## Headers, cookies and forms
 
@@ -104,7 +106,10 @@ is written (chunked encoding): `w.write(text)` goes out at once.
   headers of its own. `Headers.param(value, key)` reads a `; key=value` parameter.
 - **`Cookie`** builds a `Set-Cookie` header with its attributes:
   `new Cookie("sid", id).maxAge(3600).secure(true).withSameSite("Strict")`;
-  `Cookie.parse(header)` reads one back.
+  `Cookie.parse(header)` reads one back. `toHeader` throws `ValueError` for a
+  value, path or domain with `;`, `,`, a quote, a backslash, white space or a
+  control character (they would add attributes of their own): encode such values
+  (`Url.encode`, `Base64`).
 - **`FormData`** collects fields and files (`add`, `addFile`) and turns into a
   multipart body; `FormData.parse(contentType, body)` splits one up.
 
@@ -204,6 +209,7 @@ session cookie: Path=/, HttpOnly, SameSite=Lax, gone when the browser closes.
 - `isSecure: bool` — Whether browsers send it over https only.
 - `isHttpOnly: bool` — Whether page scripts are kept from reading it.
 - `sameSite: string` — "Lax", "Strict", "None" or "" (unset).
+- `expires: long = -1` — When it expires, in Unix seconds (an Expires attribute); -1 when not given.
 
 **Methods**
 
@@ -213,7 +219,7 @@ session cookie: Path=/, HttpOnly, SameSite=Lax, gone when the browser closes.
 - `fn withPath(p: string) -> Cookie` — Limits it to URLs under `p`; returns this cookie.
 - `fn withDomain(d: string) -> Cookie` — Shares it with the subdomains of `d`; returns this cookie.
 - `fn withSameSite(mode: string) -> Cookie` — "Lax", "Strict" or "None" ("None" also needs secure(true) in browsers).
-- `fn toHeader() -> string` — The Set-Cookie header value.
+- `fn toHeader() -> string` — The Set-Cookie header value. ValueError when the name is not a token (RFC 6265), or the value, path or domain holds a ';', a ',', a quote, a backslash, white space or a control character: written as they are, they would end the value and add attributes of their own ("en; Domain=example.com"). Encode such values first (Url.encode, Base64).
 - `fn toString() -> string`
 
 ### class FormPart
@@ -272,6 +278,10 @@ An incoming request (server side).
 **Constructors**
 
 - `new HttpRequest(method: string, target: string, version: string)`
+
+**Static members**
+
+- `static fn normalPath(p: string) -> string` — `p` with empty, "." and ".." segments resolved ("//api/./x/../y" is "/api/y"; ".." stops at the root): the path middleware checks is then the path the router matches, so a gate on "/api/" cannot be passed by writing "//api/".
 
 **Fields**
 
@@ -347,10 +357,10 @@ Server-sent events (text/event-stream) on a streamed response.
 
 **Methods**
 
-- `fn send(event: string, data: string)` — Sends an event with this name and data (data may span lines).
+- `fn send(event: string, data: string)` — Sends an event with this name and data. The data may span lines (ended by "\n", "\r\n" or a lone "\r", as the browser reads them): each goes out as a data: line, so no text in it can end the event or start another. ValueError when the event name holds a line break.
 - `fn data(text: string)` — Sends a message with no event name.
-- `fn sendWithId(id: string, event: string, data: string)` — Sends an event with an id (clients resume from it with Last-Event-ID).
-- `fn comment(text: string)` — Sends a comment line (keeps idle connections open through proxies).
+- `fn sendWithId(id: string, event: string, data: string)` — Sends an event with an id (clients resume from it with Last-Event-ID). ValueError when the id or event name holds a line break.
+- `fn comment(text: string)` — Sends a comment (keeps idle connections open through proxies); each of its lines is a comment line.
 - `fn retry(ms: int)` — Tells the client how long to wait before reconnecting.
 
 ### class HttpResponse
@@ -434,11 +444,13 @@ Reading and writing HTTP messages on a TcpStream (shared by server and client).
 
 **Static members**
 
+- `static fn printable(s: string) -> string` — `s` with each control character written as \n, \r, \t or \xNN: text a client chose (a decoded URL, a header, an exception's message) made safe for a log line, which it can then neither end nor fill with terminal escape codes.
 - `static fn maxLineBytes() -> int` — The longest request line or header line accepted (bytes).
 - `static fn contentType(path: string) -> string` — The Content-Type for a file name, from its extension ("application/octet-stream" when unknown).
 - `static fn requestLine(method: string, path: string) -> string` — A client's request line. Spaces in `path` are sent as %20; ValueError when the method or the path holds a control character (a line break would end the line, and what follows would be headers, or a request of its own).
 - `static fn readHeaders(conn: TcpStream, into: Headers, strict: bool = false)` — Headers up to the blank line, at most 200 lines. Throws NetError on malformed input; with `strict` (a server's side) also on a name with white space before its colon.
 - `static fn checkFraming(headers: Headers)` — Throws NetError unless a request's headers say in one way how long its body is: one Content-Length of digits, or Transfer-Encoding: chunked, not both. A proxy in front that read them another way would take part of the body for a request.
+- `static fn checkHost(headers: Headers, required: bool)` — Throws NetError unless the request names one host in one valid way: at most one Host header (one is required in HTTP/1.1), holding a host name, IPv4 address or [IPv6] address and an optional :port, nothing else (RFC 9112 3.2). A proxy that read another Host than the server, or a link built from "user@evil.example" by req.url(), would name another site.
 - `static fn readBody(conn: TcpStream, headers: Headers, untilClose: bool, limit: int) -> Bytes` — The body described by `headers` (chunked or Content-Length, at most `limit` bytes). With `untilClose`, a body with neither is read until the connection closes.
 - `static fn head(firstLine: string, headers: Headers) -> string` — The request or status line and headers as one block of text.
 - `static fn headInto(out: Bytes, firstLine: string, headers: Headers)` — The request or status line and headers, appended to `out`.

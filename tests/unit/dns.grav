@@ -102,3 +102,30 @@ test "lookups against a fake server, over UDP and then TCP" {
     assert(caught)
     assert(DnsResolver.readResolvConf("/nonexistent").size() == 1)
 }
+
+test "only the server's answer to the question asked is taken (issue #51)" {
+    let udp = UdpSocket.bind("127.0.0.1", 0)
+    let other = UdpSocket.bind("127.0.0.1", 0)
+    let a = fn(ip: string) -> Pair<int, Bytes> { return new Pair<int, Bytes>(1, IpAddress.parse(ip).rawBytes()) }
+    let server = Thread.spawn(fn() {
+        let p = udp.receive()
+        let id = p.data.readUint(0, 2)
+        // from another port, with the right id: dropped (the socket is connected)
+        other.sendBytesTo(p.host(), p.port(), answer(p.data, 0, false, [a("6.6.6.6")]))
+        // the right id for another question: dropped
+        let wrong = DnsMessage.query(id as int, "evil.test", "A")
+        udp.sendBytesTo(p.host(), p.port(), answer(wrong, 0, false, [a("6.6.6.7")]))
+        // the answer, with a record for another name slipped in: that record is left out
+        let real = answer(p.data, 0, false, [a("1.2.3.4")])
+        real.set(6, 0)
+        real.set(7, 2)                                   // two answers
+        real.append(name("evil.test")).appendUint(1, 2).appendUint(1, 2).appendUint(120, 4).appendUint(4, 2).append(IpAddress.parse("6.6.6.8").rawBytes())
+        udp.sendBytesTo(p.host(), p.port(), real)
+    })
+    let got = new DnsResolver(["127.0.0.1:${udp.port()}"]).timeoutMs(3000).lookup("Good.Example.test", "A")
+    server.join()
+    assertEq(got.size(), 1)
+    assertEq(got[0].data, "1.2.3.4")
+    udp.close()
+    other.close()
+}

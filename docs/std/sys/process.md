@@ -103,6 +103,7 @@ The result of Process.run: the exit code and everything the command printed.
 - `static fn execOutput(cmd: string) -> string` — Runs a shell command and captures its standard output.
 - `static fn run(cmd: string) -> ProcessResult` — Runs a shell command, capturing its output and exit status.
 - `static fn pid() -> int` — This process's id.
+- `static fn setUmask(mask: int) -> int` — Sets the process's umask, the permission bits taken away from every file and directory it creates from now on (0o077: nothing for anyone else); returns the one before.
 - `static fn executable() -> string` — The running program's absolute path ("/home/ada/app/server"): to start more copies of itself (workers), or find files installed beside it.
 - `static fn args() -> Array<string>` — The program's command-line arguments (without the program name).
 - `static fn sleepMs(ms: int)` — Pauses for `ms` milliseconds.

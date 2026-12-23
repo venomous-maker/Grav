@@ -57,9 +57,13 @@ https://app.example
   point: a panicking handler answers 500, the panic is logged, and the server
   keeps serving (`withPanicRecovery(false)` turns that off). The client is told
   only "internal error"; what went wrong is written to the program's error
-  output. `showErrors = true` puts it in the answer too, for development.
+  output, with control characters escaped (`\n`, `\x1b`) so a client's text
+  cannot add lines or terminal codes. `showErrors = true` puts it in the answer
+  too, for development.
 - `use(f)` runs before routing (return a response to answer early, `null` to
   continue); `after(f)` runs after the handler and may change the response.
+  `req.path` is decoded and normalized first (`//`, `.` and `..` resolved, so
+  `//admin/./x` is `/admin/x`): what middleware checks is what the router matches.
 - `serveDir("/static", "public")` serves a folder, with ETags and ranges.
 - `upgrade(path, handler)` hands the connection over for other protocols
   ([`WebSocket.route`](websocket.md) uses it).
@@ -70,7 +74,9 @@ A request that a proxy in front might read another way than the server does is
 answered 400 and the connection closed: more than one `Content-Length`, or one that
 is not just digits; `Content-Length` together with `Transfer-Encoding`; a transfer
 coding other than `chunked`; white space before a header's colon; lines that end in a
-bare LF; and chunks longer than their size. A body over `maxBodyBytes` gets 413,
+bare LF; chunks longer than their size; and more than one `Host` header, or one
+that is not a host name or address and an optional port (`req.host()` and `req.url()`
+then name the server the client asked for). A body over `maxBodyBytes` gets 413,
 and a line over 16 KB 431.
 
 ## Browsers and caches
@@ -292,6 +298,7 @@ An HTTP/1.1 server with a router.
 - `fn onNotFound(h: fn(HttpRequest) -> HttpResponse) -> HttpServer` — Answers requests no route matches (instead of a plain 404).
 - `fn onError(h: fn(HttpRequest, string) -> HttpResponse) -> HttpServer` — Builds the response when a handler throws (gets the error's description).
 - `fn cors(policy: Cors) -> HttpServer` — Applies a CORS policy to every route; returns this server.
+- `fn corsPolicyOrNull() -> Cors` — The policy set with cors(), or null.
 - `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` (with "..") get 404. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
 - `fn compress(on: bool) -> HttpServer` — Compresses text, JSON and other compressible responses of 1 KiB or more for clients that accept it (Accept-Encoding: zstd, br or gzip; see encodings); returns this server.
 - `fn logRequests(on: bool) -> HttpServer` — Print one line per request ("GET /path -> 200 (1.2 ms)").

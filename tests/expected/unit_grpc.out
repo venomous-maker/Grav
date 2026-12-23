@@ -1,6 +1,8 @@
 running 9 tests
   ok    a JSON call round trips, with metadata both ways
-  ok    errors arrive as their status and message
+grav grpc: /shop.Orders/Get: ValueError: unlucky
+grav grpc: /shop.Orders/Get: ValueError: unlucky
+  ok    errors arrive as their status and message; an unexpected one's text stays on the server (issue #43)
   ok    a deadline goes to the server, which ends the call
   ok    stopping the server cancels the calls running
   ok    big messages pass flow control, and limits hold

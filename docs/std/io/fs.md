@@ -63,6 +63,13 @@ read failed: true
 - `Dir.list` returns names (not full paths), sorted.
 - `Dir.create` creates the directory and any missing parents; `Dir.remove`
   removes an empty directory and `Dir.removeAll` a whole tree.
+- **Permissions.** Files are created `0o666` and folders `0o777`, less the
+  process's umask (usually readable by every account). For a secret,
+  `f.write(data, 0o600)`, `f.writeBinary(data, 0o600)` and `Dir.create(path,
+  0o700)` create them with that mode (a file that exists gets it too, before the
+  data is written); `f.mode()` and `f.setMode(0o640)` read and change it, and
+  `Process.setUmask(0o077)` changes the default for everything after. Files,
+  sockets and pipes are close-on-exec: a program `Command` starts inherits none.
 - Paths are plain strings; [`Path`](path.md) builds and takes them apart.
 
 ## Folders, globs and large files
@@ -139,8 +146,11 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn setModified(unixSeconds: long) -> bool` — Sets the last modification (and access) time to `unixSeconds`, which may lie in the future (a cache can stamp a file with when it expires); false when the file is missing or cannot be changed.
 - `fn read() -> string` — The whole file as text; IOError when it cannot be read (missing, a directory, no permission).
 - `fn readOr(fallback: string) -> string` — The whole file as text, or `fallback` when it cannot be read.
-- `fn write(data: string) -> bool` — Replaces the file's contents with `data`; whether it worked.
+- `fn write(data: string) -> bool` — Replaces the file's contents with `data`; whether it worked. A new file gets the usual permissions (0666 less the umask: usually readable by everyone).
+- `fn write(data: string, mode: int) -> bool` — write, with the file's permission bits set to `mode` (such as 0o600: only this user) before the data goes in, whether the file is new or not: for secrets.
 - `fn append(data: string) -> bool` — Adds `data` at the end of the file (creating it); whether it worked.
+- `fn mode() -> int` — The file's permission bits (such as 0o644), or -1 when it does not exist.
+- `fn setMode(mode: int) -> bool` — Sets the file's permission bits (0o600, 0o644...); whether it worked.
 - `fn writeLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn appendLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn readLines() -> Array<string>` — Lines of the file (handles \n and \r\n); IOError when it cannot be read.
@@ -149,6 +159,7 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn readBytes() -> Bytes` — The whole file as a Bytes buffer, which frees it with its last reference; IOError when it cannot be read, or holds more than the 2 GiB a Bytes can.
 - `fn readBinary() -> binary` — The whole file as raw bytes (NUL-safe); IOError when it cannot be read. Nothing frees a `binary`: its memory stays for the rest of the program, so for a large file, or one read again and again (a server's), use readBytes().
 - `fn writeBinary(data: binary) -> bool` — Replaces the file's contents with raw bytes; whether it worked.
+- `fn writeBinary(data: binary, mode: int) -> bool` — writeBinary, with the file's permission bits set to `mode` first (as write).
 - `fn appendBinary(data: binary) -> bool` — Adds raw bytes at the end of the file; whether it worked.
 - `fn delete() -> bool` — Deletes the file; whether it worked.
 - `fn copyTo(dest: string) -> bool` — Byte-for-byte copy (works for binary files).
@@ -162,6 +173,7 @@ Directory operations on paths.
 
 - `static fn exists(path: string) -> bool` — Whether a directory exists at `path`.
 - `static fn create(path: string) -> bool` — Creates the directory and any missing parents (like mkdir -p).
+- `static fn create(path: string, mode: int) -> bool` — create, with the directories it makes given permission bits `mode` (such as 0o700: only this user; the umask can take bits away).
 - `static fn remove(path: string) -> bool` — Removes an empty directory.
 - `static fn list(path: string) -> Array<string>` — Entry names (not paths), sorted, without "." and "..".
 - `static fn isFile(path: string) -> bool` — Whether a regular file exists at `path`.

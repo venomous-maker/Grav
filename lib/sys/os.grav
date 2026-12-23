@@ -34,7 +34,7 @@ namespace std.sys {
         unsigned int pages = 0; size_t len = sizeof pages;
         return sysctlbyname("vm.page_free_count", &pages, &len, 0, 0) == 0 ? (long long)pages * sysconf(_SC_PAGESIZE) : -1;
     #else
-        FILE* f = fopen("/proc/meminfo", "r");
+        FILE* f = fopen("/proc/meminfo", "re");
         if (f) {
             char key[64]; long long kb = 0, total = -1, avail = -1;
             while (fscanf(f, "%63s %lld kB", key, &kb) == 2) {
@@ -65,7 +65,7 @@ namespace std.sys {
         struct timespec ts;
         return clock_gettime(CLOCK_BOOTTIME, &ts) == 0 ? (long long)ts.tv_sec : -1;
     #else
-        FILE* f = fopen("/proc/uptime", "r");
+        FILE* f = fopen("/proc/uptime", "re");
         double up = -1;
         if (f) { if (fscanf(f, "%lf", &up) != 1) up = -1; fclose(f); }
         return (long long)up;

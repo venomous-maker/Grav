@@ -59,14 +59,21 @@ namespace std.sys {
         constructor(ms: long) { self.ms = ms; }
         // A duration of `n` milliseconds.
         static fn ofMillis(n: long) -> Duration { return new Duration(n); }
-        // A duration of `n` seconds.
-        static fn ofSeconds(n: long) -> Duration { return new Duration(n * 1000); }
+        // A duration of `n` seconds (ArithmeticError past the milliseconds a long holds,
+        // about 292 million years, as for the others: never wrapped).
+        static fn ofSeconds(n: long) -> Duration { return new Duration(Duration.times(n, 1000)); }
         // A duration of `n` minutes.
-        static fn ofMinutes(n: long) -> Duration { return new Duration(n * 60000); }
+        static fn ofMinutes(n: long) -> Duration { return new Duration(Duration.times(n, 60000)); }
         // A duration of `n` hours.
-        static fn ofHours(n: long) -> Duration { return new Duration(n * 3600000); }
+        static fn ofHours(n: long) -> Duration { return new Duration(Duration.times(n, 3600000)); }
         // A duration of `n` days.
-        static fn ofDays(n: long) -> Duration { return new Duration(n * 86400000); }
+        static fn ofDays(n: long) -> Duration { return new Duration(Duration.times(n, 86400000)); }
+        // n * unit milliseconds, or ArithmeticError when that is past a long.
+        private static fn times(n: long, unit: long) -> long {
+            let big = 9223372036854775807 as long;
+            if (n > big / unit || n < -(big / unit)) { throw new ArithmeticError("${n} x ${unit} ms is too long for a Duration"); }
+            return n * unit;
+        }
         // Parses text like "90s", "1h30m", "2d", "250ms", "1h 5m 3s" (units d, h, m, s, ms);
         // ValueError for anything else.
         static fn parse(text: string) -> Duration {
@@ -85,12 +92,12 @@ namespace std.sys {
                 let u = i;
                 while (i < n && t[i] >= 'a' && t[i] <= 'z') { i += 1; }
                 let unit = t[u..i];
-                if (unit == "ms") { total += num; }
-                else if (unit == "s") { total += num * 1000; }
-                else if (unit == "m") { total += num * 60000; }
-                else if (unit == "h") { total += num * 3600000; }
-                else if (unit == "d") { total += num * 86400000; }
-                else { throw new ValueError("not a duration: '${text}' (units are d, h, m, s, ms)"); }
+                let scale = unit == "ms" ? 1 as long : (unit == "s" ? 1000 as long : (unit == "m" ? 60000 as long : (unit == "h" ? 3600000 as long : (unit == "d" ? 86400000 as long : 0 as long))));
+                if (scale == 0) { throw new ValueError("not a duration: '${text}' (units are d, h, m, s, ms)"); }
+                // (a sum past a long would wrap to a short or negative duration)
+                let big = 9223372036854775807 as long;
+                if (num > big / scale || num * scale > big - total) { throw new ValueError("not a duration: '${text}' is too long"); }
+                total += num * scale;
             }
             return new Duration(total);
         }

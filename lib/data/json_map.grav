@@ -13,7 +13,8 @@
 //   let text = JsonMap.write(order)                      // or JsonMap.from(order) -> JsonValue
 //
 // A class needs a constructor without arguments. Its public fields are mapped
-// (private ones and @JsonIgnore ones are not): numbers, bools, strings, `T?`,
+// (private, protected and @JsonIgnore ones are not; readonly ones are written but
+// never read): numbers, bools, strings, `T?`,
 // JsonValue, any, other such classes, Array<T> and HashMap<string, T> of any of
 // these. A key missing from the JSON leaves the field's default; null sets a
 // nullable or object field to null and leaves others alone; a value of the
@@ -45,6 +46,8 @@ namespace std.data {
         public field: FieldInfo
         public key: string
         public type: JsonType
+        // A readonly field: written out, never set from JSON.
+        public isReadonly: bool = false
         constructor(field: FieldInfo, key: string, type: JsonType) { self.field = field; self.key = key; self.type = type; }
     }
 
@@ -100,13 +103,16 @@ namespace std.data {
             p = new JsonPlan(cls);
             let snake = cls.has("JsonSnakeCase");
             for (f in cls.fields()) {
-                if (f.isPrivate() || f.has("JsonIgnore") || !f.canGet() || !f.canSet()) { continue; }
+                // (protected fields are the class's and its subclasses' own business)
+                if (f.isPrivate() || f.isProtected() || f.has("JsonIgnore") || !f.canGet() || !f.canSet()) { continue; }
                 let t = JsonMap.typeOf(f.typeName, f.declaringClass);
                 if (f.isNullable()) { t.nullable = true; }
                 if (t.kind < 0) { continue; }
                 let named = f.decorator("JsonName");
                 let key = named != null && named.text(0) != "" ? named.text(0) : (snake ? JsonMap.snake(f.name) : f.name);
-                p.fields.push(new JsonField(f, key, t));
+                let jf = new JsonField(f, key, t);
+                jf.isReadonly = f.isReadonly();
+                p.fields.push(jf);
             }
             JsonMap.lock.lock();
             JsonMap.plans.put(cls.name, p);
@@ -166,6 +172,7 @@ namespace std.data {
         // ── reading ───────────────────────────────────────────────────────────
         private static fn fill(obj: any, value: JsonValue, p: JsonPlan, path: string) -> any {
             for (f in p.fields) {
+                if (f.isReadonly) { continue; }   // (set by the constructor only, as the language has it)
                 // (scalars through the typed getters: no JsonValue made for them)
                 let kd = value.kindOf(f.key);
                 if (kd < 0) { continue; }
@@ -177,7 +184,11 @@ namespace std.data {
                 let where = path + f.key;
                 if (tk == 0 && kd == 3) { f.field.set(obj, value.getString(f.key, "") as any); }
                 else if (tk == 2 && kd == 6) { f.field.set(obj, value.getLong(f.key, 0) as any); }
-                else if (tk == 1 && kd == 6) { f.field.set(obj, value.getInt(f.key, 0) as any); }
+                else if (tk == 1 && kd == 6) {
+                    let x = value.getLong(f.key, 0);
+                    JsonMap.need((x as int) as long == x, where, "a whole number from -2147483648 to 2147483647", value.get(f.key));
+                    f.field.set(obj, (x as int) as any);
+                }
                 else if (tk == 3 && (kd == 2 || kd == 6)) { f.field.set(obj, value.getFloat(f.key, 0.0) as any); }
                 else if (tk == 4 && kd == 1) { f.field.set(obj, value.getBool(f.key, false) as any); }
                 else { f.field.set(obj, JsonMap.value(value.get(f.key), f.type, where)); }
@@ -188,7 +199,12 @@ namespace std.data {
         private static fn value(v: JsonValue, t: JsonType, where: string) -> any {
             switch (t.kind) {
                 case 0: { JsonMap.need(v.isString(), where, "a string", v); return v.asString() as any; }
-                case 1: { JsonMap.need(v.isInteger(), where, "a whole number", v); return v.asInt() as any; }
+                case 1: {
+                    JsonMap.need(v.isInteger(), where, "a whole number", v);
+                    let x = v.asLong();
+                    JsonMap.need((x as int) as long == x, where, "a whole number from -2147483648 to 2147483647", v);
+                    return (x as int) as any;
+                }
                 case 2: { JsonMap.need(v.isInteger(), where, "a whole number", v); return v.asLong() as any; }
                 case 3: { JsonMap.need(v.isNumber(), where, "a number", v); return v.asFloat() as any; }
                 case 4: { JsonMap.need(v.isBool(), where, "true or false", v); return v.asBool() as any; }

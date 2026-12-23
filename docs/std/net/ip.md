@@ -44,7 +44,9 @@ not an address -> false
   `equals(other)` compares.
 - Kinds: `isLoopback`, `isPrivate` (10/8, 172.16/12, 192.168/16, fc00::/7),
   `isLinkLocal`, `isMulticast`, `isUnspecified`, `isPublic` (none of those, nor
-  shared or documentation ranges). IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`)
+  any other special-purpose range: shared, documentation, benchmarking, reserved,
+  broadcast, and IPv6 outside 2000::/3 or in NAT64, 6to4 and Teredo, which lead to
+  IPv4 addresses). IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`)
   are classified as the IPv4 address inside (`isV4Mapped`, `unmapped`).
 - `Cidr.parse("10.0.0.0/8")`: `contains(ip)`, `containsText(text)`, `prefix()`,
   `network()`, `toString()`. A bare address is a range of one.
@@ -83,7 +85,7 @@ An IPv4 or IPv6 address.
 - `fn isLinkLocal() -> bool` — Link-local: 169.254/16 or fe80::/10.
 - `fn isMulticast() -> bool` — Multicast: 224/4 or ff00::/8.
 - `fn isUnspecified() -> bool` — 0.0.0.0 or ::.
-- `fn isPublic() -> bool` — A public (globally routed) address: none of the above.
+- `fn isPublic() -> bool` — A public (globally routed) address: none of the above, nor any other range IANA keeps from the public internet (0/8, shared 100.64/10, 192.0.0/24, where some clouds answer metadata requests, benchmarking 198.18/15, the documentation ranges, 240/4 and broadcast; for IPv6, anything outside 2000::/3, and NAT64, 6to4, Teredo and the other translation and protocol prefixes, which can lead to an IPv4 address).
 - `fn rawBytes() -> Bytes` — The raw bytes, for Cidr.
 
 ### class Cidr

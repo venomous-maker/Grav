@@ -43,7 +43,10 @@ INVALID_ARGUMENT: an id is needed
 ```
 
 - **Statuses.** A handler throws `GrpcError(code, message)` to answer with a
-  status (`GrpcStatus.NOT_FOUND`, ...). Any other exception is `INTERNAL`. On
+  status (`GrpcStatus.NOT_FOUND`, ...). Any other exception is `INTERNAL` with
+  the message "internal error", and its kind and message are written to the
+  program's error output (`server.showErrors = true` sends them to the caller
+  too, for development). On
   the client, a status other than OK throws `GrpcError` with the server's code
   and message. A connection that cannot be made or breaks is `UNAVAILABLE`, and
   the next call connects again.
@@ -219,6 +222,7 @@ the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
 - `maxConcurrentCalls: int` — Calls a client may have open on one connection (set before listen()); more are refused (REFUSED_STREAM), and clients wait instead. 100 by default.
 - `workers: int` — Threads that run calls (set before listen()): calls on every connection share them, and wait in a queue when all are busy. 4 per CPU by default.
 - `maxConnections: int` — Connections open at once (set before listen()); more are closed as they arrive, so a client cannot use up the descriptors (each one is a thread). 1024 by default.
+- `showErrors: bool = false` — Whether a handler's unexpected exception (anything but a GrpcError, a timeout or a cancellation) is told to the caller in grpc-message (off by default: its text can hold file paths, hosts or credentials). It is always written to standard error; the caller otherwise gets INTERNAL with "internal error".
 
 **Methods**
 

@@ -215,6 +215,7 @@ repo = {
     "numbers": {"patterns": [
         {"match": r"\b0[xX][0-9A-Fa-f](?:_?[0-9A-Fa-f])*\b", "name": "constant.numeric.hex.grav"},
         {"match": r"\b0[bB][01](?:_?[01])*\b", "name": "constant.numeric.binary.grav"},
+        {"match": r"\b0[oO][0-7](?:_?[0-7])*\b", "name": "constant.numeric.octal.grav"},
         {"match": r"\b\d(?:_?\d)*(?:\.\d(?:_?\d)*)?(?:[eE][+-]?\d+)?\b", "name": "constant.numeric.decimal.grav"},
     ]},
     "builtins": {"comment": "the compiler's built-in functions, and conversions such as long(x) and double(x)",

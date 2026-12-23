@@ -49,7 +49,8 @@ idle connections: 1
   `timeoutMs`. `elapsedMs` says how long the request took.
 - **Settings:** default `headers`, `setBasicAuth(user, pw)` or credentials in the
   URL (`http://user:pw@host/`), `setBearerToken(token)`, `useCookies(true)` for a
-  browser-like session, `maxRedirects` (0 to see redirects yourself),
+  browser-like session (a cookie goes only to paths under its `Path`, over https
+  only when `Secure`, and is dropped when it expires or a server deletes it), `maxRedirects` (0 to see redirects yourself),
   `keepAlive`, `maxIdlePerHost`, `maxResponseBytes`, `maxDecodedBytes`.
 - **HTTPS** verifies the server's certificate against the system's trusted
   authorities and its host name. `withTls(ctx)` changes what is trusted, for
@@ -102,8 +103,8 @@ An HTTP/1.1 client with a connection pool.
 
 - `fn setBasicAuth(user: string, password: string) -> HttpClient` — Sends "Authorization: Basic ..." with every request; returns this client.
 - `fn setBearerToken(token: string) -> HttpClient` — Sends "Authorization: Bearer <token>" with every request; returns this client.
-- `fn useCookies(on: bool) -> HttpClient` — Remembers cookies servers set and sends them back (per host), like a browser session; returns this client.
-- `fn cookiesFor(host: string) -> HashMap<string, string>` — The cookies remembered for `host` (name -> value).
+- `fn useCookies(on: bool) -> HttpClient` — Remembers cookies servers set and sends them back (per host), as a browser does: by their Path, Secure (https only), Expires and Max-Age; returns this client.
+- `fn cookiesFor(host: string) -> HashMap<string, string>` — The cookies remembered for `host` and not expired (name -> value), whatever their paths.
 - `fn withTls(ctx: TlsContext) -> HttpClient` — Trusts servers verified by `ctx` for https:// (e.g. one that trusts a private CA); returns this client.
 - `fn close()` — Closes the pooled idle connections.
 - `fn idleConnections() -> int` — Idle connections held for reuse, across all servers.

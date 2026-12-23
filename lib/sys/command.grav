@@ -30,6 +30,8 @@ namespace std.sys {
     #include <sys/types.h>
     #include <sys/wait.h>
     #include <unistd.h>
+    #include <sys/syscall.h>
+    int pipe2(int fds[2], int flags);   /* Linux; hidden without _GNU_SOURCE */
     extern char** environ;
 
     typedef struct { int pid; int in_fd, out_fd, err_fd; int status; int exited; } GravChild;
@@ -49,18 +51,37 @@ namespace std.sys {
     static int grav_proc_spawn(const char* const* argv, const char* cwd, const char* const* env, int nenv,
                           int clearEnv, int pipeIn, int capture, GravChild* ch) {
         int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1}, report[2];
-        if (pipeIn && pipe(in) != 0) return errno;
-        if (capture && (pipe(out) != 0 || pipe(err) != 0)) return errno;
-        if (pipe(report) != 0) return errno;
-        fcntl(report[1], F_SETFD, FD_CLOEXEC);
+        /* (close-on-exec, so another command started meanwhile does not inherit them; dup2
+           onto 0, 1 and 2 clears the flag for this one) */
+        if (pipeIn && pipe2(in, O_CLOEXEC) != 0) return errno;
+        if (capture && (pipe2(out, O_CLOEXEC) != 0 || pipe2(err, O_CLOEXEC) != 0)) return errno;
+        if (pipe2(report, O_CLOEXEC) != 0) return errno;
         pid_t pid = fork();
         if (pid < 0) return errno;
         if (pid == 0) {
             close(report[0]);
+            /* A parent with 0, 1 or 2 closed gets pipe ends there: they move above 2 first,
+               so each dup2 below makes a new descriptor (without close-on-exec) and no close
+               takes away one already in place. */
+            int* grav_ends[] = { &in[0], &in[1], &out[0], &out[1], &err[0], &err[1], &report[1] };
+            for (int k = 0; k < 7; k++) {
+                if ((k < 2 && !pipeIn) || (k >= 2 && k < 6 && !capture)) continue;
+                if (*grav_ends[k] < 3) *grav_ends[k] = fcntl(*grav_ends[k], F_DUPFD_CLOEXEC, 3);
+            }
             if (pipeIn) { dup2(in[0], 0); close(in[0]); close(in[1]); }
             if (capture) {
                 dup2(out[1], 1); dup2(err[1], 2);
                 close(out[0]); close(out[1]); close(err[0]); close(err[1]);
+            }
+            /* only 0, 1 and 2 reach the program: every other descriptor the parent holds (a
+               log file, a socket a library opened without close-on-exec) closes at exec */
+    #ifdef SYS_close_range
+            if (syscall(SYS_close_range, 3u, ~0u, 4u /* CLOSE_RANGE_CLOEXEC */) != 0)
+    #endif
+            {
+                long top = sysconf(_SC_OPEN_MAX);
+                if (top < 0 || top > 65536) top = 65536;
+                for (int fd = 3; fd < top; fd++) fcntl(fd, F_SETFD, FD_CLOEXEC);
             }
             if (clearEnv) environ = 0;
             for (int i = 0; i < nenv; i++) putenv((char*)env[i]);

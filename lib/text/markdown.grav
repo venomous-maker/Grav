@@ -74,8 +74,8 @@ namespace std.text {
                     let j = i + 1;
                     let code = new Array<string>();
                     while (j < to && !Str.startsWith(Str.trim(lines[j]), fence)) { code.push(lines[j]); j += 1; }
-                    sb.append(lang == "" ? "<pre><code>" : "<pre><code class=\"language-" + MarkdownRenderer.escape(lang) + "\">");
-                    sb.append(MarkdownRenderer.escape(Str.join(code, "\n"))).append("</code></pre>\n");
+                    sb.append(lang == "" ? "<pre><code>" : "<pre><code class=\"language-" + MarkdownRenderer.escText(lang) + "\">");
+                    sb.append(MarkdownRenderer.escText(Str.join(code, "\n"))).append("</code></pre>\n");
                     i = j + 1;
                     continue;
                 }
@@ -84,7 +84,7 @@ namespace std.text {
                     let code = new Array<string>();
                     while (i < to && (Str.startsWith(lines[i], "    ") || Str.trim(lines[i]) == "")) { code.push(lines[i].length >= 4 ? lines[i][4..] : ""); i += 1; }
                     while (code.size() > 0 && Str.trim(code[code.size() - 1]) == "") { code.pop(); }
-                    sb.append("<pre><code>").append(MarkdownRenderer.escape(Str.join(code, "\n"))).append("</code></pre>\n");
+                    sb.append("<pre><code>").append(MarkdownRenderer.escText(Str.join(code, "\n"))).append("</code></pre>\n");
                     continue;
                 }
                 // ATX heading
@@ -319,7 +319,7 @@ namespace std.text {
             while (i < n) {
                 let c = text[i] as int;
                 // escapes
-                if (c == 92 && i + 1 < n && Str.contains("\\`*_{}[]()#+-.!|~<>", text[i + 1..i + 2])) { sb.append(MarkdownRenderer.escape(text[i + 1..i + 2])); i += 2; continue; }
+                if (c == 92 && i + 1 < n && Str.contains("\\`*_{}[]()#+-.!|~<>", text[i + 1..i + 2])) { sb.append(MarkdownRenderer.escText(text[i + 1..i + 2])); i += 2; continue; }
                 // code span
                 if (c == 96) {
                     let ticks = 0;
@@ -327,7 +327,7 @@ namespace std.text {
                     let fence = Str.repeat("`", ticks);
                     let close = Str.indexFrom(text, fence, i + ticks);
                     if (close > 0) {
-                        sb.append("<code>").append(MarkdownRenderer.escape(Str.trim(text[i + ticks..close]))).append("</code>");
+                        sb.append("<code>").append(MarkdownRenderer.escText(Str.trim(text[i + ticks..close]))).append("</code>");
                         i = close + ticks;
                         continue;
                     }
@@ -337,7 +337,7 @@ namespace std.text {
                     let end = self.linkEnd(text, i + 1);
                     if (end > 0) {
                         let l = self.linkAt(text, i + 1);
-                        sb.append("<img src=\"" + MarkdownRenderer.escape(self.url(l[1], true)) + "\" alt=\"" + MarkdownRenderer.escape(l[0]) + "\"" + (l[2] == "" ? "" : " title=\"" + MarkdownRenderer.escape(l[2]) + "\"") + ">");
+                        sb.append("<img src=\"" + MarkdownRenderer.escText(self.url(l[1], true)) + "\" alt=\"" + MarkdownRenderer.escText(l[0]) + "\"" + (l[2] == "" ? "" : " title=\"" + MarkdownRenderer.escText(l[2]) + "\"") + ">");
                         i = end;
                         continue;
                     }
@@ -346,7 +346,7 @@ namespace std.text {
                     let end = self.linkEnd(text, i);
                     if (end > 0) {
                         let l = self.linkAt(text, i);
-                        sb.append("<a href=\"" + MarkdownRenderer.escape(self.url(l[1], false)) + "\"" + (l[2] == "" ? "" : " title=\"" + MarkdownRenderer.escape(l[2]) + "\"") + ">").append(self.inline(l[0])).append("</a>");
+                        sb.append("<a href=\"" + MarkdownRenderer.escText(self.url(l[1], false)) + "\"" + (l[2] == "" ? "" : " title=\"" + MarkdownRenderer.escText(l[2]) + "\"") + ">").append(self.inline(l[0])).append("</a>");
                         i = end;
                         continue;
                     }
@@ -361,12 +361,12 @@ namespace std.text {
                     if (close > i && (ltAt == -1 || ltAt > close)) {
                         let inside = text[i + 1..close];
                         if (Str.startsWith(inside, "http://") || Str.startsWith(inside, "https://") || Str.startsWith(inside, "mailto:")) {
-                            sb.append("<a href=\"" + MarkdownRenderer.escape(self.url(inside, false)) + "\">" + MarkdownRenderer.escape(Str.startsWith(inside, "mailto:") ? inside[7..] : inside) + "</a>");
+                            sb.append("<a href=\"" + MarkdownRenderer.escText(self.url(inside, false)) + "\">" + MarkdownRenderer.escText(Str.startsWith(inside, "mailto:") ? inside[7..] : inside) + "</a>");
                             i = close + 1;
                             continue;
                         }
                         if (Str.contains(inside, "@") && !Str.contains(inside, " ")) {
-                            sb.append("<a href=\"mailto:" + MarkdownRenderer.escape(inside) + "\">" + MarkdownRenderer.escape(inside) + "</a>");
+                            sb.append("<a href=\"mailto:" + MarkdownRenderer.escText(inside) + "\">" + MarkdownRenderer.escText(inside) + "</a>");
                             i = close + 1;
                             continue;
                         }
@@ -495,7 +495,14 @@ namespace std.text {
             }
             return "#";
         }
+        // Text with & < > " ' escaped for HTML: safe as element text and in an attribute
+        // quoted either way.
         static fn escape(s: string) -> string {
+            if (!Str.contains(s, "'")) { return MarkdownRenderer.escText(s); }
+            return Str.replace(MarkdownRenderer.escText(s), "'", "&#39;");
+        }
+        // & < > " escaped: what the renderer writes, in text and double-quoted attributes.
+        private static fn escText(s: string) -> string {
             if (!Str.contains(s, "&") && !Str.contains(s, "<") && !Str.contains(s, ">") && !Str.contains(s, "\"")) { return s; }
             return Str.replace(Str.replace(Str.replace(Str.replace(s, "&", "&amp;"), "<", "&lt;"), ">", "&gt;"), "\"", "&quot;");
         }

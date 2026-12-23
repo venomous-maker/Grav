@@ -12,6 +12,80 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Security
+
+Fixes to twenty-six reports by @Steiner-254, where text a client, a peer or a document
+chose could pass a check, reach another program or land in a log as something else:
+
+- `HttpServer`: the request path is normalized (`//`, `.` and `..` resolved) before
+  middleware sees it, so a gate on `/api/` is the path the router matches (#30). A
+  request with more than one `Host` header, or one that is not a host and port, gets 400
+  (#35). The error log writes control characters as `\n`, `\r`, `\t` or `\xNN` (new
+  `Http.printable`), as does the OTLP exporter (#57).
+- `WebSocket.route` lets a browser connect only from an origin the server's `Cors` policy
+  allows, or from its own origin when it has none (403 otherwise); a new overload takes
+  the rule, and `WebSocket.request` gives the handler the upgrade request (#31). Frames
+  must follow RFC 6455: masked from clients, no reserved bits or unknown opcodes, whole
+  control frames of at most 125 bytes, no new message inside a fragmented one (1002), and
+  UTF-8 text (1007) (#44).
+- `GrpcServer` answers an unexpected handler exception with `INTERNAL: internal error`
+  and writes the details to standard error; `showErrors` restores the old reply (#43).
+- `SmtpClient` (and any `Tls.startClient`) refuses a connection that sent bytes in the
+  clear after the `220` to STARTTLS, which would have been read as the server's answers
+  inside TLS (#46).
+- `DnsResolver` connects its UDP socket, so only the server's address and port can
+  answer, checks that the answer repeats the question, and keeps only records for the
+  name asked or its aliases (#51).
+- `Cookie.toHeader` throws `ValueError` for a name that is not a token, or a value, path or
+  domain with `;`, `,`, a quote, a backslash, white space or a control character (#52).
+  The `HttpClient` cookie jar sends a cookie only under its `Path`, a `Secure` one only
+  over https, and drops it on its `Expires`, or a `Max-Age` of 0 or less; it keeps at
+  most 180 a host (#70, #74).
+- `IpAddress.isPublic()` leaves out 0/8, 192.0.0/24, 198.18/15, 240/4, broadcast,
+  6to4, NAT64, Teredo, site-local and every IPv6 address outside 2000::/3 (#53).
+- `EventStream` splits data on `\r\n`, `\r` and `\n`, writes each line of a comment as a
+  comment, and throws for an event name or id with a line break (#68).
+- `Url.parse` refuses a backslash, space or control character in the authority (#36);
+  `Url.decode` leaves `%00` as it is (#65).
+- `Html.sanitize` drops tags opened past 128 levels deep instead of leaving them open
+  (#48); `Markdown.escape` escapes `'` as documented (#69).
+- JSON: `asInt` and `asLong` throw for a number out of range and `getInt` returns the
+  fallback; `JsonMap` refuses one for an `int` field (#56). `JsonMap` no longer reads or
+  writes `protected` fields, and does not read `readonly` ones (#60, #67), which
+  `JsonSchema.forClass` marks `readOnly`. JSON, YAML and TOML refuse a string escape
+  that decodes to NUL (#65).
+- `JsonFormats`: `date` needs digits in each part, and `ipv6` at most one `::` and no
+  other empty group (#37).
+- `DateTime.parse` (and the strptime and HTTP date forms) refuses a day the month does
+  not have, a second of 60 and a zone offset past 23:59 (#58). `Duration.parse` and
+  `ofSeconds` to `ofDays` throw for a duration too long for 64-bit milliseconds (#59).
+- `Logger` writes control characters in messages and fields as escapes, so one entry is
+  one line (#34).
+- Files: `File.write(data, mode)`, `File.writeBinary(data, mode)`, `Dir.create(path,
+  mode)`, `Logger.toFile(path, mode)` create files with the permissions given;
+  `File.mode()`, `File.setMode(mode)` and `Process.setUmask(mask)` read and change them
+  (#72). Every file, socket and pipe the library opens is close-on-exec, and `Command`
+  closes every other descriptor in the child (#73).
+
+Programs that relied on the old behavior: a JSON number out of the `int` range, a
+`protected` field in JSON, a cookie value with `;` or spaces (encode it), a WebSocket
+from another site (pass an `allowOrigin` rule), or a date such as 30 February now fail.
+
+### Fixed
+
+- `Command`: a program started without standard input (or output) open gave its child
+  a closed one, so `stdin(text)` reached no one (`cat` failed with "Bad file
+  descriptor"). The pipes are now moved past 0, 1 and 2 before they are put there.
+
+### Added
+
+- Octal literals: `0o755` (for file permissions).
+- `File.write(data, mode)`, `File.writeBinary(data, mode)`, `File.mode()`,
+  `File.setMode(mode)`, `Dir.create(path, mode)`, `Logger.toFile(path, mode)`,
+  `Process.setUmask(mask)`, `Http.printable(text)`, `HttpRequest.normalPath(path)`,
+  `Cookie.expires`, `WebSocket.request`, `WebSocket.route(server, path, handler,
+  allowOrigin)`, `HttpServer.corsPolicyOrNull()` and `GrpcServer.showErrors`.
+
 ## 1.21.5 (2026-12-23)
 
 ### Security

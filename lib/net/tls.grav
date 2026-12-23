@@ -397,7 +397,7 @@ namespace std.net {
         void* x = grav_ssl.X509_new();
         grav_ssl.X509_set_version(x, 2);
         unsigned char rnd[4] = {1, 2, 3, 4};
-        FILE* ur = fopen("/dev/urandom", "rb");
+        FILE* ur = fopen("/dev/urandom", "rbe");
         if (ur) { if (fread(rnd, 1, sizeof rnd, ur) != sizeof rnd) {} fclose(ur); }
         grav_ssl.ASN1_INTEGER_set(grav_ssl.X509_get_serialNumber(x),
                                   (long)(((rnd[0] & 0x7f) << 24) | (rnd[1] << 16) | (rnd[2] << 8) | rnd[3]) + 1);
@@ -750,6 +750,12 @@ namespace std.net {
         }
         private static fn handshake(conn: TcpStream, ctx: byte*, server: bool, host: string, resume: bool) {
             let s = conn.handle();
+            // Bytes already read and not yet used came in the clear before the handshake
+            // (STARTTLS): served after it, they would pass for what the peer said inside
+            // TLS (a forged "250 OK" from anyone on the path). The connection is refused.
+            if (%{ ((GravSock*)s)->pos < ((GravSock*)s)->len %} as bool) {
+                throw new NetError("data arrived in the clear before the TLS handshake (" + conn.peerAddress() + ")");
+            }
             if (%{ grav_tls_handshake((GravSock*)s, ctx, server, host, resume) %} as int != 0) {
                 let why = %{ grav_net_take_err((GravSock*)s) %} as string;
                 if (%{ ((GravSock*)s)->timedOut %} as bool) {

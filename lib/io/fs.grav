@@ -28,6 +28,7 @@ namespace std.io {
     #include <sys/stat.h>
     #include <unistd.h>
     #include <fnmatch.h>
+    #include <fcntl.h>
     #include <sys/time.h>
     /* A whole line from f without its line break, or NULL at the end (a counted string). */
     static const char* grav_read_line(void* fp) {
@@ -49,7 +50,7 @@ namespace std.io {
 
     static GravBytes grav_file_read_bytes(const char* path) {
         GravBytes out; out.data = 0; out.len = 0;
-        FILE* f = fopen(path, "rb"); if (!f) return out;
+        FILE* f = fopen(path, "rbe"); if (!f) return out;
         size_t cap = 4096, n = 0; unsigned char* b = (unsigned char*)malloc(cap + 1);
         for (;;) {                                  /* works for pipes and /proc files too */
             size_t got = fread(b + n, 1, cap - n, f); n += got;
@@ -67,10 +68,20 @@ namespace std.io {
         free(b.data);
         return r;
     }
-    static int grav_file_write_bytes(const char* path, const unsigned char* data, long long len, const char* mode) {
-        FILE* f = fopen(path, mode); if (!f) return 0;
-        size_t put = len > 0 ? fwrite(data, 1, (size_t)len, f) : 0;
-        return (fclose(f) == 0) && (long long)put == (len > 0 ? len : 0);
+    /* Writes (mode "wb") or appends ("ab") `len` bytes. perm >= 0: the file's permission
+       bits (0600...), set before anything is written, also on a file that was there;
+       otherwise 0666 less the umask for a new file. Never inherited by a child process. */
+    static int grav_file_write_bytes(const char* path, const unsigned char* data, long long len, const char* mode, int perm) {
+        int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | (mode[0] == 'a' ? O_APPEND : O_TRUNC), perm >= 0 ? (mode_t)perm : (mode_t)0666);
+        if (fd < 0) return 0;
+        if (perm >= 0 && fchmod(fd, (mode_t)perm) != 0) { close(fd); return 0; }
+        long long done = 0;
+        while (done < len) {
+            ssize_t w = write(fd, data + done, (size_t)(len - done > (1 << 30) ? (1 << 30) : len - done));
+            if (w < 0) { if (errno == EINTR) continue; close(fd); return 0; }
+            done += w;
+        }
+        return close(fd) == 0;
     }
     static long long grav_file_size(const char* path) {
         struct stat st; return stat(path, &st) == 0 ? (long long)st.st_size : -1;
@@ -89,7 +100,7 @@ namespace std.io {
     }
     static int grav_file_copy(const char* src, const char* dst) {
         GravBytes b = grav_file_read_bytes(src);
-        int ok = b.data != 0 && grav_file_write_bytes(dst, b.data, b.len, "wb");
+        int ok = b.data != 0 && grav_file_write_bytes(dst, b.data, b.len, "wb", -1);
         free(b.data);
         return ok;
     }
@@ -98,13 +109,13 @@ namespace std.io {
         struct dirent* e = readdir((DIR*)d);
         return e ? grav_strdup(e->d_name) : 0;
     }
-    static int grav_mkdirs(const char* path) {
+    static int grav_mkdirs(const char* path, int perm) {
         char buf[4096]; size_t n = strlen(path); if (n == 0 || n >= sizeof buf) return 0;
         memcpy(buf, path, n + 1);
         for (size_t i = 1; i <= n; i++) {
             if (buf[i] == '/' || buf[i] == 0) {
                 char c = buf[i]; buf[i] = 0;
-                if (mkdir(buf, 0777) != 0 && errno != EEXIST) return 0;
+                if (mkdir(buf, perm >= 0 ? (mode_t)perm : 0777) != 0 && errno != EEXIST) return 0;
                 buf[i] = c;
             }
         }
@@ -148,14 +159,26 @@ namespace std.io {
             let why = %{ strerror(errno) %} as string
             throw new IOError("cannot read '${self.path}': ${why}")
         }
-        // Replaces the file's contents with `data`; whether it worked.
+        // Replaces the file's contents with `data`; whether it worked. A new file gets
+        // the usual permissions (0666 less the umask: usually readable by everyone).
         public fn write(data: string) -> bool {
-            return %{ grav_file_write_bytes(self->path, (const unsigned char*)data, (long long)strlen(data), "wb") %} as bool;
+            return %{ grav_file_write_bytes(self->path, (const unsigned char*)data, (long long)strlen(data), "wb", -1) %} as bool;
+        }
+        // write, with the file's permission bits set to `mode` (such as 0o600: only this
+        // user) before the data goes in, whether the file is new or not: for secrets.
+        public fn write(data: string, mode: int) -> bool {
+            return %{ grav_file_write_bytes(self->path, (const unsigned char*)data, (long long)strlen(data), "wb", mode) %} as bool;
         }
         // Adds `data` at the end of the file (creating it); whether it worked.
         public fn append(data: string) -> bool {
-            return %{ grav_file_write_bytes(self->path, (const unsigned char*)data, (long long)strlen(data), "ab") %} as bool;
+            return %{ grav_file_write_bytes(self->path, (const unsigned char*)data, (long long)strlen(data), "ab", -1) %} as bool;
         }
+        // The file's permission bits (such as 0o644), or -1 when it does not exist.
+        public fn mode() -> int {
+            return %{ ({ struct stat grav_st; stat(self->path, &grav_st) == 0 ? (int)(grav_st.st_mode & 07777) : -1; }) %} as int;
+        }
+        // Sets the file's permission bits (0o600, 0o644...); whether it worked.
+        public fn setMode(mode: int) -> bool { return %{ chmod(self->path, (mode_t)mode) == 0 %} as bool; }
         // Adds a line (with "\n") at the end of the file; whether it worked.
         public fn writeLine(line: string) -> bool { return self.append(line + "\n"); }
         // Adds a line (with "\n") at the end of the file; whether it worked.
@@ -194,11 +217,15 @@ namespace std.io {
         }
         // Replaces the file's contents with raw bytes; whether it worked.
         public fn writeBinary(data: binary) -> bool {
-            return %{ grav_file_write_bytes(self->path, data.data, data.len, "wb") %} as bool;
+            return %{ grav_file_write_bytes(self->path, data.data, data.len, "wb", -1) %} as bool;
+        }
+        // writeBinary, with the file's permission bits set to `mode` first (as write).
+        public fn writeBinary(data: binary, mode: int) -> bool {
+            return %{ grav_file_write_bytes(self->path, data.data, data.len, "wb", mode) %} as bool;
         }
         // Adds raw bytes at the end of the file; whether it worked.
         public fn appendBinary(data: binary) -> bool {
-            return %{ grav_file_write_bytes(self->path, data.data, data.len, "ab") %} as bool;
+            return %{ grav_file_write_bytes(self->path, data.data, data.len, "ab", -1) %} as bool;
         }
 
         // Deletes the file; whether it worked.
@@ -216,7 +243,10 @@ namespace std.io {
         // Whether a directory exists at `path`.
         static fn exists(path: string) -> bool { return %{ grav_path_kind(path) == 2 %} as bool; }
         // Creates the directory and any missing parents (like mkdir -p).
-        static fn create(path: string) -> bool { return %{ grav_mkdirs(path) %} as bool; }
+        static fn create(path: string) -> bool { return %{ grav_mkdirs(path, -1) %} as bool; }
+        // create, with the directories it makes given permission bits `mode` (such as
+        // 0o700: only this user; the umask can take bits away).
+        static fn create(path: string, mode: int) -> bool { return %{ grav_mkdirs(path, mode) %} as bool; }
         // Removes an empty directory.
         static fn remove(path: string) -> bool { return %{ rmdir(path) == 0 %} as bool; }
         // Entry names (not paths), sorted, without "." and "..".
@@ -363,7 +393,7 @@ namespace std.io {
         // Opens `path` for reading; IOError when it cannot be opened.
         constructor(path: string) {
             self.path = path;
-            self.f = %{ (unsigned char*)fopen(path, "rb") %} as byte*;
+            self.f = %{ (unsigned char*)fopen(path, "rbe") %} as byte*;
             if (self.f == null) {
                 let why = %{ strerror(errno) %} as string;
                 throw new IOError("cannot read '${path}': ${why}");
@@ -473,7 +503,7 @@ namespace std.io {
         // is true; IOError when it cannot be opened.
         constructor(path: string, append: bool) {
             self.path = path;
-            self.f = %{ (unsigned char*)fopen(path, append ? "ab" : "wb") %} as byte*;
+            self.f = %{ (unsigned char*)fopen(path, append ? "abe" : "wbe") %} as byte*;
             if (self.f == null) {
                 let why = %{ strerror(errno) %} as string;
                 throw new IOError("cannot write '${path}': ${why}");
@@ -482,7 +512,7 @@ namespace std.io {
         // Opens `path` for writing, replacing it.
         constructor(path: string) { self.path = path; self.f = null; self.reopen(path); }
         private fn reopen(path: string) {
-            self.f = %{ (unsigned char*)fopen(path, "wb") %} as byte*;
+            self.f = %{ (unsigned char*)fopen(path, "wbe") %} as byte*;
             if (self.f == null) {
                 let why = %{ strerror(errno) %} as string;
                 throw new IOError("cannot write '${path}': ${why}");

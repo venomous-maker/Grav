@@ -16,6 +16,7 @@
 import "../core/exception.grav"
 import "../collections/array.grav"
 import "../collections/hashmap.grav"
+import "../collections/hashset.grav"
 import "../concurrency/async.grav"
 import "../data/bytes.grav"
 import "../io/fs.grav"
@@ -59,8 +60,26 @@ namespace std.net {
             if (errno != EINTR) return -1;
         }
     }
+    /* Whether the answer `a` (n bytes) asks the question query `q` asked: the same count,
+       name (in any case) and type and class. */
+    static int gd_same_question(const unsigned char* q, int qn, const unsigned char* a, int n) {
+        if (qn < 12 || n < 12 || a[4] != q[4] || a[5] != q[5]) return 0;
+        int i = 12;
+        while (i < qn && q[i] != 0) { if (q[i] >= 64) return 0; i += q[i] + 1; }   /* (no pointers in a query) */
+        int end = i + 1 + 4;                                                          /* the root label, type, class */
+        if (end > qn || end > n) return 0;
+        for (int k = 12; k < end; k++) {
+            unsigned char x = q[k], y = a[k];
+            if (k < i && x >= 'A' && x <= 'Z') x = (unsigned char)(x + 32);
+            if (k < i && y >= 'A' && y <= 'Z') y = (unsigned char)(y + 32);
+            if (x != y) return 0;
+        }
+        return 1;
+    }
     // Sends one query to server:port and returns the answer's length in out (at most cap),
-    // or -1 (error), -2 (timed out). UDP answers must come from the server and carry the id.
+    // or -1 (error), -2 (timed out). A UDP answer must come from the server's address and
+    // port (the socket is connected, so the kernel drops anything else), carry the id and
+    // repeat the question.
     static int grav_dns_exchange(const char* server, int port, const unsigned char* q, int qn, int tcp, int timeoutMs,
                                  unsigned char* out, int cap) {
         struct sockaddr_storage sa; socklen_t salen;
@@ -71,14 +90,15 @@ namespace std.net {
         if (fd < 0) return -1;
         int n = -1;
         if (!tcp) {
-            if (sendto(fd, q, (size_t)qn, 0, (struct sockaddr*)&sa, salen) != qn) { close(fd); return -1; }
+            if (connect(fd, (struct sockaddr*)&sa, salen) != 0) { close(fd); return -1; }
+            if (send(fd, q, (size_t)qn, 0) != qn) { close(fd); return -1; }
             for (;;) {
                 int w = gd_wait(fd, POLLIN, deadline);
                 if (w <= 0) { n = w == 0 ? -2 : -1; break; }
-                struct sockaddr_storage from; socklen_t fl = sizeof from;
-                int got = (int)recvfrom(fd, out, (size_t)cap, 0, (struct sockaddr*)&from, &fl);
+                int got = (int)recv(fd, out, (size_t)cap, 0);
                 if (got < 12) continue;
                 if (out[0] != q[0] || out[1] != q[1]) continue;      // not our answer
+                if (!gd_same_question(q, qn, out, got)) continue;
                 n = got;
                 break;
             }
@@ -112,7 +132,7 @@ namespace std.net {
     }
     static unsigned short grav_dns_id(void) {
         unsigned short v = 0;
-        FILE* f = fopen("/dev/urandom", "rb");
+        FILE* f = fopen("/dev/urandom", "rbe");
         if (f) { if (fread(&v, sizeof v, 1, f) != 1) v = 0; fclose(f); }
         if (!v) v = (unsigned short)(gd_ms() ^ (long long)getpid());
         return v;
@@ -378,7 +398,18 @@ namespace std.net {
             let out = new Array<DnsRecord>();
             let tn = DnsMessage.typeName(code);
             let minTtl: long = 300;
+            // only records for the name asked, or for a name it is an alias of (CNAME)
+            let names = new HashSet<string>();
+            names.add(DnsResolver.bare(name));
+            let grew = true;
+            while (grew) {
+                grew = false;
+                for (r in m.answers) {
+                    if (r.type == "CNAME" && names.contains(DnsResolver.bare(r.name)) && !names.contains(DnsResolver.bare(r.data))) { names.add(DnsResolver.bare(r.data)); grew = true; }
+                }
+            }
             for (r in m.answers) {
+                if (!names.contains(DnsResolver.bare(r.name))) { continue; }
                 if (r.type == tn || code == 255) {
                     out.push(r);
                     if (r.ttl < minTtl) { minTtl = r.ttl; }
@@ -393,6 +424,8 @@ namespace std.net {
             }
             return out;
         }
+        // `name` in lower case without a final dot.
+        private static fn bare(name: string) -> string { let n = Str.lower(name); return Str.endsWith(n, ".") ? n[..n.length - 1] : n; }
         // The answer message itself (uncached), for the rcode and every record.
         fn ask(name: string, type: string) -> DnsMessage {
             let lastError = "";

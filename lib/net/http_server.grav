@@ -685,6 +685,8 @@ namespace std.net {
         public fn onError(h: fn(HttpRequest, string) -> HttpResponse) -> HttpServer { self.errorHandler = h; return self; }
         // Applies a CORS policy to every route; returns this server.
         public fn cors(policy: Cors) -> HttpServer { self.corsPolicy = policy; return self; }
+        // The policy set with cors(), or null.
+        public fn corsPolicyOrNull() -> Cors { return self.corsPolicy; }
         // Serves the files under `dir` at URLs starting with `prefix` ("/static" maps
         // /static/css/site.css to dir/css/site.css; a folder serves its index.html).
         // Paths that try to leave `dir` (with "..") get 404. Files get an ETag, so
@@ -1131,7 +1133,7 @@ namespace std.net {
             }
             let failure = Panic.recover(fn() { d.res = self.dispatch(r, conn, d); });
             if (failure != "") {
-                IO.eprint("grav http: " + req.method + " " + req.target + ": " + failure + " (recovered)");
+                IO.eprint("grav http: " + Http.printable(req.method + " " + req.target + ": " + failure) + " (recovered)");
                 d.res = self.internalError(failure);
                 if (span != null) { span.setError(failure); }
             }
@@ -1214,7 +1216,7 @@ namespace std.net {
             let h = conn.handle();
             %{ ((GravSock*)h)->crlf = 0; %};                      // (the new protocol has its own lines)
             let failure = Panic.recover(fn() { route.upgrader(req, conn); });
-            if (failure != "") { IO.eprint("grav http: upgrade " + req.target + ": " + failure + " (recovered)"); }
+            if (failure != "") { IO.eprint("grav http: upgrade " + Http.printable(req.target + ": " + failure) + " (recovered)"); }
             conn.close();
         }
 
@@ -1236,7 +1238,7 @@ namespace std.net {
                 Http.readHeaders(conn, req.headers, true);
             }
             Http.checkFraming(req.headers);
-            if (req.version == "HTTP/1.1" && !req.headers.has("Host")) { throw new NetError("an HTTP/1.1 request needs a Host header"); }
+            Http.checkHost(req.headers, req.version == "HTTP/1.1");
             if (Str.equalsIgnoreCase(req.headers.get("Expect"), "100-continue")) {
                 if (req.contentLength() > self.maxBodyBytes) { throw new NetError("body is larger than ${self.maxBodyBytes} bytes"); }
                 if (!continued) { conn.write(req.version + " 100 Continue\r\n\r\n"); }
@@ -1323,7 +1325,7 @@ namespace std.net {
             if (self.errorHandler != null) {
                 try { return self.errorHandler(req, why); } catch (e: Exception) {}
             }
-            IO.eprint("grav http: " + req.method + " " + req.target + ": " + why);
+            IO.eprint("grav http: " + Http.printable(req.method + " " + req.target + ": " + why));
             return self.internalError(why);
         }
         private fn internalError(why: string) -> HttpResponse {

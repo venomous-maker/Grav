@@ -100,6 +100,9 @@ namespace std.data {
                     } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
                         *err = "unpaired surrogate in \\u escape"; *pos = i; grav_str_free(out); return 0;
                     }
+                    /* a Grav string ends at its first NUL: the rest (a key "role\u0000x" read
+                       as "role") would mean something else here than to any other parser */
+                    if (cp == 0) { *err = "\\u0000: a string cannot hold a NUL"; *pos = i - 6; grav_str_free(out); return 0; }
                     n += grav_utf8_put(out + n, (unsigned)cp);
                     break;
                 }
@@ -601,13 +604,23 @@ namespace std.data {
             self.expect(JsonKind.Number, "a number");
             return self.flag ? self.bits as double : %{ grav_jdouble(self->bits) %} as double;
         }
-        // The number as a long, fraction dropped (TypeError when this is not a number).
+        // The number as a long, fraction dropped (TypeError when this is not a number;
+        // ValueError when it is outside the long range).
         public fn asLong() -> long {
             self.expect(JsonKind.Number, "a number");
-            return self.flag ? self.bits : %{ (long long)grav_jdouble(self->bits) %} as long;
+            if (self.flag) { return self.bits; }
+            if (%{ !(grav_jdouble(self->bits) >= -9223372036854775808.0 && grav_jdouble(self->bits) < 9223372036854775808.0) %} as bool) {
+                throw new ValueError("${self.toJson()} is outside the long range");
+            }
+            return %{ (long long)grav_jdouble(self->bits) %} as long;
         }
-        // The number as an int (TypeError when this is not a number).
-        public fn asInt() -> int { return self.asLong() as int; }
+        // The number as an int (TypeError when this is not a number; ValueError when it is
+        // outside -2147483648 to 2147483647, rather than wrapping).
+        public fn asInt() -> int {
+            let x = self.asLong();
+            if ((x as int) as long != x) { throw new ValueError("${x} is outside the int range"); }
+            return x as int;
+        }
         // The string (TypeError when this is not a string).
         public fn asString() -> string { self.expect(JsonKind.String, "a string"); return self.s; }
         // The elements, as a new Array (TypeError when this is not an array). Nested
@@ -686,13 +699,20 @@ namespace std.data {
             let j = self.find(key);
             return j >= 0 && self.slotKind(j) == 3 ? self.slotStr(j) : fallback;
         }
-        // Member `key` as an int, or `fallback` when it is missing or not a number.
-        public fn getInt(key: string, fallback: int) -> int { return self.getLong(key, fallback) as int; }
-        // Member `key` as a long, or `fallback` when it is missing or not a number.
+        // Member `key` as an int, or `fallback` when it is missing, not a number, or outside
+        // the int range (never wrapped).
+        public fn getInt(key: string, fallback: int) -> int {
+            let x = self.getLong(key, fallback as long);
+            return (x as int) as long == x ? x as int : fallback;
+        }
+        // Member `key` as a long, or `fallback` when it is missing, not a number, or outside
+        // the long range.
         public fn getLong(key: string, fallback: long) -> long {
             let j = self.find(key);
             if (j < 0 || self.slotKind(j) != 2) { return fallback; }
-            return %{ grav_jslot(self->buf, j)->flag ? grav_jslot(self->buf, j)->u.i : (long long)grav_jslot(self->buf, j)->u.d %} as long;
+            if (%{ grav_jslot(self->buf, j)->flag %} as bool) { return %{ grav_jslot(self->buf, j)->u.i %} as long; }
+            if (%{ !(grav_jslot(self->buf, j)->u.d >= -9223372036854775808.0 && grav_jslot(self->buf, j)->u.d < 9223372036854775808.0) %} as bool) { return fallback; }
+            return %{ (long long)grav_jslot(self->buf, j)->u.d %} as long;
         }
         // Member `key` as a double, or `fallback` when it is missing or not a number.
         public fn getFloat(key: string, fallback: double) -> double {

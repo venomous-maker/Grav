@@ -104,7 +104,7 @@ namespace std.sys {
     }
     /* Resident memory in bytes (Linux /proc/self/statm), else the peak from getrusage. */
     static long long grav_memory_rss(void) {
-        FILE* f = fopen("/proc/self/statm", "r");
+        FILE* f = fopen("/proc/self/statm", "re");
         if (f) {
             long long size = 0, resident = 0;
             int ok = fscanf(f, "%lld %lld", &size, &resident) == 2;
@@ -146,6 +146,10 @@ namespace std.sys {
         }
         // This process's id.
         static fn pid() -> int { return %{ (int)getpid() %} as int; }
+        // Sets the process's umask, the permission bits taken away from every file and
+        // directory it creates from now on (0o077: nothing for anyone else); returns the
+        // one before.
+        static fn setUmask(mask: int) -> int { return %{ (int)umask((mode_t)mask) %} as int; }
         // The running program's absolute path ("/home/ada/app/server"): to start
         // more copies of itself (workers), or find files installed beside it.
         static fn executable() -> string { return %{ grav_proc_executable() %} as string; }

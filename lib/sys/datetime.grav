@@ -115,6 +115,13 @@ namespace std.sys {
         t.tm_year = y - 1900; t.tm_mon = mo - 1; t.tm_mday = d; t.tm_hour = h; t.tm_min = mi; t.tm_sec = s;
         return grav_timegm(&t);
     }
+    /* Whether day `d` exists in month `mon` (0 to 11) of year `y`. */
+    static int grav_day_ok(int y, int mon, int d) {
+        static const int mdays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+        if (mon < 0 || mon > 11 || d < 1) return 0;
+        int leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
+        return d <= mdays[mon] + (mon == 1 && leap);
+    }
     /* An HTTP date ("Sun, 06 Nov 1994 08:49:37 GMT", RFC 9110; also the RFC 850 and
        asctime forms old clients send) as unix seconds; -1 when it is none of them. */
     static long long grav_parse_http_date(const char* s) {
@@ -122,12 +129,12 @@ namespace std.sys {
         char mon[4] = {0}, wd[16] = {0};
         int d = 0, y = 0, h = 0, mi = 0, sec = 0;
         if (sscanf(s, "%3s, %d %3s %d %d:%d:%d GMT", wd, &d, mon, &y, &h, &mi, &sec) == 7) {}
-        else if (sscanf(s, "%15[^,], %d-%3s-%d %d:%d:%d GMT", wd, &d, mon, &y, &h, &mi, &sec) == 7) { y += y < 70 ? 2000 : 1900; }
+        else if (sscanf(s, "%15[^,], %d-%3s-%d %d:%d:%d GMT", wd, &d, mon, &y, &h, &mi, &sec) == 7) { if (y < 100) y += y < 70 ? 2000 : 1900; }
         else if (sscanf(s, "%3s %3s %d %d:%d:%d %d", wd, mon, &d, &h, &mi, &sec, &y) == 7) {}
         else return -1;
         int m = -1;
         for (int i = 0; i < 12; i++) if (!strcmp(mon, months[i])) m = i;
-        if (m < 0 || d < 1 || d > 31 || h > 23 || mi > 59 || sec > 60) return -1;
+        if (m < 0 || !grav_day_ok(y, m, d) || h > 23 || mi > 59 || sec > 59) return -1;
         return grav_from_utc(y, m + 1, d, h, mi, sec);
     }
     char* strptime(const char* s, const char* format, struct tm* tm);   /* POSIX; hidden without _XOPEN_SOURCE */
@@ -138,6 +145,8 @@ namespace std.sys {
         if (!end) { *ok = 0; return -1; }
         while (*end == ' ') end++;
         if (*end) { *ok = 0; return -1; }
+        /* (strptime takes day 31 in any month, which mktime would carry into the next) */
+        if (t.tm_mday > 28 && !grav_day_ok(t.tm_year + 1900, t.tm_mon, t.tm_mday)) { *ok = 0; return -1; }
         *ok = 1;
         return grav_local_mktime(&t);
     }
@@ -183,13 +192,15 @@ namespace std.sys {
             if (*p == ':') p++;
             k = 0;
             while (k < 2 && *p >= '0' && *p <= '9') { m = m * 10 + (*p++ - '0'); k++; }
-            if (k == 1) return 0;
+            if (k == 1 || h > 23 || m > 59) return 0;   /* (+99:99 would move the time by days) */
             zoned = 1;
             off = sign * (h * 3600 + m * 60);
         }
         while (*p == ' ') p++;
         if (*p) return 0;
-        if (v[1] < 1 || v[1] > 12 || v[2] < 1 || v[2] > 31 || v[3] > 23 || v[4] > 59 || v[5] > 60) return 0;
+        /* the day must exist in its month, and a time its minute (timegm would carry 30
+           February into March, and a 60th second into the next minute) */
+        if (!grav_day_ok(v[0], v[1] - 1, v[2]) || v[3] > 23 || v[4] > 59 || v[5] > 59) return 0;
         struct tm t = {0};
         t.tm_year = v[0] - 1900; t.tm_mon = v[1] - 1; t.tm_mday = v[2];
         t.tm_hour = v[3]; t.tm_min = v[4]; t.tm_sec = v[5]; t.tm_isdst = -1;

@@ -43,7 +43,11 @@ ERROR [db] query failed: IOError: disk full host=localhost
 - The level starts at `Info`, or at the `GRAV_LOG` environment variable (`debug`,
   `info`, `warn`, `error`, `off`); change it with `Log.setLevel` or the `level` field.
 - `toFile(path)` appends to a file. Each line is written whole and flushed, so
-  lines from different threads never interleave.
+  lines from different threads never interleave. `toFile(path, 0o600)` creates
+  the file with that mode (an audit log others should not read).
+- One entry is one line: a line break, tab or other control character in the
+  message or a field is written as `\n`, `\t` or `\xNN` (and such a field value
+  is quoted), so text a client sent cannot forge entries or send terminal codes.
 
 ## API
 
@@ -78,6 +82,7 @@ A named logger with its own level, destination and fields.
 **Methods**
 
 - `fn toFile(path: string) -> Logger` — Also send this logger's lines to the file at `path` (appending) instead of standard error; IOError when it cannot be opened.
+- `fn toFile(path: string, mode: int) -> Logger` — toFile, with the file's permission bits set to `mode` (such as 0o600 or 0o640), also when it was there already: for logs with personal data.
 - `fn withLevel(l: LogLevel) -> Logger` — Sets the level; returns the logger.
 - `fn with(key: string, value: any) -> Logger` — A copy of this logger that adds `key=value` to every line (same level and destination).
 - `fn enabled(l: LogLevel) -> bool` — Whether a message at `l` would be written.

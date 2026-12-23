@@ -198,6 +198,7 @@ fn main() {
     print(1_000_000)        // underscores separate digits
     print(0xFF)             // hexadecimal
     print(0b1010)           // binary
+    print(0o755)            // octal (file permissions)
     print(1.5e3)            // 1.5 × 10³
     print(-0.25)
 }
@@ -209,6 +210,7 @@ Output:
 1000000
 255
 10
+493
 1500
 -0.25
 ```

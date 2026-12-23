@@ -611,7 +611,7 @@ namespace std.data {
                     else if (e == 34) { out.append("\""); }
                     else if (e == 92) { out.append("\\"); }
                     else if (e == 47) { out.append("/"); }
-                    else if (e == 48) { out.appendChar(0); }
+                    else if (e == 48) { self.fail("\\0: a string cannot hold a NUL"); }
                     else if (e == 97) { out.appendChar(7); }
                     else if (e == 98) { out.appendChar(8); }
                     else if (e == 101) { out.appendChar(27); }
@@ -625,6 +625,7 @@ namespace std.data {
                         let hex = self.src[self.pos..(self.pos + digits < self.n ? self.pos + digits : self.n)];
                         let cp = YamlParser.hexValue(hex);
                         if (hex.length != digits || cp < 0) { self.fail("bad \\" + Str.fromChar(e) + " escape"); }
+                        if (cp == 0) { self.fail("\\" + Str.fromChar(e) + "0...: a string cannot hold a NUL"); }
                         out.append(Utf8.fromCodePoint(cp as int));
                         self.pos += digits;
                     } else { self.fail("unknown escape \\" + Str.fromChar(e)); }

@@ -41,14 +41,16 @@ namespace std.net {
     static int grav_hexval(int c) {
         return c >= '0' && c <= '9' ? c - '0' : c >= 'a' && c <= 'f' ? c - 'a' + 10 : c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
     }
-    /* Decodes %XX escapes; with `plus`, '+' is a space (form encoding). */
+    /* Decodes %XX escapes; with `plus`, '+' is a space (form encoding). %00 stays as it
+       is: a Grav string ends at its first NUL, so decoded it would cut the text short
+       ("role%00x" read as "role") where other parsers keep the rest. */
     static const char* grav_url_decode_as(const char* s, int plus) {
         size_t n = strlen(s), o = 0;
         char* out = grav_str_alloc(n + 1);
         if (!out) abort();
         for (size_t i = 0; i < n; i++) {
             if (s[i] == '%' && i + 2 < n + 1 && grav_hexval((unsigned char)s[i + 1]) >= 0 &&
-                grav_hexval((unsigned char)s[i + 2]) >= 0) {
+                grav_hexval((unsigned char)s[i + 2]) >= 0 && (s[i + 1] != '0' || s[i + 2] != '0')) {
                 out[o++] = (char)(grav_hexval((unsigned char)s[i + 1]) * 16 + grav_hexval((unsigned char)s[i + 2]));
                 i += 2;
             } else out[o++] = (plus && s[i] == '+') ? ' ' : s[i];
@@ -98,6 +100,11 @@ namespace std.net {
             }
             let cut = Url.authorityEnd(rest);
             let authority = rest[..cut];
+            // A browser reads "\" as "/" ("http://good.example\@evil.example/" is good.example
+            // there), RFC 3986 not at all: refused, so no other parser can see another host.
+            if (%{ ({ const unsigned char* grav_p = (const unsigned char*)authority; while (*grav_p && *grav_p != '\\' && *grav_p > 32 && *grav_p != 127) grav_p++; *grav_p != 0; }) %} as bool) {
+                throw new ValueError("URL has a backslash, space or control character before its path: " + text);
+            }
             let path = cut < rest.length ? rest[cut..] : "/";
             if (Str.startsWith(path, "?")) { path = "/" + path; }
             let user = "";
