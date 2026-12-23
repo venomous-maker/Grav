@@ -1086,21 +1086,33 @@ namespace std.net {
 
     // Reading and writing HTTP messages on a TcpStream (shared by server and client).
     class Http {
-        // `s` with each control character written as \n, \r, \t or \xNN: text a client
+        // `s` with each control character written as \n, \r, \t, \xNN or \u{XXXX} (C1
+        // controls such as CSI and NEL, U+2028, U+2029 and the bidirectional controls
+        // too, and \xNN for a byte that is not UTF-8): text a client
         // chose (a decoded URL, a header, an exception's message) made safe for a log
         // line, which it can then neither end nor fill with terminal escape codes.
         static fn printable(s: string) -> string {
-            return %{ ({ const unsigned char* grav_p = (const unsigned char*)s; size_t grav_n = 0, grav_k = 0;
-                for (; grav_p[grav_k]; grav_k++) grav_n += (grav_p[grav_k] < 32 || grav_p[grav_k] == 127) ? 4 : 1;
-                char* grav_o = grav_str_new(grav_n); size_t grav_j = 0;
-                for (grav_k = 0; grav_p[grav_k]; grav_k++) {
+            return %{ ({ const unsigned char* grav_p = (const unsigned char*)s; size_t grav_n = 0, grav_k = 0; int grav_x = 0;
+                while (grav_p[grav_k]) {
                     unsigned grav_c = grav_p[grav_k];
-                    if (grav_c >= 32 && grav_c != 127) { grav_o[grav_j++] = (char)grav_c; continue; }
-                    grav_o[grav_j++] = '\\';
-                    if (grav_c == '\n') grav_o[grav_j++] = 'n'; else if (grav_c == '\r') grav_o[grav_j++] = 'r'; else if (grav_c == '\t') grav_o[grav_j++] = 't';
-                    else { grav_o[grav_j++] = 'x'; grav_o[grav_j++] = "0123456789abcdef"[grav_c >> 4]; grav_o[grav_j++] = "0123456789abcdef"[grav_c & 15]; }
+                    if (grav_c >= 32 && grav_c < 127) { grav_n++; grav_k++; continue; }
+                    int grav_l = grav_ctl_len(grav_p + grav_k);
+                    if (grav_l) { grav_x = 1; grav_n += 9; grav_k += (size_t)grav_l; }
+                    else { int grav_m = grav_utf8_seq(grav_p + grav_k, 4); grav_n += (size_t)grav_m; grav_k += (size_t)grav_m; }
                 }
-                grav_o[grav_j] = 0; (const char*)grav_o; }) %} as string;
+                const char* grav_r = s;
+                if (grav_x) {                           /* (nothing to escape: the same string) */
+                    char* grav_o = grav_str_new(grav_n); size_t grav_j = 0;
+                    for (grav_k = 0; grav_p[grav_k];) {
+                        unsigned grav_c = grav_p[grav_k];
+                        if (grav_c >= 32 && grav_c < 127) { grav_o[grav_j++] = (char)grav_c; grav_k++; continue; }
+                        int grav_l = grav_ctl_len(grav_p + grav_k);
+                        if (grav_l) { grav_j += (size_t)grav_ctl_esc(grav_p + grav_k, grav_l, grav_o + grav_j); grav_k += (size_t)grav_l; }
+                        else { int grav_m = grav_utf8_seq(grav_p + grav_k, 4); while (grav_m-- > 0) grav_o[grav_j++] = (char)grav_p[grav_k++]; }
+                    }
+                    grav_o[grav_j] = 0; grav_r = grav_o;
+                }
+                grav_r; }) %} as string;
         }
         // The longest request line or header line accepted (bytes).
         static fn maxLineBytes() -> int { return 16384; }

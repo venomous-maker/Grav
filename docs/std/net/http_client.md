@@ -50,7 +50,9 @@ idle connections: 1
 - **Settings:** default `headers`, `setBasicAuth(user, pw)` or credentials in the
   URL (`http://user:pw@host/`), `setBearerToken(token)`, `useCookies(true)` for a
   browser-like session (a cookie goes only to paths under its `Path`, over https
-  only when `Secure`, and is dropped when it expires or a server deletes it), `maxRedirects` (0 to see redirects yourself),
+  only when `Secure`, and is dropped when it expires or a server deletes it; plain
+  http cannot replace or delete a `Secure` cookie, a `__Secure-` cookie must be
+  `Secure` from https, and a `__Host-` one also `Path=/` with no `Domain`), `maxRedirects` (0 to see redirects yourself),
   `keepAlive`, `maxIdlePerHost`, `maxResponseBytes`, `maxDecodedBytes`.
 - **HTTPS** verifies the server's certificate against the system's trusted
   authorities and its host name. `withTls(ctx)` changes what is trusted, for

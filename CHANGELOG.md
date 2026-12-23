@@ -12,6 +12,37 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Security
+
+Fixes to six reports by @Steiner-254, where text from outside reached a log, a
+terminal or a check in a form it did not expect:
+
+- `Logger` and `Http.printable` escape the C1 controls (CSI U+009B could still move
+  the cursor and erase lines; NEL U+0085 starts a line in some viewers), U+2028,
+  U+2029 and the bidirectional controls, and write bytes that are not UTF-8 as
+  `\xNN`; they escaped only ASCII controls before (#103, #107). One escaper in the
+  runtime serves both.
+- `Format.toFloat`, `toDouble`, `isNumber` and `toFloatOr` read only finite decimal
+  numbers: `"nan"` (which every comparison lets through), `"inf"` and hex floats were
+  read by `strtod`, and `"1e999"` became infinity (#104). `Float.parse` still reads
+  `nan` and `inf`. TOML, YAML and command-line arguments use the strict form.
+- `JsonSchema` checks `dependentSchemas`, `unevaluatedProperties` and
+  `unevaluatedItems` (annotations from `$ref`, `allOf`, matching `anyOf`/`oneOf`
+  branches, `if`/`then`/`else` and `dependentSchemas` included), and refuses
+  `$dynamicRef`, `$dynamicAnchor`, `$recursiveRef` and `$recursiveAnchor` when it
+  compiles a schema. They were skipped, so a closed schema let any extra property
+  through (#105).
+- `HttpClient`'s cookie jar follows RFC 6265bis: plain http can neither replace nor
+  delete a `Secure` cookie, a `__Secure-` cookie needs `Secure` from https, and a
+  `__Host-` cookie also `Path=/` and no `Domain` (#106). A network attacker could
+  replace a session cookie over http before.
+- gravc and programs it builds escape control characters in what they print to the
+  terminal: a source line or path in a diagnostic, a dependency's source in
+  `grav install`, the message of an uncaught exception or panic (#108). A string in
+  a source file or someone else's `grav.toml` could clear the screen or forge
+  "built" lines. Such characters in a string literal go into the C source as octal,
+  so the C compiler no longer warns about them either.
+
 ## 1.21.7 (2026-12-24)
 
 ### Added

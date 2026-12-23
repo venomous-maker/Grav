@@ -31,7 +31,23 @@ std::string CodeGen::emitPrimCast(const TypeRef &target, const Expr &operand,
 
 std::string CodeGen::escapeC(const std::string &s) {
     std::string out;
-    for (char c : s) {
+    // A C1 control, a line or paragraph separator or a bidirectional control goes
+    // into the C source as octal too (the C compiler warns about raw bidi controls).
+    int octal = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        auto u = [&](size_t k) { return i + k < s.size() ? static_cast<unsigned char>(s[i + k]) : 0u; };
+        if (octal == 0) {
+            if (u(0) == 0xC2 && u(1) >= 0x80 && u(1) < 0xA0) octal = 2;
+            else if (u(0) == 0xE2 && ((u(1) == 0x80 && u(2) >= 0xA8 && u(2) <= 0xAE) || (u(1) == 0x81 && u(2) >= 0xA6 && u(2) <= 0xA9))) octal = 3;
+        }
+        if (octal > 0) {
+            char buf[8];
+            snprintf(buf, sizeof buf, "\\%03o", static_cast<unsigned char>(c));
+            out += buf;
+            octal--;
+            continue;
+        }
         switch (c) {
             case '\\': out += "\\\\"; break;
             case '"': out += "\\\""; break;

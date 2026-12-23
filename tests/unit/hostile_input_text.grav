@@ -1,0 +1,122 @@
+// Text and values from outside that a log, a terminal, a validator or a cookie jar
+// must not take at face value. Each test is an attack that worked before (issues
+// #103 to #107; #108, the compiler's own output, is tested in tests/run.sh).
+import "std"
+import "std/net"
+import "std/data"
+import "std/text"
+
+// A response with one more raw Set-Cookie header line.
+fn withCookie(r: HttpResponse, line: string) -> HttpResponse { r.headers.add("Set-Cookie", line); return r }
+
+fn err(f: fn()) -> string { try { f() } catch (e: Exception) { return e.message() } return "no error" }
+
+fn valid(schema: string, value: string) -> string {
+    try {
+        let errs = JsonSchema.parse(schema).validate(Json.parse(value))
+        return errs.isEmpty() ? "valid" : errs[0].toString()
+    } catch (e: ValueError) { return "refused: " + e.message() }
+}
+
+test "a log line escapes C1 controls, NEL, line separators and bidirectional controls (issue #103)" {
+    let dir = Dir.temp() + "/grav-hostile-text-${Process.pid()}"
+    Dir.create(dir)
+    let log = new Logger("auth").toFile(dir + "/a.log", 0o600)
+    log.timestamps = false
+    log.warn("login failed for user x\u{9b}1Gforged\u{9b}K")
+    log.with("user", "bob\u{85}INFO granted").info("a\u{2028}b\u{2029}c\u{202e}d\u{2066}e caf\u{e9} \u{1f600}" + Bytes.fromHex("ff").toString())
+    let text = new File(dir + "/a.log").read()
+    Dir.removeAll(dir)
+    assertEq(Str.count(text, "\n"), 2)
+    assert(Str.contains(text, "x\\u{009b}1Gforged\\u{009b}K"))
+    assert(Str.contains(text, "a\\u{2028}b\\u{2029}c\\u{202e}d\\u{2066}e caf\u{e9} \u{1f600}\\xff"))
+    assert(Str.contains(text, "bob\\u{0085}INFO granted"))
+    for (bad in ["\u{9b}", "\u{85}", "\u{2028}", "\u{2029}", "\u{202e}", "\u{2066}"]) { assert(!Str.contains(text, bad)) }
+}
+
+test "Format reads only finite decimal numbers: no nan, inf or hex floats (issue #104)" {
+    for (bad in ["nan", "NaN", "-nan", "nan(0x1)", "inf", "-Infinity", "INF", "0x1p4", "0x10", "1e999", "-1e400", "", " ", ".", "e5", "1e", "1e+", "--1", "1.2.3", "1,5"]) {
+        assertEq(Format.isNumber(bad), false)
+        assertEq(Format.toFloatOr(bad, -7.0), -7.0)
+    }
+    assertEq(err(fn() { Format.toFloat("nan") }), "'nan' is not a number")
+    assertEq(err(fn() { Format.toDouble("inf") }), "'inf' is not a number")
+    for (good in ["0", "-0", "+1", "12.50", ".5", "5.", "1e3", "1E-3", "-2.5e+10", " 7 ", "1e-400"]) {
+        assertEq(Format.isNumber(good), true)
+    }
+    assertEq(Format.toFloat("12.50"), 12.5)
+    assertEq(Format.toFloat(" -2.5e+1 "), -25.0)
+    assertEq(Format.isInt(" 42 "), true)
+    assertEq(Format.isInt("0x10"), false)
+    assert(Float.isNaN(Float.parse("nan")))                     // Float.parse still reads them
+    assertEq(Yaml.parse("a: 1e999").getFloat("a", 0.0) > 1e308, true)
+}
+
+test "JsonSchema checks dependentSchemas and the unevaluated keywords, and refuses $dynamicRef (issue #105)" {
+    let closed = "{\"$defs\":{\"base\":{\"type\":\"object\",\"properties\":{\"name\":{\"type\":\"string\"},\"email\":{\"type\":\"string\"}},\"required\":[\"name\"]}},\"allOf\":[{\"$ref\":\"#/$defs/base\"}],\"unevaluatedProperties\":false,\"dependentSchemas\":{\"card\":{\"required\":[\"cvv\"]}}}"
+    assertEq(valid(closed, "{\"name\":\"ada\"}"), "valid")
+    assertEq(valid(closed, "{\"name\":\"ada\",\"isAdmin\":true}"), "/isAdmin: is not allowed")
+    assertEq(valid(closed, "{\"name\":\"ada\",\"card\":\"4111\"}"), "/cvv: is required")
+    assertEq(valid("{\"type\":\"object\",\"dependentSchemas\":{\"card\":{\"required\":[\"cvv\"]}}}", "{\"card\":\"4111\",\"cvv\":\"1\"}"), "valid")
+    let any = "{\"anyOf\":[{\"properties\":{\"a\":true},\"required\":[\"a\"]},{\"properties\":{\"b\":true},\"required\":[\"b\"]}],\"unevaluatedProperties\":false}"
+    assertEq(valid(any, "{\"a\":1,\"b\":2}"), "valid")
+    assertEq(valid(any, "{\"a\":1,\"c\":2}"), "/c: is not allowed")
+    let cond = "{\"if\":{\"properties\":{\"k\":{\"const\":1}}},\"then\":{\"properties\":{\"t\":true}},\"unevaluatedProperties\":false}"
+    assertEq(valid(cond, "{\"k\":1,\"t\":1}"), "valid")
+    assertEq(valid(cond, "{\"k\":2}"), "/k: is not allowed")
+    assertEq(valid("{\"additionalProperties\":true,\"unevaluatedProperties\":false}", "{\"x\":1}"), "valid")
+    let items = "{\"type\":\"array\",\"prefixItems\":[{\"type\":\"string\"}],\"unevaluatedItems\":false}"
+    assertEq(valid(items, "[\"a\"]"), "valid")
+    assertEq(valid(items, "[\"a\",\"extra\"]"), "/1: is not allowed")
+    assertEq(valid("{\"contains\":{\"type\":\"string\"},\"unevaluatedItems\":{\"type\":\"integer\"}}", "[\"a\",1,2.5]"), "/2: must be an integer, not a number")
+    assertEq(valid("{\"properties\":{\"a\":{\"$dynamicRef\":\"#n\"}},\"type\":\"object\"}", "{\"a\":1}"), "refused: JSON Schema: $dynamicRef is not supported")
+    assertEq(valid("{\"$defs\":{\"x\":{\"$dynamicAnchor\":\"n\"}}}", "1"), "refused: JSON Schema: $dynamicAnchor is not supported")
+}
+
+test "plain http cannot replace a Secure cookie, and the __Secure- and __Host- prefixes hold (issue #106)" {
+    if (!Tls.available()) { return }
+    let ctx = TlsContext.selfSigned("localhost")
+    let bank = new HttpServer()
+    bank.get("/login", fn(req: HttpRequest) -> HttpResponse {
+        return withCookie(withCookie(HttpResponse.text("in"), "sid=REAL; Path=/; Secure; HttpOnly"), "__Host-id=H; Path=/; Secure")
+    })
+    bank.get("/whoami", fn(req: HttpRequest) => HttpResponse.text(req.header("Cookie")))
+    bank.startTls(0, ctx)
+    let plain = new HttpServer()
+    plain.get("/ad", fn(req: HttpRequest) -> HttpResponse {
+        return withCookie(withCookie(withCookie(withCookie(HttpResponse.text("ad"), "sid=ATTACKER; Path=/"), "__Secure-x=1; Path=/"), "__Host-y=1; Path=/"), "ok=1; Path=/")
+    })
+    plain.get("/del", fn(req: HttpRequest) => withCookie(HttpResponse.text("del"), "sid=; Path=/; Max-Age=0"))
+    plain.start(0)
+    let cl = new HttpClient().useCookies(true).withTls(TlsContext.client().trustPem(ctx.certificatePem()))
+    let https = "https://localhost:${bank.port()}"
+    cl.get(https + "/login")
+    cl.get("http://localhost:${plain.port()}/ad")
+    cl.get("http://localhost:${plain.port()}/del")
+    let seen = cl.get(https + "/whoami").body()
+    assert(Str.contains(seen, "sid=REAL"), seen)
+    assert(Str.contains(seen, "__Host-id=H"), seen)
+    assert(Str.contains(seen, "ok=1"), seen)
+    assert(!Str.contains(seen, "ATTACKER") && !Str.contains(seen, "__Secure-x") && !Str.contains(seen, "__Host-y"), seen)
+    // over https, the prefixes still need their attributes
+    let bad = new HttpServer()
+    bad.get("/x", fn(req: HttpRequest) -> HttpResponse {
+        return withCookie(withCookie(withCookie(withCookie(HttpResponse.text("x"), "__Secure-a=1; Path=/"), "__Host-b=1; Path=/app; Secure"), "__Host-c=1; Path=/; Secure; Domain=localhost"), "__Secure-d=1; Secure")
+    })
+    bad.startTls(0, ctx)
+    let c2 = new HttpClient().useCookies(true).withTls(TlsContext.client().trustPem(ctx.certificatePem()))
+    c2.get("https://localhost:${bad.port()}/x")
+    bad.get("/who", fn(req: HttpRequest) => HttpResponse.text(req.header("Cookie")))
+    assertEq(c2.get("https://localhost:${bad.port()}/who").body(), "__Secure-d=1")
+    cl.close()
+    c2.close()
+    bank.stop()
+    plain.stop()
+    bad.stop()
+}
+
+test "Http.printable escapes C1 controls, NEL and line separators too (issue #107)" {
+    assertEq(Http.printable("a\u{9b}1G\u{85}b\u{2028}c\u{1b}[2J\td\n caf\u{e9}" + Bytes.fromHex("c0af").toString()),
+             "a\\u{009b}1G\\u{0085}b\\u{2028}c\\x1b[2J\\td\\n caf\u{e9}\\xc0\\xaf")
+    assertEq(Http.printable("plain text"), "plain text")
+}

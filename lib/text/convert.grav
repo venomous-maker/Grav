@@ -18,14 +18,40 @@ namespace std.text {
     #include <ctype.h>
     #include <strings.h>
     #include <errno.h>
-    /* Does `s` hold exactly one number (surrounding spaces allowed)? */
-    static int grav_is_number(const char* s, int integer) {
-        char* end = 0;
-        if (integer) (void)strtoll(s, &end, 10); else (void)strtod(s, &end);
-        if (end == s) return 0;
-        while (*end && isspace((unsigned char)*end)) end++;
-        return *end == 0;
+    #include <math.h>
+    /* Does `s` hold exactly one number (surrounding spaces allowed)? An integer is
+       [+-]digits; a number is a finite decimal, [+-]digits[.digits][e[+-]digits] (or
+       .digits): never nan, inf or a hex float, which strtod also reads and which get
+       past `x <= 0` and `x > limit` checks. */
+    static int grav_scan_number(const char* s, int integer, double* out) {
+        const char* p = s;
+        while (isspace((unsigned char)*p)) p++;
+        const char* start = p;
+        if (*p == '+' || *p == '-') p++;
+        int digits = 0;
+        while (*p >= '0' && *p <= '9') { p++; digits++; }
+        if (!integer) {
+            if (*p == '.') { p++; while (*p >= '0' && *p <= '9') { p++; digits++; } }
+            if (digits && (*p == 'e' || *p == 'E')) {
+                p++;
+                if (*p == '+' || *p == '-') p++;
+                if (!(*p >= '0' && *p <= '9')) return 0;
+                while (*p >= '0' && *p <= '9') p++;
+            }
+        }
+        if (!digits) return 0;
+        const char* end = p;
+        while (isspace((unsigned char)*p)) p++;
+        if (*p) return 0;
+        if (!integer) {
+            char* stop = 0;
+            double d = strtod(start, &stop);
+            if (stop != end || !isfinite(d)) return 0;      /* 1e999 is past a double */
+            if (out) *out = d;
+        }
+        return 1;
     }
+    static int grav_is_number(const char* s, int integer) { return grav_scan_number(s, integer, 0); }
     static const char* grav_fmt_fixed(double x, int digits) {
         if (digits < 0) digits = 0;
         if (digits > 30) digits = 30;
@@ -92,10 +118,14 @@ namespace std.text {
             if (v < 0 || v > 255) { throw new ValueError("'${s}' is out of range for byte") }
             return v
         }
-        // Parses a decimal number; ValueError when the text is not one.
+        // Parses a decimal number (digits, a fraction, an exponent: never nan, inf or
+        // hex, and finite); ValueError when the text is not one. Float.parse also
+        // reads "nan" and "inf".
         static fn toFloat(s: string) -> float {
-            if (!Format.isNumber(s)) { throw new ValueError("'${s}' is not a number") }
-            return %{ atof(s) %} as float;
+            let ok = false
+            let d = %{ ({ double grav_d = 0; ok = grav_scan_number(s, 0, &grav_d); grav_d; }) %} as float
+            if (!ok) { throw new ValueError("'${s}' is not a number") }
+            return d;
         }
         // Parses a decimal number; ValueError when the text is not one.
         static fn toDouble(s: string) -> double { return Format.toFloat(s); }
@@ -106,7 +136,7 @@ namespace std.text {
         }
         // Whether the text (spaces around allowed) is exactly one integer.
         static fn isInt(s: string) -> bool { return %{ grav_is_number(s, 1) %} as bool; }
-        // Whether the text (spaces around allowed) is exactly one number.
+        // Whether the text (spaces around allowed) is exactly one finite decimal number.
         static fn isNumber(s: string) -> bool { return %{ grav_is_number(s, 0) %} as bool; }
         // Parse, or return `fallback` unless the whole text is a valid number.
         static fn toIntOr(s: string, fallback: int) -> int {
@@ -121,7 +151,7 @@ namespace std.text {
         }
         // Parses a float, or returns `fallback` unless the text is a valid number.
         static fn toFloatOr(s: string, fallback: float) -> float {
-            return Format.isNumber(s) ? %{ atof(s) %} as float : fallback;
+            return %{ ({ double grav_d = 0; grav_scan_number(s, 0, &grav_d) ? grav_d : fallback; }) %} as float;
         }
         // Parse in another base: Format.parseInt("ff", 16) == 255 (fallback if invalid).
         static fn parseInt(s: string, base: int, fallback: long) -> long {

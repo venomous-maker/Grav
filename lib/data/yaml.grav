@@ -908,7 +908,7 @@ namespace std.data {
             let digits = 0;
             while (i < n && Str.charAt(s, i) >= 48 && Str.charAt(s, i) <= 57) { i += 1; digits += 1; }
             if (i == n) {
-                if (digits == 0 || digits > 18) { return digits == 0 ? Json.of(s) : Json.of(Format.toFloat(s)); }
+                if (digits == 0 || digits > 18) { return digits == 0 ? Json.of(s) : Json.of(%{ strtod(s, 0) %} as float); }
                 return Json.of(Format.toLong(c == 43 ? s[1..] : s));
             }
             let frac = 0;
@@ -925,7 +925,8 @@ namespace std.data {
                 if (ed == 0) { return Json.of(s); }
             }
             if (i != n) { return Json.of(s); }
-            return Json.of(Format.toFloat(c == 43 ? s[1..] : s));
+            // (already checked to be a decimal number; one past a double's range is infinite)
+            return Json.of(%{ strtod(s, 0) %} as float);
         }
     }
 }

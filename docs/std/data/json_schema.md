@@ -50,11 +50,17 @@ true
   `pattern`, `format` (email, uri, date, date-time, time, uuid, ipv4, ipv6,
   hostname); `properties`, `required`, `additionalProperties`,
   `patternProperties`, `propertyNames`, `minProperties`, `maxProperties`,
-  `dependentRequired`; `items`, `prefixItems`, `minItems`, `maxItems`,
-  `uniqueItems`, `contains`; `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`;
+  `dependentRequired`, `dependentSchemas`, `unevaluatedProperties`; `items`, `prefixItems`, `minItems`, `maxItems`,
+  `uniqueItems`, `contains`, `unevaluatedItems`; `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`;
   `$ref` to anywhere in the same document (`#/$defs/…`), recursion included; and
-  `nullable`. Annotations (`title`, `description`, `examples`, …) are left alone,
-  as are unknown formats. Patterns are ECMAScript-style: `\d`, `\w`, `\s` work.
+  `nullable`. `unevaluatedProperties` and `unevaluatedItems` see what `$ref`,
+  `allOf`, the `anyOf`/`oneOf` branches that matched, `if`/`then`/`else` and
+  `dependentSchemas` evaluated, so `"unevaluatedProperties": false` next to an
+  `allOf` closes the combined object. `$dynamicRef`, `$dynamicAnchor`,
+  `$recursiveRef` and `$recursiveAnchor` are refused with a `ValueError` when the
+  schema is compiled, rather than skipped: a check left out would let every value
+  through. Annotations (`title`, `description`, `examples`, …) are left alone, as
+  are unknown formats. Patterns are ECMAScript-style: `\d`, `\w`, `\s` work.
 - **Errors** (`JsonSchemaError`) give a JSON Pointer `path` to the value, a
   `message`, and the `keyword`; at most `maxErrors` (100) are collected.
 - **From a class.** `JsonSchema.forClass(reflect(T))` describes the fields
@@ -137,6 +143,9 @@ A schema compiled for checking: each keyword read once into a field.
 - `minProps: long = -1`
 - `maxProps: long = -1`
 - `dependent: HashMap<string, Array<string>> = null`
+- `depSchemas: HashMap<string, SchemaNode> = null`
+- `unevalProps: SchemaNode = null`
+- `unevalItems: SchemaNode = null`
 - `arr: bool = false`
 - `prefix: Array<SchemaNode> = null`
 - `items: SchemaNode = null`

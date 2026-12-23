@@ -24,19 +24,22 @@ namespace std.sys {
     #include <unistd.h>
     #include <sys/stat.h>
     /* Writes `line` as one line: a control character in it (a line break, an escape
-       sequence for the terminal) is written as \n, \r, \t or \xNN, so text from outside
-       can neither start a forged line nor drive the terminal of whoever reads the log. */
+       sequence for the terminal, a C1 control such as CSI or NEL, U+2028, U+2029 or a
+       bidirectional control) or a byte that is not UTF-8 is written as \n, \r, \t,
+       \xNN or \u{XXXX}, so text from outside can neither start a forged line nor drive
+       the terminal of whoever reads the log. */
     static void grav_log_write(void* f, const char* line) {
         FILE* out = f ? (FILE*)f : stderr;
         fflush(stdout);
         flockfile(out);
-        for (const unsigned char* p = (const unsigned char*)line; *p; p++) {
+        char e[12];
+        for (const unsigned char* p = (const unsigned char*)line; *p;) {
             unsigned c = *p;
-            if (c >= 32 && c != 127) { putc_unlocked((int)c, out); continue; }
-            if (c == '\n') fputs("\\n", out);
-            else if (c == '\r') fputs("\\r", out);
-            else if (c == '\t') fputs("\\t", out);
-            else fprintf(out, "\\x%02x", c);
+            if (c >= 32 && c < 127) { putc_unlocked((int)c, out); p++; continue; }
+            int k = grav_ctl_len(p);
+            if (!k) { k = grav_utf8_seq(p, 4); for (int j = 0; j < k; j++) putc_unlocked(p[j], out); p += k; continue; }
+            fwrite_unlocked(e, 1, (size_t)grav_ctl_esc(p, k, e), out);
+            p += k;
         }
         fputc('\n', out); fflush(out); funlockfile(out);
     }

@@ -1,0 +1,7 @@
+running 5 tests
+  ok    a log line escapes C1 controls, NEL, line separators and bidirectional controls (issue #103)
+  ok    Format reads only finite decimal numbers: no nan, inf or hex floats (issue #104)
+  ok    JsonSchema checks dependentSchemas and the unevaluated keywords, and refuses $dynamicRef (issue #105)
+  ok    plain http cannot replace a Secure cookie, and the __Secure- and __Host- prefixes hold (issue #106)
+  ok    Http.printable escapes C1 controls, NEL and line separators too (issue #107)
+result: 5 passed, 0 failed

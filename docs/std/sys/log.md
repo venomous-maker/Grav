@@ -48,6 +48,9 @@ ERROR [db] query failed: IOError: disk full host=localhost
 - One entry is one line: a line break, tab or other control character in the
   message or a field is written as `\n`, `\t` or `\xNN` (and such a field value
   is quoted), so text a client sent cannot forge entries or send terminal codes.
+  So are the C1 controls (CSI, NEL: `\u{009b}`), U+2028, U+2029, the
+  bidirectional controls (U+202A to U+202E, U+2066 to U+2069) and bytes that are
+  not UTF-8 (`\xff`); other characters (`é`, emoji) are written as they are.
 
 ## API
 

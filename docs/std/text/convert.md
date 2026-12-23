@@ -48,8 +48,11 @@ Parsing rules to know:
 - `toInt`, `toLong`, `toUInt` and `toByte` accept a whole number, with spaces
   around it allowed, and throw `ValueError` for anything else (`"12a"`, `"x"`,
   `""`) or for a number that does not fit the type.
-- `toFloat` and `toDouble` accept any decimal number (`"2.5"`, `"1e3"`) and throw
-  `ValueError` otherwise.
+- `toFloat` and `toDouble` accept a finite decimal number (`"2.5"`, `"1e3"`, `".5"`)
+  and throw `ValueError` otherwise: `"nan"`, `"inf"`, `"Infinity"`, hex (`"0x1p4"`)
+  and a number past a double's range (`"1e999"`) are refused, so a `x <= 0` or
+  `x > limit` check on the result holds. `isNumber` and `toFloatOr` agree.
+  `Float.parse` still reads `"nan"` and `"inf"`, for when they are wanted.
 - To avoid the exception, check with `isInt` / `isNumber` first, or use
   `toIntOr(s, fallback)`, `toLongOr` and `toFloatOr`.
 - `toBool` is `true` for `"true"`, `"1"`, `"yes"`, `"y"` and `"on"` in any case.
@@ -68,11 +71,11 @@ Parses strings into primitive values.
 - `static fn toLong(s: string) -> long` — Parses a whole number; ValueError when the text is not one or it does not fit in a long.
 - `static fn toUInt(s: string) -> uint` — Parses a whole number into a uint; ValueError when it is negative or too big.
 - `static fn toByte(s: string) -> byte` — Parses a whole number into a byte; ValueError outside 0..255.
-- `static fn toFloat(s: string) -> float` — Parses a decimal number; ValueError when the text is not one.
+- `static fn toFloat(s: string) -> float` — Parses a decimal number (digits, a fraction, an exponent: never nan, inf or hex, and finite); ValueError when the text is not one. Float.parse also reads "nan" and "inf".
 - `static fn toDouble(s: string) -> double` — Parses a decimal number; ValueError when the text is not one.
 - `static fn toBool(s: string) -> bool` — true for "true", "1", "yes", "y", "on" (any case); false otherwise.
 - `static fn isInt(s: string) -> bool` — Whether the text (spaces around allowed) is exactly one integer.
-- `static fn isNumber(s: string) -> bool` — Whether the text (spaces around allowed) is exactly one number.
+- `static fn isNumber(s: string) -> bool` — Whether the text (spaces around allowed) is exactly one finite decimal number.
 - `static fn toIntOr(s: string, fallback: int) -> int` — Parse, or return `fallback` unless the whole text is a valid number.
 - `static fn toLongOr(s: string, fallback: long) -> long` — Parses a long, or returns `fallback` unless the text is a valid long.
 - `static fn toFloatOr(s: string, fallback: float) -> float` — Parses a float, or returns `fallback` unless the text is a valid number.

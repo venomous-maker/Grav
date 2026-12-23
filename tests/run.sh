@@ -174,7 +174,14 @@ run_safety() {
   if grep -q "not-for-diagnostics" <<<"$out" || ! grep -q "not a .grav file" <<<"$out"; then
     echo "FAIL (safety)  an import of a file that is not Grav source"; echo "$out" | head -5 | sed 's/^/    /'; res fail; return
   fi
-  echo "ok   no shell for names and arguments; imports read only .grav files"; res pass
+  # a diagnostic and an uncaught exception show control characters escaped (issue #108)
+  printf 'fn main() {\n  let x: int = "a\033[2J\302\233K\342\200\256"\n}\n' > "$d/ctl.grav"
+  printf 'fn main() { throw new ValueError("b\033[2J\302\205c") }\n' > "$d/thr.grav"
+  out="$("$g" check "$d/ctl.grav" 2>&1; (cd "$d" && "$g" run thr.grav 2>&1))"
+  if LC_ALL=C grep -q $'\033\|\302\233\|\302\205\|\342\200\256' <<<"$out" || ! grep -qF 'a\x1b[2J\u{009b}K\u{202e}' <<<"$out" || ! grep -qF 'b\x1b[2J\u{0085}c' <<<"$out"; then
+    echo "FAIL (safety)  control characters reach the terminal raw"; echo "$out" | cat -v | head -8 | sed 's/^/    /'; res fail; return
+  fi
+  echo "ok   no shell for names and arguments; imports read only .grav files; output escaped"; res pass
 }
 # `grav cache` reports a fresh cache's parts and `grav cache clean` empties them.
 run_cache() {

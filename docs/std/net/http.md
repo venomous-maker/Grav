@@ -444,7 +444,7 @@ Reading and writing HTTP messages on a TcpStream (shared by server and client).
 
 **Static members**
 
-- `static fn printable(s: string) -> string` — `s` with each control character written as \n, \r, \t or \xNN: text a client chose (a decoded URL, a header, an exception's message) made safe for a log line, which it can then neither end nor fill with terminal escape codes.
+- `static fn printable(s: string) -> string` — `s` with each control character written as \n, \r, \t, \xNN or \u{XXXX} (C1 controls such as CSI and NEL, U+2028, U+2029 and the bidirectional controls too, and \xNN for a byte that is not UTF-8): text a client chose (a decoded URL, a header, an exception's message) made safe for a log line, which it can then neither end nor fill with terminal escape codes.
 - `static fn maxLineBytes() -> int` — The longest request line or header line accepted (bytes).
 - `static fn contentType(path: string) -> string` — The Content-Type for a file name, from its extension ("application/octet-stream" when unknown).
 - `static fn requestLine(method: string, path: string) -> string` — A client's request line. Spaces in `path` are sent as %20; ValueError when the method or the path holds a control character (a line break would end the line, and what follows would be headers, or a request of its own).

@@ -128,6 +128,88 @@ static GRAV_COLD GRAV_NORETURN void grav_test_fail(const char* m) {
     grav_uw_unwind(grav_test_uw);
     longjmp(grav_test_jmp, 1);
 }
+/* The length of the well-formed UTF-8 sequence at p, with n bytes left, or 0 when
+   it is not one (RFC 3629: the shortest form, no surrogates, at most U+10FFFF). */
+static inline int grav_utf8_seq(const unsigned char* p, long long n) {
+    unsigned char c = p[0];
+    if (c < 0x80) return 1;
+    if (c < 0xC2 || c > 0xF4) return 0;
+    if (c < 0xE0) return n >= 2 && (p[1] & 0xC0) == 0x80 ? 2 : 0;
+    if (c < 0xF0) {
+        if (n < 3 || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80) return 0;
+        if ((c == 0xE0 && p[1] < 0xA0) || (c == 0xED && p[1] >= 0xA0)) return 0;
+        return 3;
+    }
+    if (n < 4 || (p[1] & 0xC0) != 0x80 || (p[2] & 0xC0) != 0x80 || (p[3] & 0xC0) != 0x80) return 0;
+    if ((c == 0xF0 && p[1] < 0x90) || (c == 0xF4 && p[1] >= 0x90)) return 0;
+    return 4;
+}
+/* The index of the first byte of s[0..n) that is not well-formed UTF-8, or -1. */
+static inline long long grav_utf8_bad(const char* s, long long n) {
+    const unsigned char* p = (const unsigned char*)s;
+    for (long long i = 0; i < n;) {
+        if (p[i] < 0x80) { i++; continue; }
+        int k = grav_utf8_seq(p + i, n - i);
+        if (!k) return i;
+        i += k;
+    }
+    return -1;
+}
+/* The length of a sequence at p (a NUL-terminated string) that a log line or a
+   terminal must not get raw, or 0: a C0 control or DEL (1); a C1 control such as
+   CSI (U+009B) or NEL (U+0085) (2); a line or paragraph separator or a bidirectional
+   control, U+2028 to U+202E and U+2066 to U+2069 (3); a byte that is not UTF-8 (1). */
+static inline int grav_ctl_len(const unsigned char* p) {
+    unsigned char c = p[0];
+    if (c < 0x80) return c < 0x20 || c == 0x7F ? 1 : 0;
+    int k = grav_utf8_seq(p, 4);
+    if (!k) return 1;
+    if (k == 2 && c == 0xC2 && p[1] < 0xA0) return 2;
+    if (k == 3 && c == 0xE2 && ((p[1] == 0x80 && p[2] >= 0xA8 && p[2] <= 0xAE) || (p[1] == 0x81 && p[2] >= 0xA6 && p[2] <= 0xA9))) return 3;
+    return 0;
+}
+/* The visible escape for such a sequence of k bytes (\n, \r, \t, \xNN or \u{XXXX});
+   its length (at most 9). */
+static inline int grav_ctl_esc(const unsigned char* p, int k, char* out) {
+    static const char hx[] = "0123456789abcdef";
+    if (k == 1) {
+        if (p[0] == '\n') { out[0] = '\\'; out[1] = 'n'; return 2; }
+        if (p[0] == '\r') { out[0] = '\\'; out[1] = 'r'; return 2; }
+        if (p[0] == '\t') { out[0] = '\\'; out[1] = 't'; return 2; }
+        out[0] = '\\'; out[1] = 'x'; out[2] = hx[p[0] >> 4]; out[3] = hx[p[0] & 15]; return 4;
+    }
+    unsigned cp = k == 2 ? ((p[0] & 0x1Fu) << 6 | (p[1] & 0x3Fu)) : ((p[0] & 0x0Fu) << 12 | (p[1] & 0x3Fu) << 6 | (p[2] & 0x3Fu));
+    return snprintf(out, 10, "\\u{%04x}", cp);
+}
+/* s with every such sequence escaped (a malloc'd C string). */
+static __attribute__((unused)) char* grav_ctl_escape(const char* s) {
+    const unsigned char* p = (const unsigned char*)s;
+    size_t n = 0;
+    for (size_t i = 0; p[i];) { int k = grav_ctl_len(p + i); n += k ? 9 : 1; i += k ? (size_t)k : 1; }
+    char* o = (char*)malloc(n + 1);
+    if (!o) return 0;
+    size_t j = 0;
+    for (size_t i = 0; p[i];) {
+        int k = grav_ctl_len(p + i);
+        if (!k) { int m = grav_utf8_seq(p + i, 4); while (m-- > 0) o[j++] = (char)p[i++]; continue; }
+        j += (size_t)grav_ctl_esc(p + i, k, o + j);
+        i += (size_t)k;
+    }
+    o[j] = 0;
+    return o;
+}
+/* Writes s to f with every such sequence escaped, so text from outside can neither
+   start a forged line nor drive the terminal of whoever reads it. */
+static __attribute__((unused)) void grav_fputs_safe(const char* s, FILE* f) {
+    const unsigned char* p = (const unsigned char*)s;
+    char e[12];
+    for (size_t i = 0; p[i];) {
+        int k = grav_ctl_len(p + i);
+        if (!k) { int m = grav_utf8_seq(p + i, 4); while (m-- > 0) putc(p[i++], f); continue; }
+        fwrite(e, 1, (size_t)grav_ctl_esc(p + i, k, e), f);
+        i += (size_t)k;
+    }
+}
 /* Panic recovery (see the "Panic recovery" section below). */
 static int grav_recovery_active(void);
 static GRAV_NORETURN void grav_panic_unwind(const char* m);
@@ -136,7 +218,7 @@ static GRAV_COLD GRAV_NORETURN void grav_panic(const char* m) {
     if (grav_testing) {
         char b[2048]; snprintf(b, sizeof b, "panic: %s", m); grav_test_fail(b);
     }
-    fflush(stdout); fprintf(stderr, "panic: %s\n", m); exit(1);
+    fflush(stdout); fputs("panic: ", stderr); grav_fputs_safe(m ? m : "", stderr); fputc('\n', stderr); exit(1);
 }
 static inline void grav_assert(bool c, const char* m) {
     if (GRAV_UNLIKELY(!c)) {
@@ -2532,8 +2614,9 @@ static GRAV_NORETURN void grav_throw(void* v, const GravTypeInfo* t, const char*
         grav_test_fail(b);
     }
     fflush(stdout);
-    fprintf(stderr, "grav: uncaught exception: %s\n",
-            (msg && msg[0]) ? msg : (t ? t->name : "?"));
+    fputs("grav: uncaught exception: ", stderr);
+    grav_fputs_safe((msg && msg[0]) ? msg : (t ? t->name : "?"), stderr);
+    fputc('\n', stderr);
 #ifdef GRAV_NO_TRACE
     if (grav_exc_site) fprintf(stderr, "  thrown at %s\n", grav_exc_site);
 #endif
@@ -2556,10 +2639,11 @@ static GRAV_NORETURN void grav_rethrow(void) {
         grav_test_fail(b);
     }
     fflush(stdout);
-    fprintf(stderr, "grav: uncaught exception: %s\n",
-            (grav_current_exc.message && grav_current_exc.message[0])
-                ? grav_current_exc.message
-                : (grav_current_exc.type ? grav_current_exc.type->name : "?"));
+    fputs("grav: uncaught exception: ", stderr);
+    grav_fputs_safe((grav_current_exc.message && grav_current_exc.message[0])
+                        ? grav_current_exc.message
+                        : (grav_current_exc.type ? grav_current_exc.type->name : "?"), stderr);
+    fputc('\n', stderr);
 #ifdef GRAV_NO_TRACE
     if (grav_exc_site) fprintf(stderr, "  thrown at %s\n", grav_exc_site);
 #endif
@@ -2881,9 +2965,10 @@ static void grav_join_all(void) {
     pthread_mutex_unlock(&grav_tasks_mu);
     if (lost) {
         fflush(stdout);
-        fprintf(stderr, "grav: uncaught exception in an async task: %s\n",
-                (lost->exc->message && lost->exc->message[0]) ? lost->exc->message
-                : (lost->exc->type ? lost->exc->type->name : "?"));
+        fputs("grav: uncaught exception in an async task: ", stderr);
+        grav_fputs_safe((lost->exc->message && lost->exc->message[0]) ? lost->exc->message
+                        : (lost->exc->type ? lost->exc->type->name : "?"), stderr);
+        fputc('\n', stderr);
         grav_print_trace(lost->exc->trace, lost->exc->ntrace);
         exit(1);
     }

@@ -29,6 +29,7 @@
 #include <chrono>
 #include <vector>
 
+#include "common/term_safe.h"
 #include "codegen/codegen.h"
 #include "codegen/prune.h"
 #include "codegen/fold.h"
@@ -1326,6 +1327,7 @@ void gravEntry() { runGravMain(gMainArgs); }   // (returns to gMainContext: uc_l
 } // namespace
 
 int main(int argc, char **argv) {
+    grav::TermSafeBuf::install();      // text from source files and manifests, escaped on stderr
     MainArgs a{argc, argv, 1, grav::kCompilerStack};
     const std::size_t guard = 65536;
     void *mem = mmap(nullptr, guard + grav::kCompilerStack, PROT_READ | PROT_WRITE,

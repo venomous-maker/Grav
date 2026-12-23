@@ -471,12 +471,25 @@ namespace std.net {
             let k = Str.lower(url.host);
             if (!self.jar.containsKey(k)) { self.jar.put(k, new Array<Cookie>()); }
             let m = self.jar.get(k);
+            let secure = url.scheme == "https" || url.scheme == "wss";
             for (line in set) {
                 let c = Cookie.parse(line);
                 if (c.name == "") { continue; }
+                // RFC 6265bis: __Secure- needs Secure from a secure origin; __Host- also
+                // needs Path=/ and no Domain, so it belongs to this one host.
+                let lname = Str.lower(c.name);
+                if (Str.startsWith(lname, "__secure-") && !(c.isSecure && secure)) { continue; }
+                if (Str.startsWith(lname, "__host-") && !(c.isSecure && secure && c.path == "/" && c.domain == "")) { continue; }
                 if (!Str.startsWith(c.path, "/")) { c.path = folder; }
                 // (a Secure cookie only from a secure origin)
-                if (c.isSecure && url.scheme != "https" && url.scheme != "wss") { continue; }
+                if (c.isSecure && !secure) { continue; }
+                // ("leave secure cookies alone": plain http may neither replace nor delete
+                // a Secure cookie of the same name whose path covers this one's)
+                if (!secure) {
+                    let shadows = false;
+                    for (old in m) { if (old.isSecure && old.name == c.name && HttpClient.pathMatches(c.path, old.path)) { shadows = true; break; } }
+                    if (shadows) { continue; }
+                }
                 let at = -1;
                 for (i in 0..m.size()) { if (m[i].name == c.name && m[i].path == c.path) { at = i; break; } }
                 if (c.maxAgeSeconds == 0 || (c.maxAgeSeconds < 0 && c.expires >= 0 && c.expires <= now)) {

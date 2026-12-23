@@ -10,11 +10,13 @@
 // exclusiveMaximum, multipleOf; minLength, maxLength, pattern, format (email,
 // uri, date, date-time, time, uuid, ipv4, ipv6, hostname); properties,
 // required, additionalProperties, patternProperties, propertyNames,
-// minProperties, maxProperties, dependentRequired; items, prefixItems,
-// minItems, maxItems, uniqueItems, contains; allOf, anyOf, oneOf, not,
-// if/then/else; $ref to "#", "#/$defs/…" or any "#/…" pointer in the same
-// document; nullable. Other keywords (title, description, examples, …) are
-// left alone. Patterns are ECMAScript-style (\d, \w and \s are understood).
+// minProperties, maxProperties, dependentRequired, dependentSchemas,
+// unevaluatedProperties; items, prefixItems, minItems, maxItems, uniqueItems,
+// contains, unevaluatedItems; allOf, anyOf, oneOf, not, if/then/else; $ref to
+// "#", "#/$defs/…" or any "#/…" pointer in the same document; nullable.
+// $dynamicRef, $dynamicAnchor, $recursiveRef and $recursiveAnchor are refused
+// (ValueError), so a schema is never checked with part of it missing. Other
+// keywords (title, description, examples, …) are annotations, left alone. Patterns are ECMAScript-style (\d, \w and \s are understood).
 import "../core/exception.grav"
 import "../core/reflect.grav"
 import "../core/math.grav"
@@ -24,6 +26,7 @@ import "../text/string.grav"
 import "../text/regex.grav"
 import "../collections/array.grav"
 import "../collections/hashmap.grav"
+import "../collections/hashset.grav"
 import "json.grav"
 import "encoding.grav"
 import "hash.grav"
@@ -81,6 +84,9 @@ namespace std.data {
         public minProps: long = -1
         public maxProps: long = -1
         public dependent: HashMap<string, Array<string>> = null
+        public depSchemas: HashMap<string, SchemaNode> = null
+        public unevalProps: SchemaNode = null
+        public unevalItems: SchemaNode = null
         public arr: bool = false
         public prefix: Array<SchemaNode> = null
         public items: SchemaNode = null
@@ -134,6 +140,10 @@ namespace std.data {
         constructor(root: JsonValue) {
             self.root = root;
             self.top = self.node(root);
+            // every definition compiled once now, so a keyword that is refused is refused here
+            for (key in ["$defs", "definitions"]) {
+                if (root.isObject() && root.kindOf(key) == 5) { let d = root.get(key); for (k in d.keys()) { self.node(d.get(k)); } }
+            }
         }
         // A schema to check values with (true and false are schemas too).
         static fn compile(schema: JsonValue) -> JsonSchema {
@@ -174,6 +184,10 @@ namespace std.data {
         }
         private fn number(s: JsonValue, key: string) -> bool { let k = s.kindOf(key); return k == 2 || k == 6; }
         private fn fill(n: SchemaNode, s: JsonValue) {
+            // (refused, not ignored: a schema written for them would pass what it means to stop)
+            for (kw in ["$dynamicRef", "$dynamicAnchor", "$recursiveRef", "$recursiveAnchor"]) {
+                if (s.has(kw)) { throw new ValueError("JSON Schema: " + kw + " is not supported"); }
+            }
             if (s.kindOf("$ref") == 3) { n.ref = s.getString("$ref", ""); }
             if (s.has("type")) {
                 n.typeRaw = s.get("type");
@@ -231,7 +245,14 @@ namespace std.data {
                     n.dependent.put(k, need);
                 }
             }
-            if (n.additional != null || n.names != null || n.minProps >= 0 || n.maxProps >= 0 || n.dependent != null) { n.obj = true; }
+            if (s.kindOf("dependentSchemas") == 5) {
+                n.depSchemas = new HashMap<string, SchemaNode>();
+                let d = s.get("dependentSchemas");
+                for (k in d.keys()) { n.depSchemas.put(k, self.node(d.get(k))); }
+            }
+            n.unevalProps = self.opt(s, "unevaluatedProperties");
+            n.unevalItems = self.opt(s, "unevaluatedItems");
+            if (n.additional != null || n.names != null || n.minProps >= 0 || n.maxProps >= 0 || n.dependent != null || n.depSchemas != null) { n.obj = true; }
             if (s.kindOf("prefixItems") == 4) { n.prefix = self.nodes(s.get("prefixItems")); }
             if (s.kindOf("items") == 4) { n.prefix = self.nodes(s.get("items")); }       // (older drafts)
             else { n.items = self.opt(s, "items"); }
@@ -309,6 +330,69 @@ namespace std.data {
             else if (n.obj && v.isObject()) { self.objects(n, v, path, out, depth); }
             else if (n.arr && v.isArray()) { self.arrays(n, v, path, out, depth); }
             if (n.allOf != null || n.anyOf != null || n.oneOf != null || n.notN != null || n.ifN != null) { self.combinators(n, v, path, out, depth); }
+            if (n.unevalProps != null && v.isObject()) { self.unevaluatedProps(n, v, path, out, depth); }
+            if (n.unevalItems != null && v.isArray()) { self.unevaluatedItems(n, v, path, out, depth); }
+        }
+        // unevaluatedProperties: the members no keyword here or in a subschema that
+        // applies (allOf, a fitting anyOf/oneOf branch, if/then/else, $ref,
+        // dependentSchemas) looked at must fit it.
+        private fn unevaluatedProps(n: SchemaNode, v: JsonValue, path: string, out: Array<JsonSchemaError>, depth: int) {
+            let seen = new HashSet<string>();
+            self.evalProps(n, v, depth, seen, true);
+            for (k in v.keys()) {
+                if (seen.contains(k)) { continue; }
+                let at = path + "/" + JsonSchema.escape(k);
+                if (n.unevalProps.fixed == 0) { self.add(out, at, "is not allowed", "unevaluatedProperties"); }
+                else { self.check(n.unevalProps, v.get(k), at, out, depth + 1); }
+            }
+        }
+        private fn evalProps(n: SchemaNode, v: JsonValue, depth: int, seen: HashSet<string>, top: bool) {
+            if (depth > 64 || n.fixed >= 0) { return; }
+            if (n.ref != "") { let t = self.target(n); if (t != null) { self.evalProps(t, v, depth + 1, seen, false); } }
+            if (n.additional != null || (!top && n.unevalProps != null)) { for (k in v.keys()) { seen.add(k); } return; }
+            if (n.props != null) { for (k in v.keys()) { if (n.props.containsKey(k)) { seen.add(k); } } }
+            if (n.patternProps != null) {
+                for (k in v.keys()) { for (re in n.patternProps) { if (re.test(k)) { seen.add(k); break; } } }
+            }
+            if (n.depSchemas != null) {
+                for (k in n.depSchemas.keys()) { if (v.has(k)) { self.evalProps(n.depSchemas.get(k), v, depth + 1, seen, false); } }
+            }
+            self.evalApplied(n, v, depth, seen, null);
+        }
+        // unevaluatedItems: the items no keyword here or in an applying subschema
+        // looked at must fit it.
+        private fn unevaluatedItems(n: SchemaNode, v: JsonValue, path: string, out: Array<JsonSchemaError>, depth: int) {
+            let seen = new Array<bool>();
+            for (i in 0..v.size()) { seen.push(false); }
+            self.evalItems(n, v, depth, seen, true);
+            for (i in 0..v.size()) {
+                if (seen[i]) { continue; }
+                if (n.unevalItems.fixed == 0) { self.add(out, path + "/${i}", "is not allowed", "unevaluatedItems"); }
+                else { self.check(n.unevalItems, v.at(i), path + "/${i}", out, depth + 1); }
+            }
+        }
+        private fn evalItems(n: SchemaNode, v: JsonValue, depth: int, seen: Array<bool>, top: bool) {
+            if (depth > 64 || n.fixed >= 0) { return; }
+            if (n.ref != "") { let t = self.target(n); if (t != null) { self.evalItems(t, v, depth + 1, seen, false); } }
+            if (n.items != null || (!top && n.unevalItems != null)) { for (i in 0..seen.size()) { seen[i] = true; } return; }
+            if (n.prefix != null) { for (i in 0..(seen.size() < n.prefix.size() ? seen.size() : n.prefix.size())) { seen[i] = true; } }
+            if (n.contains != null) { for (i in 0..seen.size()) { if (!seen[i] && self.fits(n.contains, v.at(i), depth)) { seen[i] = true; } } }
+            self.evalApplied(n, v, depth, null, seen);
+        }
+        // The in-place subschemas that apply to v, for evalProps (props) or evalItems (items).
+        private fn evalApplied(n: SchemaNode, v: JsonValue, depth: int, props: HashSet<string>, items: Array<bool>) {
+            let applied = new Array<SchemaNode>();
+            if (n.allOf != null) { for (x in n.allOf) { applied.push(x); } }
+            if (n.anyOf != null) { for (x in n.anyOf) { if (self.fits(x, v, depth)) { applied.push(x); } } }
+            if (n.oneOf != null) { for (x in n.oneOf) { if (self.fits(x, v, depth)) { applied.push(x); } } }
+            if (n.ifN != null) {
+                if (self.fits(n.ifN, v, depth)) { applied.push(n.ifN); if (n.thenN != null) { applied.push(n.thenN); } }
+                else if (n.elseN != null) { applied.push(n.elseN); }
+            }
+            for (x in applied) {
+                if (props != null) { self.evalProps(x, v, depth + 1, props, false); }
+                else { self.evalItems(x, v, depth + 1, items, false); }
+            }
         }
         // The type bits a value has (an integral number is both integer and number).
         private static fn bitOf(v: JsonValue) -> int {
@@ -371,6 +455,9 @@ namespace std.data {
             let count = v.size();
             if (n.minProps >= 0 && count < n.minProps) { self.add(out, path, "must have at least ${n.minProps} properties", "minProperties"); }
             if (n.maxProps >= 0 && count > n.maxProps) { self.add(out, path, "must have at most ${n.maxProps} properties", "maxProperties"); }
+            if (n.depSchemas != null) {
+                for (k in n.depSchemas.keys()) { if (v.has(k)) { self.check(n.depSchemas.get(k), v, path, out, depth + 1); } }
+            }
             if (n.props == null && n.patternProps == null && n.additional == null && n.names == null && n.dependent == null) { return; }
             for (k in v.keys()) {
                 let at = path + "/" + JsonSchema.escape(k);
