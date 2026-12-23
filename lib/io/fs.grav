@@ -16,6 +16,7 @@ import "../collections/array.grav"
 import "path.grav"
 import "../core/iter.grav"
 import "../data/bytes.grav"
+import "../sys/time.grav"
 
 namespace std.io {
 
@@ -30,6 +31,7 @@ namespace std.io {
     #include <fnmatch.h>
     #include <fcntl.h>
     #include <sys/time.h>
+    #include <sys/file.h>
     /* A whole line from f without its line break, or NULL at the end (a counted string). */
     static const char* grav_read_line(void* fp) {
         FILE* f = (FILE*)fp;
@@ -83,6 +85,47 @@ namespace std.io {
         }
         return close(fd) == 0;
     }
+    /* Replaces `path` whole: `data` goes into a fresh file beside it (never one that was
+       there, never through a link, bits `perm` from the start), which is then renamed over
+       it, so a reader sees the old contents or the new, never part of either. */
+    static int grav_file_replace(const char* path, const unsigned char* data, long long len, int perm) {
+        size_t n = strlen(path);
+        char* tmp = (char*)malloc(n + 32);
+        if (!tmp) return 0;
+        int fd = -1;
+        for (int tries = 0; tries < 16 && fd < 0; tries++) {
+            snprintf(tmp, n + 32, "%s.%ld.%d.tmp", path, (long)getpid(), rand() & 0xffffff);
+            fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC | O_NOFOLLOW, (mode_t)perm);
+            if (fd < 0 && errno != EEXIST) break;
+        }
+        if (fd < 0) { free(tmp); return 0; }
+        if (fchmod(fd, (mode_t)perm) != 0) { close(fd); unlink(tmp); free(tmp); return 0; }
+        long long done = 0;
+        while (done < len) {
+            ssize_t w = write(fd, data + done, (size_t)(len - done > (1 << 30) ? (1 << 30) : len - done));
+            if (w < 0) { if (errno == EINTR) continue; close(fd); unlink(tmp); free(tmp); return 0; }
+            done += w;
+        }
+        if (close(fd) != 0 || rename(tmp, path) != 0) { unlink(tmp); free(tmp); return 0; }
+        free(tmp);
+        return 1;
+    }
+    /* A regular file (not a link to one) owned by this process's user. */
+    static int grav_file_is_owned(const char* path) {
+        struct stat st;
+        return lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid();
+    }
+    /* The descriptor of `path`, held with an exclusive lock: -1 another process holds it,
+       -2 it cannot be opened (a folder that cannot be written, a link). */
+    static int grav_lock_try(const char* path) {
+        int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (fd < 0) return -2;
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return fd;
+        int busy = errno == EWOULDBLOCK || errno == EINTR;
+        close(fd);
+        return busy ? -1 : -2;
+    }
+    static void grav_lock_release(int fd) { if (fd >= 0) { flock(fd, LOCK_UN); close(fd); } }
     static long long grav_file_size(const char* path) {
         struct stat st; return stat(path, &st) == 0 ? (long long)st.st_size : -1;
     }
@@ -179,6 +222,18 @@ namespace std.io {
         }
         // Sets the file's permission bits (0o600, 0o644...); whether it worked.
         public fn setMode(mode: int) -> bool { return %{ chmod(self->path, (mode_t)mode) == 0 %} as bool; }
+        // Replaces the contents whole, with permission bits `mode` (0o600: only this user)
+        // from the start: written to a new file beside it, then renamed over it, so another
+        // process reading it at the same moment sees the old contents or the new, never part.
+        // Never follows a link, never reuses a file that was there; whether it worked.
+        public fn replace(data: string, mode: int) -> bool {
+            return %{ grav_file_replace(self->path, (const unsigned char*)data, (long long)strlen(data), mode) %} as bool;
+        }
+        // replace, with the usual bits for a file only this user reads (0o600).
+        public fn replace(data: string) -> bool { return self.replace(data, 0o600); }
+        // Whether it is a regular file (not a link to one) owned by this process's user: before
+        // trusting what is in a file kept where others can write, such as the temporary folder.
+        public fn isOwned() -> bool { return %{ grav_file_is_owned(self->path) %} as bool; }
         // Adds a line (with "\n") at the end of the file; whether it worked.
         public fn writeLine(line: string) -> bool { return self.append(line + "\n"); }
         // Adds a line (with "\n") at the end of the file; whether it worked.
@@ -495,6 +550,44 @@ namespace std.io {
     }
 
     // Writes a file piece by piece through a buffer: for large or incremental output.
+    // An exclusive lock that processes on this machine share, held on a file (created if
+    // needed, readable by this user only): one process at a time gets past acquire.
+    // Released by release(), or when it is no longer referenced, or when the process ends.
+    //
+    //   let lock = FileLock.acquire("/var/run/app/token.lock", 10000)
+    //   try { ... } finally { if (lock != null) { lock.release() } }
+    class FileLock {
+        private fd: int
+        // The file the lock is held on.
+        readonly path: string
+        private constructor(path: string, fd: int) { self.path = path; self.fd = fd; }
+        destructor() { self.release(); }
+        // The lock if no other process holds it; null at once when one does, or when the
+        // file cannot be opened (a folder that cannot be written, or a link).
+        static fn tryAcquire(path: string) -> FileLock? {
+            let fd: int = %{ grav_lock_try(path) %};
+            return fd >= 0 ? new FileLock(path, fd) : null;
+        }
+        // Waits up to `waitMs` for the lock; null when the time runs out, and at once when the
+        // file cannot be opened (no point waiting: callers usually go on without the lock).
+        static fn acquire(path: string, waitMs: long) -> FileLock? {
+            let until = Time.monotonicMs() + waitMs;
+            while (true) {
+                let fd: int = %{ grav_lock_try(path) %};
+                if (fd >= 0) { return new FileLock(path, fd); }
+                if (fd == -2 || Time.monotonicMs() >= until) { return null; }
+                Time.sleepMs(25);
+            }
+            return null;
+        }
+        // Whether it is still held by this one.
+        fn held() -> bool { return self.fd >= 0; }
+        // Lets the next process have it; again does nothing.
+        fn release() {
+            if (self.fd >= 0) { %{ grav_lock_release(self->fd); %}; self.fd = -1; }
+        }
+    }
+
     class FileWriter {
         private f: byte*
         // The path being written.
