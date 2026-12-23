@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.21.5 (2026-12-23)
+
 ### Security
 
 Fixes to eighteen reports by @Steiner-254. Small inputs could take seconds to minutes of
