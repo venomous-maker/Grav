@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.21.6 (2026-12-23)
+
 ### Security
 
 Fixes to twenty-six reports by @Steiner-254, where text a client, a peer or a document
