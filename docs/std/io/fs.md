@@ -70,7 +70,23 @@ read failed: true
   data is written); `f.mode()` and `f.setMode(0o640)` read and change it, and
   `Process.setUmask(0o077)` changes the default for everything after. Files,
   sockets and pipes are close-on-exec: a program `Command` starts inherits none.
+- **Shared files.** For a file several processes read and write, such as a
+  cached token: `f.replace(data)` writes a new file beside it (0o600, or
+  `f.replace(data, mode)`) and renames it over the old one, so a reader sees the
+  old contents or the new, never part; it never follows a link or reuses a file
+  that was there. `f.isOwned()` says whether it is a regular file of this user
+  before you trust it (the temporary folder is everybody's). `FileLock.acquire(path,
+  10000)` lets one process at a time past: `null` when the wait runs out, and at
+  once when the lock file cannot be opened.
 - Paths are plain strings; [`Path`](path.md) builds and takes them apart.
+
+```grav
+let lock = FileLock.acquire(Dir.temp() + "/app-token.lock", 10000)
+try {
+    let f = new File(Dir.temp() + "/app-token.json")
+    if (!f.isOwned()) { f.replace(fetchToken()) }
+} finally { if (lock != null) { lock!.release() } }
+```
 
 ## Folders, globs and large files
 
@@ -151,6 +167,9 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn append(data: string) -> bool` — Adds `data` at the end of the file (creating it); whether it worked.
 - `fn mode() -> int` — The file's permission bits (such as 0o644), or -1 when it does not exist.
 - `fn setMode(mode: int) -> bool` — Sets the file's permission bits (0o600, 0o644...); whether it worked.
+- `fn replace(data: string, mode: int) -> bool` — Replaces the contents whole, with permission bits `mode` from the start: written to a new file beside it, then renamed over it, so another process reading it at the same moment sees the old contents or the new, never part. Never follows a link, never reuses a file that was there; whether it worked.
+- `fn replace(data: string) -> bool` — replace, with bits only this user reads (0o600).
+- `fn isOwned() -> bool` — Whether it is a regular file (not a link to one) owned by this process's user: before trusting what is in a file kept where others can write.
 - `fn writeLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn appendLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn readLines() -> Array<string>` — Lines of the file (handles \n and \r\n); IOError when it cannot be read.
@@ -244,6 +263,21 @@ The files under a directory, recursively, found as they are asked for (see Dir.f
 
 - `fn hasNext() -> bool`
 - `fn next() -> string`
+
+### class FileLock
+
+An exclusive lock that processes on this machine share, held on a file (created if needed, readable by this user only). Released by `release()`, when it is no longer referenced, or when the process ends.
+
+**Fields**
+
+- `readonly path: string` — The file the lock is held on.
+
+**Methods**
+
+- `static fn tryAcquire(path: string) -> FileLock?` — The lock if no other process holds it; null at once when one does, or when the file cannot be opened.
+- `static fn acquire(path: string, waitMs: long) -> FileLock?` — Waits up to `waitMs`; null when the time runs out, and at once when the file cannot be opened.
+- `fn held() -> bool` — Whether it is still held by this one.
+- `fn release()` — Lets the next process have it; again does nothing.
 
 ### class FileWriter
 
