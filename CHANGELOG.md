@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.23.0 (2026-12-24)
+
 ### Added
 
 - `TlsContext.allowUncleanClose(true)` takes an end without TLS's close_notify as a
