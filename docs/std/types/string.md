@@ -102,6 +102,7 @@ Text (see the top of this file).
 - `static fn toPascalCase(s: string) -> string` — PascalCase: "parse_http_request" -> "ParseHttpRequest".
 - `static fn titleCase(s: string) -> string` — Every word capitalized: "the grav book" -> "The Grav Book".
 - `static fn levenshtein(a: string, b: string) -> int` — The number of single-character edits (insert, delete, replace) that turn a into b, counted in bytes: levenshtein("kitten", "sitting") == 3.
+- `static fn levenshtein(a: string, b: string, maxDistance: int) -> int` — The edit distance when it is at most maxDistance, else maxDistance + 1 (see Str.levenshtein).
 - `static fn commonPrefix(a: string, b: string) -> string` — The longest start that a and b share.
 - `static fn startsWithIgnoreCase(s: string, prefix: string) -> bool` — Whether `s` starts with `prefix`, ignoring case.
 - `static fn containsIgnoreCase(s: string, sub: string) -> bool` — Whether `s` contains `sub`, ignoring case.

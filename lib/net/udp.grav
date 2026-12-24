@@ -29,6 +29,7 @@ namespace std.net {
         hints.ai_flags = AI_PASSIVE;
         char ps[16]; snprintf(ps, sizeof ps, "%d", port);
         const char* h = (host[0] == 0 || strcmp(host, "*") == 0) ? 0 : host;
+        if (grav_host_odd_ipv4(h)) { *err = grav_net_err("cannot resolve", grav_odd_ipv4_err); return -1; }
         int rc = getaddrinfo(h, ps, &hints, &res);
         if (rc != 0) { *err = grav_net_err("cannot resolve", gai_strerror(rc)); return -1; }
         int fd = -1, e = 0;
@@ -62,6 +63,7 @@ namespace std.net {
         hints.ai_socktype = SOCK_DGRAM;
         if (hints.ai_family == AF_INET6) hints.ai_flags = AI_V4MAPPED;
         char ps[16]; snprintf(ps, sizeof ps, "%d", port);
+        if (grav_host_odd_ipv4(host)) return grav_net_err("cannot resolve", grav_odd_ipv4_err);
         int rc = getaddrinfo(host, ps, &hints, &res);
         if (rc != 0) return grav_net_err("cannot resolve", gai_strerror(rc));
         ssize_t sent = sendto(fd, p, (size_t)n, 0, res->ai_addr, res->ai_addrlen);

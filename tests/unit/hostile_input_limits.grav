@@ -1,0 +1,100 @@
+// Values from outside that used to get past a check or cost far more than their
+// size: other spellings of an address, runs of one character, edit distances of long
+// strings, huge exponents, empty keys and zero counts (issues #109 to #114).
+import "std"
+import "std/net"
+import "std/data"
+import "std/text"
+
+fn err(f: fn()) -> string { try { f() } catch (e: Exception) { return e.message() } return "no error" }
+
+test "other spellings of an IPv4 address reach no connection, and hostname refuses them (issue #109)" {
+    let s = new HttpServer()
+    s.get("/secret", fn(req: HttpRequest) => HttpResponse.text("TOKEN"))
+    s.start(0)
+    let p = s.port()
+    let c = new HttpClient()
+    assertEq(c.get("http://127.0.0.1:${p}/secret").body(), "TOKEN")
+    for (h in ["127.1", "2130706433", "0x7f.1", "0177.1", "127.000.000.001", "0x7f000001", "127.0.1"]) {
+        assert(Str.contains(err(fn() { c.get("http://${h}:${p}/secret") }), "an IPv4 address must be four decimal numbers"), h)
+        assertEq(JsonFormats.hostname(h), false)
+        assert(Str.contains(err(fn() { Net.resolve(h) }), "cannot resolve"), h)
+    }
+    for (h in ["example.com", "a1.b2c", "0xg.com", "x.0xg", "localhost", "1password.com"]) { assert(JsonFormats.hostname(h), h) }
+    let t = TcpStream.connect("localhost", p)
+    assertEq(t.remoteIp(), "127.0.0.1")
+    t.close()
+    // publicOnly checks the address the connection reached, whatever the name
+    let pub = new HttpClient().publicOnly(true)
+    assert(Str.contains(err(fn() { pub.get("http://localhost:${p}/secret") }), "localhost is not a public address (127.0.0.1)"))
+    assert(Str.contains(err(fn() { pub.get("http://127.0.0.1:${p}/secret") }), "is not a public address"))
+    s.stop()
+}
+
+test "a run of bare & costs Markdown linear time, and entities still pass (issue #110)" {
+    let t0 = Time.monotonicMs()
+    let h = Markdown.toHtml(Str.repeat("&", 300000), true)
+    assert(Time.monotonicMs() - t0 < 3000)
+    assertEq(h.length, 300000 * 5 + 7)
+    assertEq(Markdown.toHtml("a &amp; b &#169; &#x27; c & d &;  &toolongentityname; &copy", true),
+             "<p>a &amp; b &#169; &#x27; c &amp; d &amp;;  &amp;toolongentityname; &amp;copy</p>")
+}
+
+test "Str.levenshtein refuses tables past two 8 KB strings, and a bound keeps it cheap (issue #111)" {
+    assertEq(Str.levenshtein("kitten", "sitting"), 3)
+    assertEq(Str.levenshtein("", "abc"), 3)
+    assertEq(Str.levenshtein("flaw", "lawn"), 2)
+    assertEq(Str.levenshtein("kitten", "sitting", 1), 2)
+    assertEq(Str.levenshtein("kitten", "sitting", 3), 3)
+    assertEq(Str.levenshtein("abc", "abd", 2147483647), 1)
+    assertEq(String.levenshtein("color", "colour", 0), 1)
+    let a = Str.repeat("a", 65536)
+    let b = Str.repeat("b", 65536)
+    let t0 = Time.monotonicMs()
+    assertEq(Str.levenshtein(a, a), 0)                                   // (the shared start and end cost nothing)
+    assertEq(Str.levenshtein(a, b, 3), 4)                                // (a band, stopped once past 3)
+    assertEq(Str.levenshtein("x" + a, a + "x", 3), 2)
+    assertEq(Str.levenshtein(a, a + "xyz", 2), 3)                        // (lengths 3 apart: at once)
+    assert(Time.monotonicMs() - t0 < 3000)
+    assert(Str.contains(err(fn() { Str.levenshtein(a, b) }), "too long to compare"))
+    assert(Str.contains(err(fn() { Str.levenshtein("a", "b", -1) }), "cannot be negative"))
+}
+
+test "Decimal.pow takes about 2 log2(e) products (issue #112)" {
+    let t0 = Time.monotonicMs()
+    assertEq(Decimal.of(1).pow(2147483647).toString(), "1")
+    assertEq(Decimal.of(-1).pow(2147483647).toString(), "-1")
+    assertEq(Decimal.of(-1).pow(2147483646).toString(), "1")
+    assertEq(Decimal.of(0).pow(2147483647).toString(), "0")
+    assertEq(Decimal.parse("0.5").pow(2147483647).isZero(), true)
+    assert(Time.monotonicMs() - t0 < 1000)
+    assertEq(Decimal.of(0).pow(0).toString(), "1")
+    assertEq(Decimal.parse("1.5").pow(3).toString(), "3.375")
+    assertEq(Decimal.of(2).pow(126).toString(), "85070591730234615865843651857942052864")
+    assert(Str.contains(err(fn() { Decimal.of(2).pow(127) }), "more than 38 digits"))
+    assert(Str.contains(err(fn() { Decimal.parse("1.0").pow(2147483647) }), "more than 38 digits"))
+    // a product past 128 bits whose places are cut anyway is rounded, not refused
+    assertEq(Decimal.parse("-0.5").pow(55).toString(), "-0.00000000000000002775557561562891351059")
+    assertEq((Decimal.parse("0.12345678901234567890123456789012345678") * Decimal.parse("0.98765432109876543210987654321098765432")).toString(),
+             "0.12193263113702179522618503273386678859")
+}
+
+test "an empty or short OTP key is refused (issue #113)" {
+    assert(Str.contains(err(fn() { new Totp("") }), "needs at least 16 bytes, not 0"))
+    assert(Str.contains(err(fn() { new Totp("JBSWY3DPEHPK3PXP") }), "needs at least 16 bytes, not 10"))
+    assertEq(new Totp("JBSWY3DPEHPK3PXP", 6, 30, "sha1", 10).codeAt(59), "996554")      // an older 80-bit enrolment, by choice
+    assert(Str.contains(err(fn() { new Totp("JBSWY3DPEHPK3PXP", 6, 30, "sha1", 8) }), "at least 10 bytes"))
+    assert(Str.contains(err(fn() { Hotp.code(new Bytes(0), 0) }), "needs at least 16 bytes"))
+    assert(Str.contains(err(fn() { Hotp.verify(new Bytes(0), "328482", 0) }), "needs at least 16 bytes"))
+    assert(Str.contains(err(fn() { Totp.generateSecret(10) }), "16 to 64 bytes"))
+    assertEq(Hotp.code(Bytes.fromString("12345678901234567890"), 1), "287082")
+}
+
+test "Hash.pbkdf2Sha256 and Hash.randomToken refuse what they used to raise or cut (issue #114)" {
+    for (n in [0, -4, 257, 300]) { assert(Str.contains(err(fn() { Hash.randomToken(n) }), "1 to 256 bytes"), n.toString()) }
+    assertEq(Hash.randomToken(1).length, 2)
+    assertEq(Hash.randomToken(256).length, 512)
+    for (i in [0 as long, -5 as long]) { assert(Str.contains(err(fn() { Hash.pbkdf2Sha256("p", "s", i, 32) }), "at least 1 iteration")) }
+    for (n in [0, 257, 300]) { assert(Str.contains(err(fn() { Hash.pbkdf2Sha256("p", "s", 1, n) }), "1 to 256 bytes")) }
+    assertEq(Hash.pbkdf2Sha256("password", "salt", 1, 32), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+}

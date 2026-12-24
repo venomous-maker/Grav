@@ -785,7 +785,17 @@ namespace std.data {
         }
         static fn hostname(s: string) -> bool {
             if (s == "" || s.length > 253) { return false; }
-            for (label in Str.split(Str.endsWith(s, ".") ? s[..s.length - 1] : s, ".")) {
+            let labels = Str.split(Str.endsWith(s, ".") ? s[..s.length - 1] : s, ".")
+            // (a last label that is a number, 0x hex included, makes the text an IPv4
+            // address to a URL parser and a resolver: 127.1, 2130706433, 0x7f.1)
+            let last = Str.lower(labels[labels.size() - 1])
+            if (last != "" && Str.isDigits(last)) { return false; }
+            if (Str.startsWith(last, "0x")) {
+                let hex = true
+                for (j in 2..last.length) { let c = Str.charAt(last, j); if (!((c >= 48 && c <= 57) || (c >= 97 && c <= 102))) { hex = false; break; } }
+                if (hex) { return false; }
+            }
+            for (label in labels) {
                 if (label == "" || label.length > 63 || Str.startsWith(label, "-") || Str.endsWith(label, "-")) { return false; }
                 for (j in 0..label.length) {
                     let c = Str.charAt(label, j);

@@ -141,6 +141,9 @@ namespace std.types {
         // The number of single-character edits (insert, delete, replace) that turn a
         // into b, counted in bytes: levenshtein("kitten", "sitting") == 3.
         static fn levenshtein(a: string, b: string) -> int { return Str.levenshtein(a, b); }
+        // The edit distance when it is at most maxDistance, else maxDistance + 1 (see
+        // Str.levenshtein).
+        static fn levenshtein(a: string, b: string, maxDistance: int) -> int { return Str.levenshtein(a, b, maxDistance); }
         // The longest start that a and b share.
         static fn commonPrefix(a: string, b: string) -> string { return Str.commonPrefix(a, b); }
         // Whether `s` starts with `prefix`, ignoring case.

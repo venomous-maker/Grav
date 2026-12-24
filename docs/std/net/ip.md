@@ -48,6 +48,14 @@ not an address -> false
   broadcast, and IPv6 outside 2000::/3 or in NAT64, 6to4 and Teredo, which lead to
   IPv4 addresses). IPv4-mapped IPv6 addresses (`::ffff:a.b.c.d`)
   are classified as the IPv4 address inside (`isV4Mapped`, `unmapped`).
+- `parse` reads IPv4 only as four decimal numbers. The other spellings the C
+  resolver reads (`127.1`, `2130706433`, `0x7f.1`, `0177.1`, `127.000.000.001`) are
+  refused by `TcpStream`, `UdpSocket`, `Net.resolve` and `HttpClient` as well, and
+  `JsonFormats.hostname` refuses a name whose last label is a number. So a host
+  that is not a valid address is never an address you did not check.
+- To keep an `HttpClient` off internal addresses whatever the URL's host resolves
+  to (link previews, webhooks), use `publicOnly(true)`: it checks the address each
+  connection reached with `isPublic`, redirects included, before sending anything.
 - `IpAddress.parse` and `isValid` take the whole text as the address: no spaces,
   and only IPv6 may be in `[brackets]` or carry a zone (`fe80::1%eth0`), so
   `8.8.8.8%25@127.0.0.1` is not "8.8.8.8" and a check on the address holds for the

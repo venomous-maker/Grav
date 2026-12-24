@@ -34,6 +34,11 @@ otpauth://totp/Acme:ada%40acme.test?secret=GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ&issu
 
 - **A secret** is `Totp.generateSecret()`: 20 random bytes (160 bits) in Base32.
   Show it once (or as the `uri` in a QR code) and store it encrypted.
+- **A key needs 16 bytes** (128 bits, RFC 4226): `new Totp(secret)`, `Hotp.code`
+  and `Hotp.verify` throw `ValueError` for a shorter one, `""` included, which is
+  what a user who has not enrolled has (an empty key gives codes anyone can work
+  out). For older 80-bit secrets (16 Base32 characters) pass `minKeyBytes: 10`;
+  nothing shorter is accepted.
 - **`verify(code, lastStep, window)`** accepts a code from `window` steps either
   side of now (1 by default: a phone clock a little off still works) and only
   after `lastStep`. Store the step it returns, and each code works once. It gives
@@ -53,8 +58,8 @@ Counter-based one-time passwords (RFC 4226).
 
 **Static members**
 
-- `static fn code(key: Bytes, counter: long, digits: int = 6, algorithm: string = "sha1") -> string` — The code for `counter` under `key` ("sha1", "sha256" or "sha512"; 6 to 10 digits).
-- `static fn verify(key: Bytes, code: string, counter: long, lookAhead: int = 0, digits: int = 6, algorithm: string = "sha1") -> long` — The counter in [counter, counter + lookAhead] whose code is `code`, or -1 (the server then stores the counter after it).
+- `static fn code(key: Bytes, counter: long, digits: int = 6, algorithm: string = "sha1", minKeyBytes: int = 16) -> string` — The code for `counter` under `key` ("sha1", "sha256" or "sha512"; 6 to 10 digits). ValueError for a key shorter than `minKeyBytes` (16; 10 at the least).
+- `static fn verify(key: Bytes, code: string, counter: long, lookAhead: int = 0, digits: int = 6, algorithm: string = "sha1", minKeyBytes: int = 16) -> long` — The counter in [counter, counter + lookAhead] whose code is `code`, or -1 (the server then stores the counter after it).
 
 ### class Totp
 
@@ -62,11 +67,11 @@ Time-based one-time passwords (RFC 6238) for one secret.
 
 **Constructors**
 
-- `new Totp(secret: string, digits: int = 6, period: long = 30, algorithm: string = "sha1")` — `secret` in Base32, as authenticator apps take it.
+- `new Totp(secret: string, digits: int = 6, period: long = 30, algorithm: string = "sha1", minKeyBytes: int = 16)` — `secret` in Base32, as authenticator apps take it. ValueError when it decodes to fewer than `minKeyBytes` bytes ("" included).
 
 **Static members**
 
-- `static fn generateSecret(bytes: int = 20) -> string` — A new random secret (`bytes` long: 20 is 160 bits, as RFC 4226 advises), in Base32.
+- `static fn generateSecret(bytes: int = 20) -> string` — A new random secret (`bytes` long: 20 is 160 bits, as RFC 4226 advises; at least 16), in Base32.
 
 **Fields**
 
@@ -74,6 +79,7 @@ Time-based one-time passwords (RFC 6238) for one secret.
 - `digits: int`
 - `period: long` — Seconds per step.
 - `algorithm: string` — "sha1" (what the apps assume), "sha256" or "sha512".
+- `minKeyBytes: int` — The shortest key accepted (16 bytes; 10 for older enrolments).
 
 **Methods**
 
@@ -90,6 +96,7 @@ Time-based one-time passwords (RFC 6238) for one secret.
 
 **Static members**
 
+- `static fn checkKey(key: Bytes, minBytes: int)` — ValueError unless `key` has at least `minBytes` bytes (and minBytes is 10 or more).
 - `static fn clean(code: string, digits: int) -> string` — `code` without spaces, or "" when it is not `digits` digits.
 - `static fn escape(s: string) -> string` — Percent-encoding for an otpauth label or parameter.
 

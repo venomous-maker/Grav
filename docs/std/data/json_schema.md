@@ -48,7 +48,7 @@ true
 - **Checked keywords.** `type`, `enum`, `const`; `minimum`, `maximum`,
   `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf`; `minLength`, `maxLength`,
   `pattern`, `format` (email, uri, date, date-time, time, uuid, ipv4, ipv6,
-  hostname); `properties`, `required`, `additionalProperties`,
+  hostname, which refuses a last label that is a number, as `127.1`); `properties`, `required`, `additionalProperties`,
   `patternProperties`, `propertyNames`, `minProperties`, `maxProperties`,
   `dependentRequired`, `dependentSchemas`, `unevaluatedProperties`; `items`, `prefixItems`, `minItems`, `maxItems`,
   `uniqueItems`, `contains`, `unevaluatedItems`; `allOf`, `anyOf`, `oneOf`, `not`, `if`/`then`/`else`;

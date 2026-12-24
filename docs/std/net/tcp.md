@@ -106,6 +106,7 @@ One TCP connection.
 - `fn clearContext()` — Unbinds the context setContext gave (reads and writes wait as before).
 - `fn setNoDelay(on: bool)` — Send small writes immediately (disable Nagle's algorithm).
 - `fn peerAddress() -> string` — The other side's address ("host:port").
+- `fn remoteIp() -> string` — The IP address the connection reached ("93.184.215.14", "2606:2800::1"), from the socket rather than the name it was opened with; "" when closed.
 - `fn localPort() -> int` — The local port of this connection.
 - `fn shutdownWrite()` — Stop sending (the peer sees end of input) but keep reading.
 - `fn close()` — Closes the connection (a second close does nothing).

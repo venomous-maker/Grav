@@ -12,9 +12,9 @@ makes random identifiers that are, in practice, unique everywhere.
 | `Hash.sha1(s)`, `Hash.md5(s)` | 40 / 32 hex digits | compatibility with formats that use them (both are broken for security) |
 | `Hash.crc32(s)` | a number below 2³² | quick checksums, as in zip, gzip and PNG |
 | `Hash.fnv1a(s)` | a 64-bit number | fast hashing for tables and caches |
-| `Hash.randomToken(n)` | 2n hex digits | session ids, password-reset tokens, nonces |
+| `Hash.randomToken(n)` | 2n hex digits | session ids, password-reset tokens, nonces (n is 1 to 256; 16 or more for secrets) |
 | `Hash.hmacSha256(key, s)` | 64 hex digits | signing cookies, tokens and webhooks |
-| `Hash.pbkdf2Sha256(pw, salt, iterations, n)` | 2n hex digits | password hashing (random salt, 600000+ iterations) |
+| `Hash.pbkdf2Sha256(pw, salt, iterations, n)` | 2n hex digits | password hashing (random salt, 600000+ iterations; fewer than 1, or n outside 1 to 256, is a `ValueError`) |
 | `Hash.equals(a, b)` | a bool | comparing signatures and tokens in constant time (never `==`) |
 | `Uuid.v4()` | `xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx` | database keys, request ids |
 
@@ -104,7 +104,7 @@ Hashes and checksums of text or bytes. The hash functions return lowercase hex.
 - `static fn sha256(s: string) -> string` — SHA-256 of the string's bytes, as 64 hex digits.
 - `static fn sha256Bytes(b: Bytes) -> string` — SHA-256 of raw bytes, as 64 hex digits.
 - `static fn hmacSha256(key: string, message: string) -> string` — HMAC-SHA256 of `message` under `key` (RFC 2104), as 64 hex digits: for signing cookies, tokens and webhooks.
-- `static fn pbkdf2Sha256(password: string, salt: string, iterations: long, length: int) -> string` — PBKDF2-HMAC-SHA256 (RFC 8018) of `password` with `salt`: `length` bytes (1..256) as 2*length hex digits. For password hashing use a random salt and at least 600000 iterations.
+- `static fn pbkdf2Sha256(password: string, salt: string, iterations: long, length: int) -> string` — PBKDF2-HMAC-SHA256 (RFC 8018) of `password` with `salt`: `length` bytes (1..256) as 2*length hex digits. For password hashing use a random salt and at least 600000 iterations. ValueError for fewer than 1 iteration or a length outside 1..256 (they were quietly raised or cut, so a setting that failed to load became a single round).
 - `static fn equals(a: string, b: string) -> bool` — Whether `a` and `b` are equal, comparing in time that depends only on their lengths (for signatures and tokens, never `==`).
 - `static fn sha1(s: string) -> string` — SHA-1 of the string's bytes, as 40 hex digits (legacy: not for security).
 - `static fn md5(s: string) -> string` — MD5 of the string's bytes, as 32 hex digits (legacy: not for security).
@@ -112,7 +112,7 @@ Hashes and checksums of text or bytes. The hash functions return lowercase hex.
 - `static fn crc32(s: string) -> long` — CRC-32 checksum (the one zip, gzip and PNG use), from 0 to 4294967295.
 - `static fn crc32Bytes(b: Bytes) -> long` — CRC-32 checksum of raw bytes.
 - `static fn fnv1a(s: string) -> long` — FNV-1a, a fast 64-bit hash for hash tables and fingerprints (not for security).
-- `static fn randomToken(n: int) -> string` — `n` random bytes from the operating system, as 2n hex digits: for session ids, tokens and nonces (n is at most 256).
+- `static fn randomToken(n: int) -> string` — `n` random bytes from the operating system, as 2n hex digits: for session ids, tokens and nonces (16 or more for anything a guess must not find). ValueError for n outside 1..256 (it was quietly cut, so 0 gave "").
 
 ### class Uuid
 

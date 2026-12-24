@@ -73,7 +73,10 @@ Grav
 `replaceFirst`, `splitN` (a limited split), `before`/`after` (around a
 separator), `truncate` (with "…"), `wrap` (word wrapping), `indent`, case
 conversions (`toSnakeCase`, `toKebabCase`, `toCamelCase`, `toPascalCase`,
-`titleCase`), `levenshtein` (edit distance, handy for "did you mean?"),
+`titleCase`), `levenshtein` (edit distance, handy for "did you mean?"; it costs
+the product of the lengths and refuses past two 8 KB strings, so for text from
+outside give a bound: `levenshtein(a, b, 2)` fills only a band and gives 3 for
+"more than 2"),
 `commonPrefix`, `startsWithIgnoreCase` and `containsIgnoreCase`.
 
 ```grav
@@ -199,7 +202,8 @@ Output:
 - `static fn toCamelCase(s: string) -> string` — camelCase: "parse_http_request" -> "parseHttpRequest".
 - `static fn toPascalCase(s: string) -> string` — PascalCase: "parse_http_request" -> "ParseHttpRequest".
 - `static fn titleCase(s: string) -> string` — Every word capitalized: "the grav book" -> "The Grav Book".
-- `static fn levenshtein(a: string, b: string) -> int` — The number of single-character edits (insert, delete, replace) that turn a into b, counted in bytes: levenshtein("kitten", "sitting") == 3.
+- `static fn levenshtein(a: string, b: string) -> int` — The number of single-character edits (insert, delete, replace) that turn a into b, counted in bytes: levenshtein("kitten", "sitting") == 3. The cost is the product of the lengths (after their shared start and end): past two 8 KB strings it throws ValueError. For text from outside, give a bound with levenshtein(a, b, maxDistance).
+- `static fn levenshtein(a: string, b: string, maxDistance: int) -> int` — The edit distance of a and b when it is at most `maxDistance`, else maxDistance + 1: levenshtein(a, b, 2) <= 2 says "within two edits". Costs the shorter length times 2 * maxDistance + 1, and returns at once when the lengths differ by more than maxDistance; ValueError past the same size as levenshtein(a, b), or for a negative maxDistance.
 - `static fn commonPrefix(a: string, b: string) -> string` — The longest start that a and b share.
 - `static fn startsWithIgnoreCase(s: string, prefix: string) -> bool` — Whether `s` starts with `prefix`, ignoring case.
 - `static fn endsWithIgnoreCase(s: string, suffix: string) -> bool` — Whether `s` ends with `suffix`, ignoring case.

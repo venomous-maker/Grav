@@ -9,6 +9,47 @@ namespace std.text {
     #include <string.h>
     #include <stdlib.h>
     #include <ctype.h>
+    /* The most table cells an edit distance may fill: two 8 KB strings (about a
+       tenth of a second). */
+    #define GRAV_LEV_CELLS 67108864LL
+    /* The edit distance of a[0..m) and b[0..n), or k + 1 once it is past k (k < 0: no
+       bound). Only a band 2k + 1 wide is filled when k is given. -1 when the table
+       would pass GRAV_LEV_CELLS. */
+    static long long grav_lev(const unsigned char* a, long long m, const unsigned char* b, long long n, long long k) {
+        while (m > 0 && n > 0 && a[0] == b[0]) { a++; b++; m--; n--; }
+        while (m > 0 && n > 0 && a[m - 1] == b[n - 1]) { m--; n--; }
+        if (m < n) { const unsigned char* t = a; a = b; b = t; long long u = m; m = n; n = u; }
+        if (k < 0 || k > m) k = m;                         /* the distance is at most m */
+        if (m - n > k) return k + 1;
+        if (n == 0) return m;
+        long long band = 2 * k + 1 < n + 1 ? 2 * k + 1 : n + 1;
+        if (m * band > GRAV_LEV_CELLS) return -1;
+        long long inf = k + 1;
+        int* row = (int*)malloc((size_t)(n + 1) * sizeof(int));
+        if (!row) return -1;
+        for (long long j = 0; j <= n; j++) row[j] = (int)(j < inf ? j : inf);
+        for (long long i = 1; i <= m; i++) {
+            long long lo = i - k > 1 ? i - k : 1, hi = i + k < n ? i + k : n;
+            int diag = row[lo - 1];
+            row[lo - 1] = (int)(lo == 1 ? (i < inf ? i : inf) : inf);
+            int best = row[lo - 1];
+            for (long long j = lo; j <= hi; j++) {
+                int up = j > i - 1 + k ? (int)inf : row[j];
+                int v = up + 1;
+                if (row[j - 1] + 1 < v) v = row[j - 1] + 1;
+                int d = diag + (a[i - 1] != b[j - 1]);
+                if (d < v) v = d;
+                if (v > inf) v = (int)inf;
+                diag = up;
+                row[j] = v;
+                if (v < best) best = v;
+            }
+            if (best >= inf) { free(row); return inf; }    /* every path is past k */
+        }
+        long long r = row[n];
+        free(row);
+        return r;
+    }
     static const char* grav_str_upper(const char* s) {
         size_t n = grav_str_len(s); char* r = grav_str_alloc(n + 1);
         for (size_t i = 0; i < n; i++) r[i] = (char)toupper((unsigned char)s[i]);
@@ -453,25 +494,25 @@ namespace std.text {
             return out;
         }
         // The number of single-character edits (insert, delete, replace) that turn a
-        // into b, counted in bytes: levenshtein("kitten", "sitting") == 3.
+        // into b, counted in bytes: levenshtein("kitten", "sitting") == 3. The cost is
+        // the product of the lengths (after their shared start and end): past two
+        // 8 KB strings it throws ValueError. For text from outside, give a bound with
+        // levenshtein(a, b, maxDistance).
         static fn levenshtein(a: string, b: string) -> int {
-            let m = a.length;
-            let n = b.length;
-            let prev = new Array<int>(n + 1);
-            let cur = new Array<int>(n + 1);
-            for (j in 0..=n) { prev.push(j); cur.push(0); }
-            for (i in 1..=m) {
-                cur[0] = i;
-                for (j in 1..=n) {
-                    let cost = a[i - 1] == b[j - 1] ? 0 : 1;
-                    let best = prev[j] + 1;
-                    if (cur[j - 1] + 1 < best) { best = cur[j - 1] + 1; }
-                    if (prev[j - 1] + cost < best) { best = prev[j - 1] + cost; }
-                    cur[j] = best;
-                }
-                let t = prev; prev = cur; cur = t;
-            }
-            return prev[n];
+            let r = %{ grav_lev((const unsigned char*)a, (long long)grav_str_len(a), (const unsigned char*)b, (long long)grav_str_len(b), -1) %} as long;
+            if (r < 0) { throw new ValueError("Str.levenshtein: the strings are too long to compare (${a.length} and ${b.length} bytes); give a maxDistance"); }
+            return r as int;
+        }
+        // The edit distance of a and b when it is at most `maxDistance`, else
+        // maxDistance + 1: levenshtein(a, b, 2) <= 2 says "within two edits". Costs
+        // the shorter length times 2 * maxDistance + 1, and returns at once when the
+        // lengths differ by more than maxDistance; ValueError past the same size as
+        // levenshtein(a, b), or for a negative maxDistance.
+        static fn levenshtein(a: string, b: string, maxDistance: int) -> int {
+            if (maxDistance < 0) { throw new ValueError("Str.levenshtein: maxDistance cannot be negative"); }
+            let r = %{ grav_lev((const unsigned char*)a, (long long)grav_str_len(a), (const unsigned char*)b, (long long)grav_str_len(b), maxDistance) %} as long;
+            if (r < 0) { throw new ValueError("Str.levenshtein: the strings are too long to compare (${a.length} and ${b.length} bytes) within ${maxDistance} edits"); }
+            return r as int;
         }
         // The longest start that a and b share.
         static fn commonPrefix(a: string, b: string) -> string {

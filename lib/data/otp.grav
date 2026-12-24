@@ -6,7 +6,10 @@
 //   print(totp.uri("Acme", "ada@acme.test"))           // otpauth://… for a QR code
 //   let step = totp.verify(code, lastStep)             // the matched step, or -1
 //
-// Codes are compared in constant time. Needs OpenSSL's libcrypto (as Crypto does).
+// Codes are compared in constant time. A key needs at least 16 bytes (128 bits, RFC
+// 4226): an empty one, such as a user's secret before they enrol, would give codes
+// anyone can work out. `minKeyBytes` down to 10 accepts the 80-bit secrets older
+// enrolments used. Needs OpenSSL's libcrypto (as Crypto does).
 import "../core/exception.grav"
 import "../text/string.grav"
 import "../collections/array.grav"
@@ -21,8 +24,10 @@ namespace std.data {
     // Counter-based one-time passwords (RFC 4226).
     class Hotp {
         // The code for `counter` under `key` ("sha1", "sha256" or "sha512"; 6 to 10 digits).
-        static fn code(key: Bytes, counter: long, digits: int = 6, algorithm: string = "sha1") -> string {
+        // ValueError for a key shorter than `minKeyBytes` (16; 10 at the least).
+        static fn code(key: Bytes, counter: long, digits: int = 6, algorithm: string = "sha1", minKeyBytes: int = 16) -> string {
             if (digits < 6 || digits > 10) { throw new ValueError("an OTP has 6 to 10 digits, not ${digits}"); }
+            Otp.checkKey(key, minKeyBytes);
             let msg = new Bytes(8);
             for (k in 0..8) { msg.appendByte(((counter >> ((7 - k) * 8)) & 255) as int); }
             let h = Crypto.hmac(algorithm, key, msg);
@@ -36,13 +41,14 @@ namespace std.data {
         }
         // The counter in [counter, counter + lookAhead] whose code is `code`, or -1
         // (the server then stores the counter after it).
-        static fn verify(key: Bytes, code: string, counter: long, lookAhead: int = 0, digits: int = 6, algorithm: string = "sha1") -> long {
+        static fn verify(key: Bytes, code: string, counter: long, lookAhead: int = 0, digits: int = 6, algorithm: string = "sha1", minKeyBytes: int = 16) -> long {
+            Otp.checkKey(key, minKeyBytes);
             let c = Otp.clean(code, digits);
             if (c == "") { return -1; }
             let found: long = -1;
             for (i in 0..=lookAhead) {
                 // (every candidate is computed: the time taken does not tell which matched)
-                if (Hash.equals(Hotp.code(key, counter + i, digits, algorithm), c) && found < 0) { found = counter + i; }
+                if (Hash.equals(Hotp.code(key, counter + i, digits, algorithm, minKeyBytes), c) && found < 0) { found = counter + i; }
             }
             return found;
         }
@@ -56,20 +62,29 @@ namespace std.data {
         public period: long
         // "sha1" (what the apps assume), "sha256" or "sha512".
         public algorithm: string
-        // `secret` in Base32, as authenticator apps take it.
-        constructor(secret: string, digits: int = 6, period: long = 30, algorithm: string = "sha1") {
+        // The shortest key accepted (16 bytes; 10 for older enrolments).
+        public minKeyBytes: int
+        // `secret` in Base32, as authenticator apps take it. ValueError when it decodes
+        // to fewer than `minKeyBytes` bytes ("" included).
+        constructor(secret: string, digits: int = 6, period: long = 30, algorithm: string = "sha1", minKeyBytes: int = 16) {
             self.key = Base32.decode(secret);
+            self.minKeyBytes = minKeyBytes;
+            Otp.checkKey(self.key, minKeyBytes);
             self.digits = digits;
             self.period = period;
             self.algorithm = algorithm;
             if (period <= 0) { throw new ValueError("a TOTP period is at least one second"); }
         }
-        // A new random secret (`bytes` long: 20 is 160 bits, as RFC 4226 advises), in Base32.
-        static fn generateSecret(bytes: int = 20) -> string { return Base32.encode(Crypto.randomBytes(bytes)); }
+        // A new random secret (`bytes` long: 20 is 160 bits, as RFC 4226 advises; at
+        // least 16), in Base32.
+        static fn generateSecret(bytes: int = 20) -> string {
+            if (bytes < 16 || bytes > 64) { throw new ValueError("a TOTP secret is 16 to 64 bytes, not ${bytes}"); }
+            return Base32.encode(Crypto.randomBytes(bytes));
+        }
         // The step a unix time falls in.
         fn stepAt(unixSeconds: long) -> long { return unixSeconds / self.period; }
         // The code for a step.
-        fn codeAtStep(step: long) -> string { return Hotp.code(self.key, step, self.digits, self.algorithm); }
+        fn codeAtStep(step: long) -> string { return Hotp.code(self.key, step, self.digits, self.algorithm, self.minKeyBytes); }
         // The code at a unix time.
         fn codeAt(unixSeconds: long) -> string { return self.codeAtStep(self.stepAt(unixSeconds)); }
         // The code right now.
@@ -102,6 +117,13 @@ namespace std.data {
     }
 
     class Otp {
+        // ValueError unless `key` has at least `minBytes` bytes (and minBytes is 10 or more).
+        static fn checkKey(key: Bytes, minBytes: int) {
+            if (minBytes < 10) { throw new ValueError("an OTP key's minimum is at least 10 bytes, not ${minBytes}"); }
+            if (key == null || key.size() < minBytes) {
+                throw new ValueError("an OTP key needs at least ${minBytes} bytes, not ${key == null ? 0 : key.size()} (is the user enrolled?)");
+            }
+        }
         // `code` without spaces, or "" when it is not `digits` digits.
         static fn clean(code: string, digits: int) -> string {
             let c = Str.replace(Str.trim(code), " ", "");

@@ -53,7 +53,11 @@ idle connections: 1
   only when `Secure`, and is dropped when it expires or a server deletes it; plain
   http cannot replace or delete a `Secure` cookie, a `__Secure-` cookie must be
   `Secure` from https, and a `__Host-` one also `Path=/` with no `Domain`), `maxRedirects` (0 to see redirects yourself),
-  `keepAlive`, `maxIdlePerHost`, `maxResponseBytes`, `maxDecodedBytes`.
+  `keepAlive`, `maxIdlePerHost`, `maxResponseBytes`, `maxDecodedBytes`, and
+  `publicOnly(true)` for URLs a user chose: each connection, redirects included, must
+  reach a public address (`IpAddress.isPublic`) or the request throws `NetError`
+  before anything is sent; the check is on the connected socket, so DNS rebinding
+  does not get past it.
 - **HTTPS** verifies the server's certificate against the system's trusted
   authorities and its host name. `withTls(ctx)` changes what is trusted, for
   example `TlsContext.client().trustPem(pem)` for a private CA or a self-signed
@@ -106,6 +110,7 @@ An HTTP/1.1 client with a connection pool.
 - `fn setBasicAuth(user: string, password: string) -> HttpClient` — Sends "Authorization: Basic ..." with every request; returns this client.
 - `fn setBearerToken(token: string) -> HttpClient` — Sends "Authorization: Bearer <token>" with every request; returns this client.
 - `fn useCookies(on: bool) -> HttpClient` — Remembers cookies servers set and sends them back (per host), as a browser does: by their Path, Secure (https only), Expires and Max-Age; returns this client.
+- `fn publicOnly(on: bool) -> HttpClient` — Connects only to public addresses (IpAddress.isPublic): for URLs a user chose (link previews, webhooks). The address the connection reached is checked after the name is resolved, before anything is sent, on every redirect too, so neither a name that resolves to 10.0.0.5 nor DNS rebinding gets past it; NetError otherwise. Returns this client.
 - `fn cookiesFor(host: string) -> HashMap<string, string>` — The cookies remembered for `host` and not expired (name -> value), whatever their paths.
 - `fn withTls(ctx: TlsContext) -> HttpClient` — Trusts servers verified by `ctx` for https:// (e.g. one that trusts a private CA); returns this client.
 - `fn close()` — Closes the pooled idle connections.

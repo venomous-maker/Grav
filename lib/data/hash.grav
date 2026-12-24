@@ -403,8 +403,12 @@ namespace std.data {
         }
         // PBKDF2-HMAC-SHA256 (RFC 8018) of `password` with `salt`: `length` bytes
         // (1..256) as 2*length hex digits. For password hashing use a random salt
-        // and at least 600000 iterations.
+        // and at least 600000 iterations. ValueError for fewer than 1 iteration or a
+        // length outside 1..256 (they were quietly raised or cut, so a setting that
+        // failed to load became a single round).
         static fn pbkdf2Sha256(password: string, salt: string, iterations: long, length: int) -> string {
+            if (iterations < 1) { throw new ValueError("PBKDF2 needs at least 1 iteration (600000 or more for passwords), not ${iterations}") }
+            if (length < 1 || length > 256) { throw new ValueError("a PBKDF2 key is 1 to 256 bytes, not ${length}") }
             return %{ grav_h_pbkdf2_sha256((const unsigned char*)password, (size_t)grav_str_len(password), (const unsigned char*)salt, (size_t)grav_str_len(salt), iterations, length) %} as string
         }
         // Whether `a` and `b` are equal, comparing in time that depends only on
@@ -433,8 +437,12 @@ namespace std.data {
         // FNV-1a, a fast 64-bit hash for hash tables and fingerprints (not for security).
         static fn fnv1a(s: string) -> long { return %{ grav_h_fnv1a((const unsigned char*)s, strlen(s)) %} as long }
         // `n` random bytes from the operating system, as 2n hex digits: for session ids,
-        // tokens and nonces (n is at most 256).
-        static fn randomToken(n: int) -> string { return %{ grav_h_random_token(n) %} as string }
+        // tokens and nonces (16 or more for anything a guess must not find). ValueError
+        // for n outside 1..256 (it was quietly cut, so 0 gave "").
+        static fn randomToken(n: int) -> string {
+            if (n < 1 || n > 256) { throw new ValueError("a random token is 1 to 256 bytes, not ${n}") }
+            return %{ grav_h_random_token(n) %} as string
+        }
     }
 
     // Universally unique identifiers (RFC 4122).

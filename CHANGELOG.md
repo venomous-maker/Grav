@@ -12,6 +12,43 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Added
+
+- `HttpClient.publicOnly(true)` connects only to public addresses: the address each
+  connection reached (redirects included) must pass `IpAddress.isPublic`, checked on
+  the socket before anything is sent, so a user-chosen URL cannot reach internal
+  services, whatever its host resolves to. `TcpStream.remoteIp()` gives that address.
+- `Str.levenshtein(a, b, maxDistance)` (and `String.levenshtein`): the edit distance
+  when it is at most `maxDistance`, else `maxDistance + 1`, filling only a band.
+- `Totp` takes `minKeyBytes` (16 by default, 10 at the least), as do `Hotp.code`
+  and `Hotp.verify`.
+
+### Security
+
+Fixes to six reports by @Steiner-254, where a value got past a check or cost far
+more than its size:
+
+- IPv4 spellings that `IpAddress.parse` refuses but the C resolver reads as an
+  address (`127.1`, `2130706433`, `0x7f.1`, `0177.1`, `127.000.000.001`) are refused
+  by `TcpStream`, `TcpListener`, `UdpSocket`, `Net.resolve` and so `HttpClient`, and
+  `JsonFormats.hostname` refuses a last label that is a number. A guard that took
+  them for names let requests reach loopback and metadata addresses (#109).
+- `Markdown.toHtml` looks at most 10 bytes past an `&` for its `;`: a 1 MB run of
+  `&` took 26 seconds, now 50 ms (#110).
+- `Str.levenshtein` runs in C on what is left after the shared start and end, and
+  throws `ValueError` past two 8 KB strings; two 64 KB strings took minutes (#111).
+- `Decimal.pow` squares its way up: `1.pow(2147483647)` took three minutes (#112).
+  A product with more than 38 places whose exact value passes 128 bits is now
+  rounded to 38 places instead of throwing, so `pow` gives what repeated
+  multiplication gave (to the last place, rounded once).
+- `Totp`, `Hotp.code` and `Hotp.verify` refuse a key under 16 bytes, so a user whose
+  stored secret is still `""` is no longer verified by codes anyone can compute
+  (#113). `Totp.generateSecret` refuses fewer than 16 bytes.
+- `Hash.pbkdf2Sha256` throws `ValueError` for fewer than 1 iteration or a length
+  outside 1 to 256, and `Hash.randomToken` for n outside 1 to 256; they were raised
+  or cut without a word, so 0 iterations was one round and `randomToken(0)` was ""
+  (#114).
+
 ## 1.21.8 (2026-12-24)
 
 ### Security

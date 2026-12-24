@@ -27,6 +27,7 @@ namespace std.net {
 
     %{
     #include <arpa/inet.h>
+    #include <ctype.h>
     #include <errno.h>
     #include <fcntl.h>
     #include <netdb.h>
@@ -131,6 +132,32 @@ namespace std.net {
         else sprintf(out, "%s:%d", host, port);
         return out;
     }
+    /* Whether `h` ends in a number (its last label all digits, or 0x and hex: the
+       WHATWG URL rule for an IPv4 host) without being a dotted quad inet_pton reads.
+       getaddrinfo reads such spellings the inet_aton way (127.1, 2130706433, 0x7f.1,
+       0177.1 and 127.000.000.001 are all 127.0.0.1), so a check that took them for
+       names, or for not-an-address, would disagree with where the connection goes. */
+    static int grav_host_odd_ipv4(const char* h) {
+        if (!h) return 0;
+        size_t n = strlen(h);
+        if (n && h[n - 1] == '.') n--;
+        if (n == 0 || n > 253) return 0;
+        size_t s = n;
+        while (s > 0 && h[s - 1] != '.') s--;
+        const char* l = h + s;
+        size_t ln = n - s, i = 0;
+        if (ln >= 2 && l[0] == '0' && (l[1] == 'x' || l[1] == 'X')) {
+            for (i = 2; i < ln; i++) if (!isxdigit((unsigned char)l[i])) return 0;
+        } else {
+            if (ln == 0) return 0;
+            for (i = 0; i < ln; i++) if (l[i] < '0' || l[i] > '9') return 0;
+        }
+        char b[256];
+        memcpy(b, h, n); b[n] = 0;
+        struct in_addr a;
+        return inet_pton(AF_INET, b, &a) != 1;
+    }
+    static const char* grav_odd_ipv4_err = "an IPv4 address must be four decimal numbers, as 127.0.0.1";
     /* Connect with a timeout (ms < 0: the system default). Returns fd, or -1 with *err. */
     static int grav_tcp_connect(const char* host, int port, int ms, const char** err) {
         grav_net_init();
@@ -140,6 +167,7 @@ namespace std.net {
         hints.ai_socktype = SOCK_STREAM;
         char ps[16];
         snprintf(ps, sizeof ps, "%d", port);
+        if (grav_host_odd_ipv4(host)) { *err = grav_net_err("cannot resolve host", grav_odd_ipv4_err); return -1; }
         int rc = getaddrinfo(host, ps, &hints, &res);
         if (rc != 0) { *err = grav_net_err("cannot resolve host", gai_strerror(rc)); return -1; }
         int fd = -1, lastErr = 0;
@@ -178,6 +206,7 @@ namespace std.net {
         char ps[16];
         snprintf(ps, sizeof ps, "%d", port);
         const char* h = (host && host[0] && strcmp(host, "*") != 0) ? host : 0;
+        if (grav_host_odd_ipv4(h)) { *err = grav_net_err("cannot resolve address", grav_odd_ipv4_err); return -1; }
         int rc = getaddrinfo(h, ps, &hints, &res);
         if (rc != 0) { *err = grav_net_err("cannot resolve address", gai_strerror(rc)); return -1; }
         int fd = -1, lastErr = 0;
@@ -615,6 +644,16 @@ namespace std.net {
         }
         // The other side's address ("host:port").
         public fn peerAddress() -> string { return self.peer; }
+        // The IP address the connection reached ("93.184.215.14", "2606:2800::1"),
+        // from the socket rather than the name it was opened with; "" when closed.
+        public fn remoteIp() -> string {
+            return %{ ({ struct sockaddr_storage grav_ss; socklen_t grav_l = sizeof grav_ss; char grav_b[INET6_ADDRSTRLEN] = "";
+                if (!self->closed && getpeername(((GravSock*)self->s)->fd, (struct sockaddr*)&grav_ss, &grav_l) == 0) {
+                    if (grav_ss.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in*)&grav_ss)->sin_addr, grav_b, sizeof grav_b);
+                    else if (grav_ss.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6*)&grav_ss)->sin6_addr, grav_b, sizeof grav_b);
+                }
+                grav_net_copy(grav_b); }) %} as string;
+        }
         // The local port of this connection.
         public fn localPort() -> int { return %{ grav_sock_port(((GravSock*)self->s)->fd) %} as int; }
         // Stop sending (the peer sees end of input) but keep reading.
@@ -759,7 +798,7 @@ namespace std.net {
                 memset(&hints, 0, sizeof hints);
                 hints.ai_family = AF_UNSPEC;
                 hints.ai_socktype = SOCK_STREAM;
-                rc = getaddrinfo(host, 0, &hints, &r);
+                rc = grav_host_odd_ipv4(host) ? EAI_NONAME : getaddrinfo(host, 0, &hints, &r);
                 res = (unsigned char*)r;
             %};
             if (rc != 0) {

@@ -1,0 +1,8 @@
+running 6 tests
+  ok    other spellings of an IPv4 address reach no connection, and hostname refuses them (issue #109)
+  ok    a run of bare & costs Markdown linear time, and entities still pass (issue #110)
+  ok    Str.levenshtein refuses tables past two 8 KB strings, and a bound keeps it cheap (issue #111)
+  ok    Decimal.pow takes about 2 log2(e) products (issue #112)
+  ok    an empty or short OTP key is refused (issue #113)
+  ok    Hash.pbkdf2Sha256 and Hash.randomToken refuse what they used to raise or cut (issue #114)
+result: 6 passed, 0 failed

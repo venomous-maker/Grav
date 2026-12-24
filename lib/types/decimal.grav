@@ -162,10 +162,47 @@ namespace std.types {
     }
     static grav_dec_r grav_dec_bad(void) { grav_dec_r r = { 0, 0, 0, 0 }; return r; }
     /* op 0 +, 1 -, 2 * */
+    /* a * b cut by `cut` places (cut >= 1) when the exact product passes 128 bits:
+       the 256-bit product (from 32-bit pieces), divided by 10^cut and rounded half
+       away from zero as grav_dec_down rounds (the last digit cut decides it). 0 when
+       even that passes 128 bits. */
+    static int grav_dec_mul_wide(grav_i128 a, grav_i128 b, int cut, grav_i128* out) {
+        int neg = GI_NEGATIVE(a) != GI_NEGATIVE(b);
+        if (GI_NEGATIVE(a)) a = GI_NEG(a);
+        if (GI_NEGATIVE(b)) b = GI_NEG(b);
+        long long ah, al, bh, bl;
+        grav_dec_split(a, &ah, &al); grav_dec_split(b, &bh, &bl);
+        unsigned x[4] = { (unsigned)al, (unsigned)((unsigned long long)al >> 32), (unsigned)ah, (unsigned)((unsigned long long)ah >> 32) };
+        unsigned y[4] = { (unsigned)bl, (unsigned)((unsigned long long)bl >> 32), (unsigned)bh, (unsigned)((unsigned long long)bh >> 32) };
+        unsigned p[8] = { 0 };
+        for (int i = 0; i < 4; i++) {
+            unsigned long long c = 0;
+            for (int j = 0; j < 4; j++) {
+                unsigned long long t = (unsigned long long)x[i] * y[j] + p[i + j] + c;
+                p[i + j] = (unsigned)t; c = t >> 32;
+            }
+            p[i + 4] = (unsigned)c;
+        }
+        unsigned last = 0;
+        for (int k = 0; k < cut; k++) {
+            unsigned long long r = 0;
+            for (int i = 7; i >= 0; i--) { unsigned long long cur = (r << 32) | p[i]; p[i] = (unsigned)(cur / 10); r = cur % 10; }
+            last = (unsigned)r;
+        }
+        if (p[4] | p[5] | p[6] | p[7] || (p[3] >> 31)) return 0;
+        grav_i128 q = grav_dec_join((long long)(((unsigned long long)p[3] << 32) | p[2]), (long long)(((unsigned long long)p[1] << 32) | p[0]));
+        if (last >= 5) q = GI_ADD(q, GI_FROM(1));
+        *out = neg ? GI_NEG(q) : q;
+        return 1;
+    }
     static grav_dec_r grav_dec_arith(int op, long long h1, long long l1, int s1, long long h2, long long l2, int s2) {
         grav_i128 a = grav_dec_join(h1, l1), b = grav_dec_join(h2, l2), v;
         if (op == 2) {
-            if (GI_MULO(a, b, &v)) return grav_dec_bad();
+            if (GI_MULO(a, b, &v)) {
+                /* (past 128 bits: when places are cut anyway, the cut product may fit) */
+                if (s1 + s2 <= 38 || !grav_dec_mul_wide(a, b, s1 + s2 - 38, &v)) return grav_dec_bad();
+                return grav_dec_make(v, 38);
+            }
             int s = s1 + s2;
             if (s > 38) { v = grav_dec_down(v, s - 38); s = 38; }
             return grav_dec_make(v, s);
@@ -376,10 +413,17 @@ namespace std.types {
         fn trunc() -> Decimal { return self.sign() < 0 ? self.ceil() : self.floor(); }
         fn fraction() -> Decimal { return self - self.trunc(); }
         // This to the power `e` (e >= 0), exactly; ArithmeticError past 38 digits.
+        // (by squaring: about 2 log2(e) products, so 1.pow(2147483647) is instant)
         fn pow(e: int) -> Decimal {
             if (e < 0) { throw new ValueError("a Decimal power is 0 or more, not ${e}"); }
             let r = Decimal.of(1);
-            for (i in 0..e) { r = r * self; }
+            let base = self;
+            let k = e;
+            while (k > 0) {
+                if (k % 2 == 1) { r = r * base; }
+                k = k / 2;
+                if (k > 0) { base = base * base; }      // (no square past the last bit)
+            }
             return r;
         }
         // Whether it has no fraction (5.00 has none).

@@ -406,11 +406,15 @@ namespace std.text {
             return sb.toString();
         }
         private fn isWordChar(c: int) -> bool { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
+        // (it looks at most 10 bytes past the &: searching on for a ; made a run of
+        // bare &s cost the square of its length)
         private fn isEntity(text: string, at: int) -> bool {
-            let semi = Str.indexFrom(text, ";", at);
-            if (semi < 0 || semi - at > 10) { return false; }
-            let body = text[at + 1..semi];
-            return body != "" && (Str.isAlphanumeric(body) || (Str.startsWith(body, "#") && Str.isAlphanumeric(body[1..])));
+            let n = text.length;
+            let j = at + 1;
+            if (j < n && text[j] as int == 35) { j += 1; }               // &#...;
+            let start = j;
+            while (j < n && j - at <= 10 && self.isWordChar(text[j] as int)) { j += 1; }
+            return j > start && j < n && j - at <= 10 && text[j] as int == 59;
         }
         // The index after a [text](url "title") starting at `at`, or -1.
         private fn linkEnd(text: string, at: int) -> int {

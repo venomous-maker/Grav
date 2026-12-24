@@ -46,7 +46,10 @@ true
   decimal that reads back as that float.
 - Getting a number back: `toString()` writes every digit of its scale,
   `toFloat()` gives the nearest float, `toLong()` the whole part toward zero.
-- A result past 38 digits, and division by zero, are `ArithmeticError`s.
+- A result past 38 digits, and division by zero, are `ArithmeticError`s. A product
+  with more than 38 places is rounded to 38 (half away from zero), even when the
+  exact product is wider than 128 bits. `pow(e)` squares its way up, so any `e`
+  costs about 2 log2(e) products.
 
 ## API
 
@@ -105,7 +108,7 @@ An exact decimal number (see the top of this file).
 - `fn ceil() -> Decimal`
 - `fn trunc() -> Decimal` — Its whole part, toward zero (-2.7 -> -2), and what is left.
 - `fn fraction() -> Decimal`
-- `fn pow(e: int) -> Decimal` — This to the power `e` (e >= 0), exactly; ArithmeticError past 38 digits.
+- `fn pow(e: int) -> Decimal` — This to the power `e` (e >= 0), exactly; ArithmeticError past 38 digits. (by squaring: about 2 log2(e) products, so 1.pow(2147483647) is instant)
 - `fn isWhole() -> bool` — Whether it has no fraction (5.00 has none).
 - `fn percent(p: Decimal) -> Decimal` — `p` percent of this (Decimal.of(200).percent(Decimal.of(15)) is 30).
 - `fn plus(o: Decimal) -> Decimal`

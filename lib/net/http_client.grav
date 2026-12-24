@@ -31,6 +31,7 @@ import "../sys/trace.grav"
 import "tcp.grav"
 import "tls.grav"
 import "url.grav"
+import "ip.grav"
 import "http.grav"
 
 namespace std.net {
@@ -68,6 +69,7 @@ namespace std.net {
         private jarLock: Mutex
         private useJar: bool
         private auth: string
+        private onlyPublic: bool
 
         constructor() {
             self.timeoutMs = 30000;
@@ -87,6 +89,7 @@ namespace std.net {
             self.jarLock = new Mutex();
             self.useJar = false;
             self.auth = "";
+            self.onlyPublic = false;
         }
         destructor() { self.close(); }
 
@@ -109,6 +112,12 @@ namespace std.net {
         // does: by their Path, Secure (https only), Expires and Max-Age; returns this
         // client.
         public fn useCookies(on: bool) -> HttpClient { self.useJar = on; return self; }
+        // Connects only to public addresses (IpAddress.isPublic): for URLs a user chose
+        // (link previews, webhooks). The address the connection reached is checked
+        // after the name is resolved, before anything is sent, on every redirect too,
+        // so neither a name that resolves to 10.0.0.5 nor DNS rebinding gets past it;
+        // NetError otherwise. Returns this client.
+        public fn publicOnly(on: bool) -> HttpClient { self.onlyPublic = on; return self; }
         // The cookies remembered for `host` and not expired (name -> value), whatever
         // their paths.
         public fn cookiesFor(host: string) -> HashMap<string, string> {
@@ -420,6 +429,23 @@ namespace std.net {
             if (ctx != null && ctx.hasDeadline()) {
                 let left = ctx.remainingMs() as int;
                 if (ms < 0 || left < ms) { ms = left < 1 ? 1 : left; }
+            }
+            if (self.onlyPublic) {
+                let conn = TcpStream.connect(url.host, url.port, ms);
+                let ip = conn.remoteIp();
+                if (ip == "" || !IpAddress.isValid(ip) || !IpAddress.parse(ip).isPublic()) {
+                    conn.close();
+                    throw new NetError("${url.host} is not a public address (${ip}): this client is publicOnly");
+                }
+                try {
+                    conn.setTimeoutMs(url.scheme == "https" ? (ms > 0 ? ms : 0) : self.timeoutMs);
+                    if (url.scheme == "https") { Tls.startClient(conn, url.host, self.tls); }
+                } catch (e: Exception) {
+                    conn.close();
+                    throw e;
+                }
+                conn.setNoDelay(true);
+                return conn;
             }
             if (url.scheme == "https") {
                 let secure = Tls.connect(url.host, url.port, self.tls, ms);
