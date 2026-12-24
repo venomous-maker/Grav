@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.22.0 (2026-12-24)
+
 ### Added
 
 - `HttpClient.publicOnly(true)` connects only to public addresses: the address each
