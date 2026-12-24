@@ -108,7 +108,7 @@ One TCP connection.
 - `fn peerAddress() -> string` — The other side's address ("host:port").
 - `fn remoteIp() -> string` — The IP address the connection reached ("93.184.215.14", "2606:2800::1"), from the socket rather than the name it was opened with; "" when closed.
 - `fn localPort() -> int` — The local port of this connection.
-- `fn shutdownWrite()` — Stop sending (the peer sees end of input) but keep reading.
+- `fn shutdownWrite()` — Stop sending (the peer sees end of input) but keep reading. Over TLS it sends close_notify first, so the peer sees a clean end rather than a cut one.
 - `fn close()` — Closes the connection (a second close does nothing).
 - `fn handle() -> byte*` — The connection's internal state, for lib/net code (TLS).
 - `fn fileno() -> int` — The socket's file descriptor (for polling it).

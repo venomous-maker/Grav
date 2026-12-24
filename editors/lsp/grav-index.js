@@ -351,7 +351,7 @@ function signatureFrom(line, at) {
   }
   const params = line.slice(at + 1, j);
   const rest = line.slice(j + 1);
-  const ret = /^\s*->\s*([^{=;]+?)\s*(?:\{|=>|$|;)/.exec(rest);
+  const ret = /^\s*->([^{=;]*)(?:\{|=>|$|;)/.exec(rest);
   return { params: splitParams(params), ret: ret ? ret[1].trim() : "" };
 }
 
@@ -362,21 +362,24 @@ const MODS = "(?:(?:export|public|private|protected|static|abstract|final|async|
 const RE = {
   namespace: new RegExp(`^\\s*namespace\\s+(${IDENT}(?:\\.${IDENT})*)`),
   classLike: new RegExp(`^\\s*(?:@${IDENT}(?:\\([^)]*\\))?\\s*)*${MODS}(class|struct|interface|trait|enum)\\s+(${IDENT})\\s*(<[^>{]*>)?`),
-  alias: new RegExp(`^\\s*${MODS}type\\s+(${IDENT})\\s*(<[^>=]*>)?\\s*=\\s*(.+)$`),
-  fn: new RegExp(`^\\s*(?:@${IDENT}(?:\\([^)]*\\))?\\s*)*${MODS}fn\\s+(operator\\s*\\S+?|${IDENT})\\s*(<[^>(]*>)?\\s*\\(`),
+  alias: new RegExp(`^\\s*${MODS}type\\s+(${IDENT})\\s*(?:(<[^>=]*>)\\s*)?=\\s*(.+)$`),
+  // (each run of characters matches one way only: overlapping \s* and lazy groups made
+  // a long line of spaces cost the cube of its length, which froze the server)
+  fn: new RegExp(`^\\s*(?:@${IDENT}(?:\\([^)]*\\))?\\s*)*${MODS}fn\\s+(operator\\s*(?:<=|<|[^\\s(<]+)|${IDENT})\\s*(?:(<[^>(]*>)\\s*)?\\(`),
   // fn Point.norm() / fn int.twice() / fn Array<int>.total(): an extension method of that type
-  ext: new RegExp(`^\\s*${MODS}fn\\s+((?:${IDENT}\\.)*${IDENT}(?:<[^>(]*>)?)\\.(${IDENT})\\s*(<[^>(]*>)?\\s*\\(`),
+  ext: new RegExp(`^\\s*${MODS}fn\\s+((?:${IDENT}\\.)*${IDENT}(?:<[^>(]*>)?)\\.(${IDENT})\\s*(?:(<[^>(]*>)\\s*)?\\(`),
   prop: new RegExp(`^\\s*(?:@${IDENT}(?:\\([^)]*\\))?\\s*)*${MODS}(get|set)\\s+(${IDENT})\\s*\\(`),
   ctor: /^\s*constructor\s*\(/,
   dtor: /^\s*destructor\s*\(/,
-  global: new RegExp(`^\\s*${MODS}(const|let)\\s+(${IDENT})\\s*(?::\\s*([^=]+?))?\\s*=`),
-  local: new RegExp(`\\b(let|const)\\s+(${IDENT})\\s*(?::\\s*([^=]+?))?\\s*=\\s*(.*)$`),
+  // (the type after `:` is captured with its spaces and trimmed where it is used)
+  global: new RegExp(`^\\s*${MODS}(const|let)\\s+(${IDENT})\\s*(?::([^=]*))?=`),
+  local: new RegExp(`\\b(let|const)\\s+(${IDENT})\\s*(?::([^=]*))?=\\s*(.*)$`),
   field: new RegExp(`^\\s*(?:(?:public|private|protected|readonly|static|weak)\\s+)*(${IDENT})\\s*:\\s*([^=]+?)\\s*(?:=.*)?$`),
   test: /^\s*(test|bench)\s+"([^"]*)"/,
   forVar: new RegExp(`\\bfor\\s*\\(\\s*(${IDENT})(?:\\s*,\\s*(${IDENT}))?\\s+in\\b\\s*(.*)$`),
   caseBind: new RegExp(`\\bcase\\s+(?:${IDENT}\\.)*${IDENT}\\s*\\(([^()]*)\\)`, "g"),
   catchVar: new RegExp(`\\bcatch\\s*\\(\\s*(${IDENT})\\s*:\\s*(${IDENT}(?:\\.${IDENT})*)`),
-  lambdaParams: /\bfn\s*\(([^()]*)\)\s*(?:->\s*[^{=]+)?\s*(?:=>|\{)/g,
+  lambdaParams: /\bfn\s*\(([^()]*)\)\s*(?:->[^{=]*)?(?:=>|\{)/g,
 };
 
 function parseFile(text) {
@@ -462,7 +465,7 @@ function parseFile(text) {
     } else if ((mm = RE.classLike.exec(m)) && !inBody) {
       const kw = mm[1], name = mm[2];
       const kind = { class: KIND.Class, struct: KIND.Struct, interface: KIND.Interface, trait: KIND.Interface, enum: KIND.Enum }[kw];
-      const decl = raw.trim().replace(/\s*\{.*$/, "");
+      const decl = cutAt(raw.trim(), ["{"]);
       const ext = /\bextends\s+([\w.<>, ]+?)(?:\s+implements|\s+uses|\s*\{|$)/.exec(m);
       const imp = /\bimplements\s+([\w.<>, ]+?)(?:\s+extends|\s+uses|\s*\{|$)/.exec(m);
       // a type declared in a class body (`class Tree { class Node {} }`) is Tree.Node: not a member, but
@@ -498,7 +501,7 @@ function parseFile(text) {
       const sig = signatureFrom(raw, paren);
       opened = add({ name: mm[2], kind: KIND.Method, line: i, ch: m.indexOf("." + mm[2], mm.index) + 1, namespace: ns,
         extends: mm[1], typeParams: mm[3] || "", params: sig.params, returns: sig.ret, isStatic: false,
-        detail: raw.trim().replace(/\s*(\{.*|=>.*)$/, ""), doc: docAbove(lines, i), children: [] });
+        detail: cutAt(raw.trim(), ["{", "=>"]), doc: docAbove(lines, i), children: [] });
       addParams(opened, sig.params, i, raw, paren);
     } else if ((mm = RE.fn.exec(m)) && !inBody) {
       const name = mm[1].replace(/\s+/g, "");
@@ -508,7 +511,7 @@ function parseFile(text) {
       const isStatic = /\bstatic\s+(?:\w+\s+)*fn\b/.test(m);
       opened = add({ name, kind, line: i, ch: m.indexOf(mm[1], mm.index), namespace: ns,
         container: container && container.name, typeParams: mm[2] || "", params: sig.params, returns: sig.ret,
-        isStatic, detail: raw.trim().replace(/\s*(\{.*|=>.*)$/, ""), doc: docAbove(lines, i), children: [] });
+        isStatic, detail: cutAt(raw.trim(), ["{", "=>"]), doc: docAbove(lines, i), children: [] });
       addParams(opened, sig.params, i, raw, paren);
     } else if ((mm = RE.prop.exec(m)) && inType && !inBody) {
       // get name() -> T { } / set name(v: T) { }: one property; each accessor's body is a hidden method
@@ -528,7 +531,7 @@ function parseFile(text) {
       prop.detail = `${prop.isStatic ? "static " : ""}${prop.name}: ${prop.type}` +
         (prop.readable && prop.writable ? "" : prop.readable ? " (read-only)" : " (write-only)") + " — property";
       opened = { name: `${mm[1]} ${name}`, kind: KIND.Method, accessor: true, line: i, ch: m.indexOf(name), namespace: ns,
-        container: ctx.name, params: sig.params, returns: sig.ret, isStatic, detail: raw.trim().replace(/\s*\{.*$/, ""),
+        container: ctx.name, params: sig.params, returns: sig.ret, isStatic, detail: cutAt(raw.trim(), ["{"]),
         doc: "", children: [] };
       addParams(opened, sig.params, i, raw, paren);
     } else if ((RE.ctor.test(m) || RE.dtor.test(m)) && inType) {
@@ -547,7 +550,7 @@ function parseFile(text) {
     } else if ((mm = RE.global.exec(m)) && !inBody && !inType) {
       add({ name: mm[2], kind: mm[1] === "const" ? KIND.Constant : KIND.Variable, line: i,
         ch: m.indexOf(mm[2], mm.index + mm[0].indexOf(mm[1]) + mm[1].length), namespace: ns,
-        type: mm[3] ? mm[3].trim() : "", detail: raw.trim(), doc: docAbove(lines, i) });
+        type: (mm[3] || "").trim(), detail: raw.trim(), doc: docAbove(lines, i) });
     } else if (inType && !inEnum && stack.length && stack[stack.length - 1].ctx === ctx &&
                (mm = RE.field.exec(m)) && (!KEYWORD_SET.has(mm[1]) || /^\s*(?:public|private|protected|readonly|static|weak)\s/.test(m))) {
       // (a keyword is a field's name after a modifier: `public type: string`)
@@ -560,8 +563,9 @@ function parseFile(text) {
       for (const lm of m.matchAll(new RegExp(RE.local.source, "g"))) {
         const ch = lm.index + lm[0].indexOf(lm[2], lm[1].length);
         const init = raw.slice(lm.index + lm[0].lastIndexOf("=", lm[0].length - lm[4].length - 1) + 1).trim();
+        const written = (lm[3] || "").trim();
         add({ name: lm[2], kind: lm[1] === "const" ? KIND.Constant : KIND.Variable, line: i, ch, local: owner,
-          type: lm[3] ? lm[3].trim() : inferType(init), written: !!lm[3], role: lm[1], detail: raw.trim(), doc: "" });
+          type: written || inferType(init), written: !!written, role: lm[1], detail: raw.trim(), doc: "" });
       }
       // for (x in xs), for (i, x in xs): `iter` is what is iterated, for guessing x's type
       if ((mm = RE.forVar.exec(m))) {
@@ -721,6 +725,28 @@ function shortType(t) { return String(t).replace(/\b(?:[a-z_]\w*\.)+(?=[A-Za-z_]
 // `a.f(x, g(y)).h({ ... })` as `a.f().h()`: every top-level argument list emptied
 // (strings, lambdas and nested brackets skipped whole); the text as it is when
 // the brackets do not balance.
+// `s` up to the first of `marks`, trailing spaces dropped (as s.replace(/\s*\{.*$/, "")
+// did, without that pattern's cost: the square of a long run of spaces).
+function cutAt(s, marks) {
+  let k = s.length;
+  for (const mk of marks) { const j = s.indexOf(mk); if (j >= 0 && j < k) k = j; }
+  return k === s.length ? s : s.slice(0, k).trimEnd();
+}
+// The type in `expr as Type` at the end of an initializer (the last ` as ` outside
+// strings), or "". (A scan: the pattern it replaces cost the square of the length.)
+function castType(init) {
+  let at = -1;
+  for (let i = 0, inStr = false; i < init.length; i++) {
+    const c = init[i];
+    if (inStr) { if (c === "\\") i++; else if (c === '"') inStr = false; continue; }
+    if (c === '"') { inStr = true; continue; }
+    if (c === "a" && init[i + 1] === "s" && i > 0 && /\s/.test(init[i - 1]) && /\s/.test(init[i + 2] || "")) at = i;
+  }
+  if (at < 0) return "";
+  const m = /^\s+([A-Za-z_][\w.]*(?:<.*>)?\??)$/.exec(init.slice(at + 2));
+  return m ? m[1] : "";
+}
+
 function emptyArgs(text) {
   let out = "", depth = 0;
   for (let i = 0; i < text.length; i++) {
@@ -742,7 +768,7 @@ function inferType(init) {
   let m;
   init = stripComment(init || "").trim().replace(/;\s*$/, "").trim();
   if ((m = /^new\s+([\w.]+)\s*(<[^(]*>)?/.exec(init))) return m[1] + (m[2] || "");
-  if ((m = /^[^"]*(?:"(?:[^"\\]|\\.)*"[^"]*)*?\s+as\s+([A-Za-z_][\w.]*(?:<.*>)?\??)$/.exec(init))) return m[1];   // x as Decimal
+  if ((m = castType(init))) return m;                                            // x as Decimal
   // a chain of members and calls (n.toHex(), "a,b".split(","), Integer.compare,
   // 0.5.round(1)) or a plain name: typed by the workspace
   const ARGS = "\\((?:[^()\"]|\"(?:[^\"\\\\]|\\\\.)*\"|\\((?:[^()\"]|\"(?:[^\"\\\\]|\\\\.)*\")*\\))*\\)";
@@ -762,8 +788,11 @@ function inferType(init) {
 // ---------------------------------------------------------------------------
 // Words and positions
 // ---------------------------------------------------------------------------
+// (the last text split, since references asks once per occurrence in a file)
+let lastWordText = null, lastWordLines = null;
 function wordAtPosition(text, position) {
-  const line = splitLines(text)[position.line];
+  if (text !== lastWordText) { lastWordText = text; lastWordLines = splitLines(text); }
+  const line = lastWordLines[position.line];
   if (line === undefined) return null;
   const isWord = (c) => c && /[A-Za-z0-9_]/.test(c);
   let start = position.character, end = position.character;
@@ -772,8 +801,9 @@ function wordAtPosition(text, position) {
   while (start > 0 && isWord(line[start - 1])) start--;
   while (end < line.length && isWord(line[end])) end++;
   // the qualifier chain before it: a.b.Word
+  // (at most 64 parts: a long a.a.a... line cost the square of its length)
   let q = start, qualifier = "";
-  while (q > 1 && line[q - 1] === ".") {
+  for (let parts = 0; q > 1 && line[q - 1] === "." && parts < 64; parts++) {
     let s = q - 1;
     if (line[s - 1] === ")") break;
     while (s > 0 && isWord(line[s - 1])) s--;
@@ -1324,6 +1354,9 @@ class Workspace {
 
   // Best-effort type of `a`, `a.b`, `a.b()` at a position (locals, params, fields, returns).
   typeOfExpr(file, pos, expr, depth = 0) {
+    // (no type for an expression past 1000 characters: it is reworked once a bracket
+    // level, and asked for once per word of a line, so a long line cost its square)
+    if (expr.length > 1000) return "";
     // strings to "", call arguments to (), so the dots left separate members
     let e = expr.trim().replace(/"(?:[^"\\]|\\.)*"/g, '""');
     let type = "";
@@ -1641,29 +1674,46 @@ class Workspace {
     const raws = splitLines(text), masked = splitLines(mask(text)), out = [];
     const LITERAL = /^(?:-?\d[\d_]*(?:\.\d+)?(?:[eE][-+]?\d+)?|0[xXbBoO]\w+|r?"(?:[^"\\]|\\.)*"|r?"{3}[\s\S]*|'(?:[^'\\]|\\.)+'|true|false|null)$/;
     const NOT_CALLS = new Set([...KEYWORDS, "print", "println", "str", "assert", "assertEq", "panic", "typename", "nameof", "sizeof", "reflect", "env"]);
+    // (a literal is tested only up to 4096 characters: nested calls on a long line
+    // made every argument span the rest of it)
+    const literal = (raw, a, b) => b - a <= 4096 && LITERAL.test(raw.slice(a, b).trim());
     for (let i = Math.max(0, from); i <= Math.min(to, masked.length - 1); i++) {
       const m = masked[i], raw = raws[i];
-      for (const c of m.matchAll(/([A-Za-z_]\w*)\s*(?:::<[^>]*>)?\s*\(/g)) {
-        if (NOT_CALLS.has(c[1]) || /\bfn\s+$/.test(m.slice(0, c.index))) continue;     // keywords, builtins, declarations
+      // every bracket's close and top-level commas, in one pass (strings are blanked
+      // in the masked line): scanning on from each call was the square of the line
+      const closeOf = new Map(), commasOf = new Map(), stack = [];
+      for (let k = 0; k < m.length; k++) {
+        const ch = m[k];
+        if (ch === "(" || ch === "[" || ch === "{") { stack.push(k); commasOf.set(k, []); }
+        else if (ch === ")" || ch === "]" || ch === "}") { if (stack.length) closeOf.set(stack.pop(), k); }
+        else if (ch === "," && stack.length) commasOf.get(stack[stack.length - 1]).push(k);
+      }
+      // (from the start of a word only, one \s* run: tried inside long words and runs
+      // of spaces, the pattern cost the square of the line)
+      for (const c of m.matchAll(/(?<!\w)([A-Za-z_]\w*)\s*(?:::<[^>]*>\s*)?\(/g)) {
+        if (NOT_CALLS.has(c[1])) continue;                                          // keywords, builtins
+        let back = c.index;
+        while (back > 0 && /\s/.test(m[back - 1])) back--;
+        if (back < c.index && m.slice(Math.max(0, back - 2), back) === "fn" && !/\w/.test(m[back - 3] || "")) continue;   // declarations
         const open = c.index + c[0].length - 1;
-        // the arguments, split at top-level commas (strings are blanked in the masked line)
+        // the arguments, split at top-level commas
+        const close = closeOf.has(open) ? closeOf.get(open) : -1;
+        if (close < 0) continue;
         const args = [];
-        let depth = 0, start = open + 1, close = -1;
-        for (let k = open + 1; k < m.length && close < 0; k++) {
-          const ch = m[k];
-          if ("([{".includes(ch)) depth++;
-          else if (")]}".includes(ch)) { if (depth-- === 0) { args.push([start, k]); close = k; } }
-          else if (ch === "," && depth === 0) { args.push([start, k]); start = k + 1; }
-        }
-        if (close < 0 || !args.some(([a, b]) => LITERAL.test(raw.slice(a, b).trim()))) continue;
+        let start = open + 1;
+        for (const k of commasOf.get(open)) { args.push([start, k]); start = k + 1; }
+        args.push([start, close]);
+        if (!args.some(([a, b]) => literal(raw, a, b))) continue;
         const sig = this.signature(file, { line: i, character: open + 1 });
         if (!sig || !sig.signatures.length) continue;
         const n = args.filter(([a, b]) => raw.slice(a, b).trim()).length;
         const pick = sig.signatures.find((s) => s.parameters.length === n) ||
                      sig.signatures.find((s) => s.parameters.length >= n) || sig.signatures[0];
         args.forEach(([a, b], k) => {
-          const arg = raw.slice(a, b), p = pick.parameters[k];
-          if (!p || !LITERAL.test(arg.trim()) || /^\s*\w+\s*:(?!:)/.test(arg)) return;
+          const p = pick.parameters[k];
+          if (!p || !literal(raw, a, b)) return;
+          const arg = raw.slice(a, b);
+          if (/^\s*\w+\s*:(?!:)/.test(arg)) return;
           const name = p.label.split(":")[0].replace(/^\.\.\./, "").trim();
           if (!/^[A-Za-z_]\w*$/.test(name)) return;
           out.push({ position: { line: i, character: a + (arg.length - arg.trimStart().length) }, label: name + ":", kind: 2 });
@@ -1684,7 +1734,9 @@ class Workspace {
   // Completion items at a position.
   completion(file, pos) {
     const text = this.text(file) || "";
-    const lineText = (splitLines(text)[pos.line] || "").slice(0, pos.character);
+    // (the last 2000 characters before the cursor: every pattern below reads the end
+    // of the text, and unanchored ones cost the square of a long line)
+    const lineText = (splitLines(text)[pos.line] || "").slice(Math.max(0, pos.character - 2000), pos.character);
     const items = [];
     const seen = new Set();
     const push = (label, kind, detail, doc, insert) => {
@@ -1733,7 +1785,10 @@ class Workspace {
       return items;
     }
     // casts: `expr as <cursor>` offers the types the value converts to
-    m = /((?:[A-Za-z_]\w*|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|\)|\])(?:[\w.()\[\]"]*))\s+as\s+(\w*)$/.exec(lineText);
+    // (on the line's last 256 characters only: the pattern is unanchored, and a long
+    // word cost the cube of its length here)
+    m = /\sas\s+\w*$/.test(lineText.slice(-64)) &&
+        /((?:[A-Za-z_]\w*|"(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|\)|\])(?:[\w.()\[\]"]*))\s+as\s+(\w*)$/.exec(lineText.slice(-256));
     if (m) {
       for (const c of this.conversions(file, pos, m[1])) push(c.type, 7, c.detail, c.doc);
       return items;

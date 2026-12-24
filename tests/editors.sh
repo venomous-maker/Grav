@@ -446,4 +446,21 @@ node -e 'const p = require(process.argv[1]); const s = p.contributes.configurati
   process.exit(s.scope === "machine" && u.includes("grav.compilerPath") ? 0 : 1)' "$(pwd)/editors/vscode/package.json" \
   || fail "VS Code: grav.compilerPath can be set by a workspace"
 grep -q 'globalValue' editors/vscode/extension.js || fail "VS Code: the compiler path is read from workspace settings"
+# A long line costs about its length: overlapping patterns made one 3 KB line freeze the
+# server (issue #116). Each shape, 100,000 characters long, parsed and asked about.
+r="$(node -e 'const idx = require(process.argv[1]);
+  const ws = new idx.Workspace({ compiler: "/nonexistent/grav" }), file = "/nonexistent/long.grav", slow = [];
+  const shapes = [["let a:", " ", "x"], ["const a:", " ", "("], ["fn operator", " ", "x"], ["fn a() ->", " ", "="], ["class A<", " ", "x"],
+    ["type A", " ", "x"], ["let a = x as", " ", "{"], ["", "a", ""], ["", "a.", ""], ["", "a(", ""], ["import ", "import ", ""]];
+  for (const [p, f, s] of shapes) {
+    const line = p + f.repeat(Math.ceil(100000 / f.length)) + s, text = `fn main() {\n  ${line}\n}\n${line}\n`;
+    const t = Date.now();
+    idx.parseFile(text, file);
+    ws.setDoc(file, text);
+    for (const ch of [3, line.length + 2]) for (const r of ["hover", "completion", "signature", "definition"]) ws[r](file, { line: 1, character: ch });
+    ws.inlayHints(file);
+    if (Date.now() - t > 3000) slow.push(`${JSON.stringify(p + f)}: ${Date.now() - t} ms`);
+  }
+  console.log(slow.join("; "));' "$INDEX" 2>&1)"
+[ -z "$r" ] || fail "long lines are slow in the index: $r"
 echo "editors: ok"

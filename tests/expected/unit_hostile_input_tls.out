@@ -1,0 +1,4 @@
+running 2 tests
+  ok    a TLS stream that ends without close_notify is an error, unless the context allows it (issue #115)
+  ok    a server does not mind clients that drop the connection between requests
+result: 2 passed, 0 failed

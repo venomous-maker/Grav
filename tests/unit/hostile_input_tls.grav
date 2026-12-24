@@ -1,0 +1,67 @@
+// A TLS stream cut on the way, with no close_notify, must not read as a whole one
+// (issue #115). The server here drops the TCP connection under its TLS session.
+import "std"
+import "std/net"
+
+// Shuts the socket under the TLS session: the peer sees an end with no close_notify.
+fn cut(c: TcpStream) { let h = c.handle(); %{ shutdown(((GravSock*)h)->fd, SHUT_RDWR); %}; }
+
+// One https response that ends at the connection's close: whole (close_notify) or cut.
+fn serveOnce(ctx: TlsContext, whole: bool) -> TcpListener {
+    let l = TcpListener.bind("127.0.0.1", 0)
+    Thread.spawn("tls-cut", fn() {
+        let c = l.accept()
+        try {
+            Tls.startServer(c, ctx)
+            c.setTimeoutMs(5000)
+            while (c.readLine() != "") {}
+            c.write("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nVERSION=2.0\n")
+            if (whole) { c.write("SIG=ok\nEND\n") } else { cut(c) }
+        } catch (e: Exception) {}           // (the client side reports what matters)
+        c.close()
+    })
+    return l
+}
+
+fn fetch(port: int, tls: TlsContext) -> string {
+    try { return Str.replace(new HttpClient().withTls(tls).get("https://localhost:${port}/").body(), "\n", "|") }
+    catch (e: NetError) { return "NetError: " + e.message() }
+}
+
+test "a TLS stream that ends without close_notify is an error, unless the context allows it (issue #115)" {
+    if (!Tls.available()) { return }
+    let ctx = TlsContext.selfSigned("localhost")
+    let trust = TlsContext.client().trustPem(ctx.certificatePem())
+    let l = serveOnce(ctx, true)
+    assertEq(fetch(l.port(), trust), "VERSION=2.0|SIG=ok|END|")
+    l.close()
+    l = serveOnce(ctx, false)
+    let got = fetch(l.port(), trust)
+    l.close()
+    assert(Str.startsWith(got, "NetError: read failed: TLS read: the connection ended without TLS close_notify"), got)
+    assertEq(trust.allowsUncleanClose(), false)
+    let lax = TlsContext.client().trustPem(ctx.certificatePem()).allowUncleanClose(true)
+    l = serveOnce(ctx, false)
+    assertEq(fetch(l.port(), lax), "VERSION=2.0|")
+    l.close()
+}
+
+test "a server does not mind clients that drop the connection between requests" {
+    if (!Tls.available()) { return }
+    let ctx = TlsContext.selfSigned("localhost")
+    let trust = TlsContext.client().trustPem(ctx.certificatePem())
+    let s = new HttpServer()
+    s.get("/x", fn(req: HttpRequest) => HttpResponse.text("ok"))
+    s.startTls(0, ctx)
+    for (i in 0..3) {
+        let c = Tls.connect("localhost", s.port(), trust, 5000)
+        c.write("GET /x HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        assertEq(c.readLine(), "HTTP/1.1 200 OK")
+        cut(c)
+        c.close()
+    }
+    let cl = new HttpClient().withTls(trust)
+    for (i in 0..3) { assertEq(cl.get("https://localhost:${s.port()}/x").body(), "ok") }
+    cl.close()
+    s.stop()
+}

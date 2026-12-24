@@ -58,12 +58,15 @@ namespace std.net {
         int (*tlsRead)(struct GravSock*, char*, int);         /* > 0 bytes, 0 end, -1 error */
         int (*tlsWrite)(struct GravSock*, const char*, int);  /* bytes written, or -1 */
         void (*tlsClose)(struct GravSock*);
+        void (*tlsEndWrite)(struct GravSock*);                /* sends close_notify (a half close) */
+        int tlsNotified;                                      /* close_notify went out */
         int (*tlsPending)(struct GravSock*);                  /* decrypted bytes not yet read */
         void* tlsAccepting;                                   /* SSL* while a step-by-step server handshake runs */
         char tlsVersion[16];
         int tlsResumed;                                       /* the handshake resumed an earlier session */
         char tlsKey[300];                                     /* "host:port" for the client session cache */
         char err[256];                                        /* a TLS failure's reason, else "" */
+        int tlsLaxEof;                                        /* an end without close_notify is a clean end */
         unsigned char alpnOffer[64]; int alpnOfferLen;        /* the protocols a client handshake offers (ALPN) */
         void* ctx; void* ctxWaker;                            /* GravCtx* bounding reads and writes (setContext) */
         int ctxEnded;                                         /* an operation failed because the context was cancelled */
@@ -656,8 +659,13 @@ namespace std.net {
         }
         // The local port of this connection.
         public fn localPort() -> int { return %{ grav_sock_port(((GravSock*)self->s)->fd) %} as int; }
-        // Stop sending (the peer sees end of input) but keep reading.
-        public fn shutdownWrite() { %{ shutdown(((GravSock*)self->s)->fd, SHUT_WR); %}; }
+        // Stop sending (the peer sees end of input) but keep reading. Over TLS it sends
+        // close_notify first, so the peer sees a clean end rather than a cut one.
+        public fn shutdownWrite() {
+            %{ GravSock* gs = (GravSock*)self->s;
+               if (gs->tls && gs->tlsEndWrite) gs->tlsEndWrite(gs);
+               shutdown(gs->fd, SHUT_WR); %};
+        }
         // Closes the connection (a second close does nothing).
         public fn close() {
             if (self.closed) { return; }

@@ -12,6 +12,35 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Added
+
+- `TlsContext.allowUncleanClose(true)` takes an end without TLS's close_notify as a
+  clean end, for old peers that close so (see Security).
+
+### Changed
+
+- `TcpStream.shutdownWrite()` over TLS sends close_notify before half-closing, so
+  the peer sees a clean end.
+
+### Security
+
+Fixes to two reports by @Steiner-254:
+
+- TLS no longer takes a connection that ends without close_notify as a clean end
+  (OpenSSL's `SSL_OP_IGNORE_UNEXPECTED_EOF` was set on every context). Reading then
+  throws `NetError`, so an attacker on the path who cuts an https response that ends
+  at the close (`Connection: close`, no length) or a raw TLS stream read to its end
+  cannot hand over a shortened document as a whole one (#115). Responses framed by
+  a length, chunks or HTTP/2 are read to their end as before, and a server is not
+  bothered by clients that drop the connection between requests.
+- The editor tooling (the language server, the VS Code extension and the Neovim
+  bundle) handles a long line in time about its length: overlapping patterns made a
+  3 KB `let a: …` line cost seconds and a 6 KB one minutes, freezing the server and
+  VS Code's extension host for a project that held one (#116). Every pattern the
+  index runs on a line was checked with lines of 100,000 characters of many shapes
+  (declarations, `fn operator`, return types, casts, member chains, nested calls),
+  and `tests/editors.sh` keeps those under a time limit.
+
 ## 1.22.0 (2026-12-24)
 
 ### Added

@@ -199,17 +199,40 @@ namespace std.net {
     }
 
     /* ---- reading and writing through a session (GravSock hooks) ---- */
+    /* The connection ended with no close_notify: an attacker on the path, or a box
+       that closes early, can cut a stream so; only close_notify says it is whole.
+       An error (what came may be cut short) unless the context allows it. */
+    static int grav_tls_cut(GravSock* s, const char* what) {
+        s->eof = 1;
+        if (s->tlsLaxEof) return 0;
+        snprintf(s->err, sizeof s->err, "TLS %s: the connection ended without TLS close_notify, so what came may be cut short "
+                 "(TlsContext.allowUncleanClose accepts such peers)", what);
+        errno = EPROTO;
+        return -1;
+    }
+    #define GRAV_SSL_R_UNEXPECTED_EOF 294                       /* SSL_R_UNEXPECTED_EOF_WHILE_READING (OpenSSL 3) */
     static int grav_tls_io_failed(GravSock* s, int r, const char* what) {
         int e = grav_ssl.SSL_get_error(s->tls, r);
         if (e == GRAV_SSL_ZERO_RETURN) return 0;
         if (e == GRAV_SSL_SYSCALL || e == GRAV_SSL_WANT_READ || e == GRAV_SSL_WANT_WRITE) {
             if (errno == EINTR) return 1;                       /* retry */
             if (errno == EAGAIN || errno == EWOULDBLOCK) { s->timedOut = 1; return -1; }
-            if (e == GRAV_SSL_SYSCALL && errno == 0) return 0;  /* the peer closed without close_notify */
+            if (e == GRAV_SSL_SYSCALL && errno == 0) { grav_ssl.ERR_clear_error(); return grav_tls_cut(s, what); }  /* (OpenSSL 1.1) */
             if (e != GRAV_SSL_SYSCALL) return 1;
             return -1;
         }
-        const char* m = grav_ssl_errors("TLS protocol error");
+        /* (OpenSSL 3 reports the same end as an error with its own reason) */
+        char line[512] = "", one[256];
+        int cut = 0;
+        unsigned long q;
+        while ((q = grav_ssl.ERR_get_error()) != 0) {
+            if ((q & 0x7FFFFF) == GRAV_SSL_R_UNEXPECTED_EOF) cut = 1;
+            grav_ssl.ERR_error_string_n(q, one, sizeof one);
+            if (line[0]) strncat(line, "; ", sizeof line - strlen(line) - 1);
+            strncat(line, one, sizeof line - strlen(line) - 1);
+        }
+        if (cut) return grav_tls_cut(s, what);
+        const char* m = grav_net_copy(line[0] ? line : "TLS protocol error");
         snprintf(s->err, sizeof s->err, "TLS %s: %s", what, m);
         grav_str_release(m);
         errno = EPROTO;
@@ -238,10 +261,17 @@ namespace std.net {
         }
     }
     static int grav_tls_pending(GravSock* s) { return s->tls ? grav_ssl.SSL_pending(s->tls) : 0; }
+    /* Sends close_notify and stays readable (TLS 1.3 lets the peer go on sending). */
+    static void grav_tls_end_write(GravSock* s) {
+        if (!s->tls || s->tlsNotified) return;
+        grav_ssl.SSL_shutdown(s->tls);
+        grav_ssl.ERR_clear_error();
+        s->tlsNotified = 1;
+    }
     static void grav_tls_close(GravSock* s) {
         if (s->tlsAccepting) { grav_ssl.SSL_free(s->tlsAccepting); s->tlsAccepting = 0; }
         if (!s->tls) return;
-        grav_ssl.SSL_shutdown(s->tls);                          /* close_notify; no waiting for the reply */
+        if (!s->tlsNotified) grav_ssl.SSL_shutdown(s->tls);     /* close_notify; no waiting for the reply */
         grav_ssl.SSL_free(s->tls);
         s->tls = 0;
     }
@@ -252,7 +282,6 @@ namespace std.net {
     #define GRAV_TLS_CTRL_SET_MIN_PROTO 123
     #define GRAV_TLS_CTRL_SET_HOSTNAME 55
     #define GRAV_TLS1_2 0x0303
-    #define GRAV_TLS_OP_IGNORE_UNEXPECTED_EOF (1ULL << 7)
     #define GRAV_NID_SUBJECT_ALT_NAME 85
 
     /* ---- client session cache: resumed handshakes skip the key exchange and
@@ -315,7 +344,8 @@ namespace std.net {
         void* ctx = grav_ssl.SSL_CTX_new(server ? grav_ssl.TLS_server_method() : grav_ssl.TLS_client_method());
         if (!ctx) { *err = grav_ssl_errors("cannot create a TLS context"); return 0; }
         grav_ssl.SSL_CTX_ctrl(ctx, GRAV_TLS_CTRL_SET_MIN_PROTO, GRAV_TLS1_2, 0);
-        if (grav_ssl.SSL_CTX_set_options) grav_ssl.SSL_CTX_set_options(ctx, GRAV_TLS_OP_IGNORE_UNEXPECTED_EOF);
+        /* (not SSL_OP_IGNORE_UNEXPECTED_EOF: an end without close_notify must stay
+           visible, see grav_tls_cut) */
         if (!server) {
             grav_ssl.SSL_CTX_set_verify(ctx, verify ? GRAV_TLS_VERIFY_PEER : 0, 0);
             if (verify) grav_ssl.SSL_CTX_set_default_verify_paths(ctx);
@@ -427,7 +457,7 @@ namespace std.net {
         s->tls = ssl;
         s->tlsRead = grav_tls_read;
         s->tlsWrite = grav_tls_write;
-        s->tlsClose = grav_tls_close;
+        s->tlsClose = grav_tls_close; s->tlsEndWrite = grav_tls_end_write;
         s->tlsPending = grav_tls_pending;
         snprintf(s->tlsVersion, sizeof s->tlsVersion, "%s", grav_ssl.SSL_get_version(ssl));
     }
@@ -510,7 +540,7 @@ namespace std.net {
             }
             grav_ssl.SSL_set_fd(ssl, s->fd);
             s->tlsAccepting = ssl;
-            s->tlsClose = grav_tls_close;
+            s->tlsClose = grav_tls_close; s->tlsEndWrite = grav_tls_end_write;
             s->tlsKey[0] = 0;
             s->tlsResumed = 0;
         }
@@ -570,6 +600,7 @@ namespace std.net {
         private certText: string
         private keyText: string
         private resume: bool
+        private laxEof: bool
 
         // Use the static constructors (client, server, selfSigned, ...).
         constructor(server: bool, verify: bool) {
@@ -581,9 +612,18 @@ namespace std.net {
             self.certText = "";
             self.keyText = "";
             self.resume = !server;
+            self.laxEof = false;
         }
         destructor() { %{ if (self->ctx) { grav_tls_forget(self->ctx); grav_ssl.SSL_CTX_free(self->ctx); } %}; }
 
+        // Accepts a peer that ends the connection without TLS's close_notify as having
+        // ended cleanly (on: some old servers do). Off by default: such an end is a
+        // NetError on reading, since without close_notify a stream cut on the way
+        // looks whole (an https body that ends at close, a raw stream read to its
+        // end). Returns this context.
+        public fn allowUncleanClose(on: bool) -> TlsContext { self.laxEof = on; return self; }
+        // Whether allowUncleanClose is on.
+        public fn allowsUncleanClose() -> bool { return self.laxEof; }
         // A client context that checks servers against the system's trusted
         // certificate authorities and their host names (what browsers do).
         static fn client() -> TlsContext { return new TlsContext(false, true); }
@@ -727,12 +767,19 @@ namespace std.net {
             if (c == null) { throw new NetError(err); }
             if (ctx != null && ctx.isServer()) { throw new StateError("startClient needs a client context"); }
             Tls.handshake(conn, c, false, host, ctx == null || ctx.resumesSessions());
+            Tls.markLax(conn, ctx);
+        }
+        private static fn markLax(conn: TcpStream, ctx: TlsContext) {
+            let s = conn.handle();
+            let lax = ctx != null && ctx.allowsUncleanClose();
+            %{ ((GravSock*)s)->tlsLaxEof = lax; %};
         }
         // Answers a client's TLS handshake on an accepted stream with the server
         // context's certificate.
         static fn startServer(conn: TcpStream, ctx: TlsContext) {
             if (!ctx.isServer()) { throw new StateError("startServer needs a server context (TlsContext.server)"); }
             Tls.handshake(conn, ctx.handle(), true, "", false);
+            Tls.markLax(conn, ctx);
         }
         // One step of answering a client's handshake without waiting for the
         // client: true once it is done, false while the client has more to send
@@ -746,6 +793,7 @@ namespace std.net {
                 let why = %{ grav_net_take_err((GravSock*)s) %} as string;
                 throw new NetError(why + " (" + conn.peerAddress() + ")");
             }
+            if (r == 1) { Tls.markLax(conn, ctx); }
             return r == 1;
         }
         private static fn handshake(conn: TcpStream, ctx: byte*, server: bool, host: string, resume: bool) {

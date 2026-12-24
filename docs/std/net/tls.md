@@ -67,6 +67,12 @@ true
   all use this module.
 - **Protocols:** TLS 1.2 and 1.3; older versions are refused. Timeouts set with
   `setTimeoutMs` apply to the handshake and to every read and write.
+- **The end of a stream** is TLS's `close_notify`. A connection that ends without
+  it was cut, perhaps on the way, so reading then throws `NetError` ("the
+  connection ended without TLS close_notify") rather than reporting a clean end:
+  an https body that ends at the close, or a raw stream read to its end, cannot be
+  shortened unseen. `close()` and `shutdownWrite()` send it. For an old peer that
+  closes without it, `ctx.allowUncleanClose(true)` takes such an end as clean.
 - **Without OpenSSL** (libssl 3 or 1.1), `Tls.available()` is false,
   `Tls.unavailableReason()` says why, and TLS calls throw `NetError`.
 
@@ -102,6 +108,8 @@ One context can be shared by any number of connections and threads.
 
 **Methods**
 
+- `fn allowUncleanClose(on: bool) -> TlsContext` — Accepts a peer that ends the connection without TLS's close_notify as having ended cleanly (on: some old servers do). Off by default: such an end is a NetError on reading, since without close_notify a stream cut on the way looks whole (an https body that ends at close, a raw stream read to its end). Returns this context.
+- `fn allowsUncleanClose() -> bool` — Whether allowUncleanClose is on.
 - `fn trustPem(pem: string) -> TlsContext` — Also trusts the certificate(s) in PEM text (a private CA, or a self-signed server); returns this context.
 - `fn trustFile(path: string) -> TlsContext` — Also trusts the certificate(s) in a PEM file; returns this context.
 - `fn certificatePem() -> string` — The certificate a server context presents, as PEM ("" for a client context).
