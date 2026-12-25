@@ -12,6 +12,65 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Added
+
+- `File.readIfOwned()`: the contents of a regular file of this user, checked and read
+  on one open file, or `null` (see Security).
+- `HttpServer.allowEncodedSlashes(true)`: a path may hold `%2F`/`%5C`, as data inside
+  its segment (see Security). `HttpRequest.hasEncodedSlash()` says whether it did.
+
+### Changed
+
+- The HTTP server answers 400 to a method that is not all capital letters (`get`,
+  `Delete`, `M-SEARCH`), and to a path with `%2F` or `%5C` unless
+  `allowEncodedSlashes(true)`. `req.method` is the method as sent.
+- While `Array.sortBy` (and `List.sortBy`, `sorted`) sorts, the array looks empty to
+  the comparator, as in CPython. A comparator that adds to it gets `StateError`: what it
+  added is dropped and the elements stay. A comparator that throws leaves the array as
+  it was.
+- `Array.removeWhere` asks `pred` about every element before removing any, and throws
+  `StateError` if `pred` changed the array.
+- `Str.indent` builds its result in one allocation (about 7× faster) and throws
+  `ValueError` past 256 MB.
+- `Locale.of` keeps at most 256 tags; spellings of one tag (`en_us`, `EN-US`) share it.
+- `Channel` capacity is at most 2^30. A capacity whose memory cannot be had throws
+  `ValueError` (`Array`, `reserve`, `Deque`, `Channel`) instead of ending the process.
+
+### Security
+
+Fixes to reports by @Steiner-254:
+
+- The HTTP server upper-cased the method, so `delete /account/7` ran the `DELETE`
+  handler past an edge that denies `DELETE` by name (methods are case-sensitive,
+  RFC 9110). A method that is not all capital letters is now refused with 400 (#118).
+- The request path was decoded before it was split, so `/admin%2fsecret` and
+  `/pub/..%2fadmin%2fsecret` routed to `/admin/secret` past an edge that keeps `%2F`
+  opaque. A path with an encoded slash or backslash is now refused with 400, as Tomcat
+  and Spring do; with `allowEncodedSlashes(true)` it is split first and each segment
+  decoded after, so `%2F` is data in its segment and never part of `..` removal, and
+  `serveDir` answers 404 for it (#119).
+- A capacity taken from a request (`new Array<int>(n)`, `reserve`, `Channel(n)`) whose
+  byte count passed the int range wrapped to a small block that writes then ran past:
+  2^30 + 4 four-byte elements got 16 bytes. Sizes are now computed in 64 bits, in
+  `Array`, `Deque`, `Channel` and `StringBuilder` (#121).
+- `forEach`, `map`, `filter`, `any`, `maxBy`, `partition`, `join` and the other `Array`
+  helpers (and so `List` and `Set`), and `Deque.forEach`, read the length again at each
+  step and hold the element while the callback runs, as `for (x in a)` does: a callback
+  that emptied or shrank the array made the loop use freed elements, ending a server
+  from one request (#122).
+- `Array.sortBy` takes the array's buffer for the sort, so a comparator cannot reach
+  it: one that grew or cleared the array made the sorter use freed memory (#124). No
+  copy is made, so a sort costs the same time and memory as before.
+- `Str.indent` cost lines × prefix length with a copy per line: a 48 KB request with a
+  long prefix made 576 MB. It is now one pass and one allocation, refused past 256 MB
+  (#120).
+- `Locale.of` kept every distinct tag forever, so a new `Accept-Language` per request
+  filled memory. It keeps at most 256 (#123).
+- `File.isOwned()` is a check on a path, and a file read after it could be swapped in a
+  shared folder without the sticky bit. The new `File.readIfOwned()` opens the file once
+  (never through a link, never waiting on a pipe), checks that open file and reads it;
+  the docs' example uses it (#117).
+
 ## 1.23.0 (2026-12-24)
 
 ### Added

@@ -50,9 +50,15 @@ namespace std.io {
         return r;
     }
 
+    static GravBytes grav_file_read_from(FILE* f);
     static GravBytes grav_file_read_bytes(const char* path) {
         GravBytes out; out.data = 0; out.len = 0;
         FILE* f = fopen(path, "rbe"); if (!f) return out;
+        return grav_file_read_from(f);
+    }
+    /* Reads f to its end and closes it. */
+    static GravBytes grav_file_read_from(FILE* f) {
+        GravBytes out; out.data = 0; out.len = 0;
         size_t cap = 4096, n = 0; unsigned char* b = (unsigned char*)malloc(cap + 1);
         for (;;) {                                  /* works for pipes and /proc files too */
             size_t got = fread(b + n, 1, cap - n, f); n += got;
@@ -114,6 +120,26 @@ namespace std.io {
     static int grav_file_is_owned(const char* path) {
         struct stat st;
         return lstat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid();
+    }
+    /* The contents of `path` if, as opened, it is a regular file owned by this user:
+       one open (never through a link, never waiting on a pipe), the check on that
+       descriptor, the read from it, so nothing can be swapped in between (issue #117).
+       *state: 0 read, 1 not such a file (or missing), 2 a read error. */
+    static const char* grav_file_read_owned(const char* path, int* state) {
+        int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) { *state = (errno == ENOENT || errno == ELOOP || errno == ENXIO) ? 1 : 2; return ""; }
+        struct stat st;
+        if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_uid != geteuid()) { close(fd); *state = 1; return ""; }
+        fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) & ~O_NONBLOCK);
+        FILE* f = fdopen(fd, "rb");
+        if (!f) { close(fd); *state = 2; return ""; }
+        GravBytes b = grav_file_read_from(f);
+        if (!b.data) { *state = 2; return ""; }
+        char* r = grav_str_new((size_t)b.len);
+        memcpy(r, b.data, (size_t)b.len + 1);
+        free(b.data);
+        *state = 0;
+        return r;
     }
     /* The descriptor of `path`, held with an exclusive lock: -1 another process holds it,
        -2 it cannot be opened (a folder that cannot be written, a link). */
@@ -231,9 +257,21 @@ namespace std.io {
         }
         // replace, with the usual bits for a file only this user reads (0o600).
         public fn replace(data: string) -> bool { return self.replace(data, 0o600); }
-        // Whether it is a regular file (not a link to one) owned by this process's user: before
-        // trusting what is in a file kept where others can write, such as the temporary folder.
+        // Whether it is a regular file (not a link to one) owned by this process's user. A
+        // check alone: where others can write and delete, as in a shared folder without the
+        // sticky bit, the file can be swapped before a later read. To read it, readIfOwned.
         public fn isOwned() -> bool { return %{ grav_file_is_owned(self->path) %} as bool; }
+        // The contents, if the file is a regular file (not a link) owned by this process's
+        // user; null if it is missing or is not. The check and the read are on one open
+        // file, so nothing can be swapped in between: for files kept where others can write,
+        // such as the temporary folder. IOError when it is such a file but cannot be read.
+        public fn readIfOwned() -> string? {
+            let state = 0
+            let text = %{ grav_file_read_owned(self->path, &state) %} as string
+            if (state == 1) { return null }
+            if (state == 2) { self.readFailed() }
+            return text
+        }
         // Adds a line (with "\n") at the end of the file; whether it worked.
         public fn writeLine(line: string) -> bool { return self.append(line + "\n"); }
         // Adds a line (with "\n") at the end of the file; whether it worked.

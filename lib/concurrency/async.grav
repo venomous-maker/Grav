@@ -140,10 +140,14 @@ namespace std.concurrency {
         private closed: bool
         private h: byte*
 
+        // A channel holding up to `capacity` values (at most 2^30) before send waits.
         constructor(capacity: int) {
+            // (head + count stays inside an int up to 2^30; calloc multiplies in size_t:
+            // an int product wrapped to a small block, issue #121)
+            if (capacity > 1073741824) { throw new ValueError("Channel capacity ${capacity} is over 1073741824"); }
             self.cap = capacity < 1 ? 1 : capacity;
-            let bytes = self.cap * sizeof(T);
-            self.buf = %{ (void*)calloc(1, (size_t)bytes) %} as T*;
+            self.buf = %{ (void*)calloc((size_t)self->cap, sizeof(*self->buf)) %} as T*;
+            if (self.buf == null) { throw new ValueError("Channel: no memory for ${capacity} values"); }
             self.head = 0;
             self.count = 0;
             self.closed = false;

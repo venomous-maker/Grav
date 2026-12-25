@@ -1,0 +1,117 @@
+// Request lines a proxy in front reads another way than a router that folds them:
+// methods not in capital letters (issue #118) and encoded slashes in the path (#119).
+import "std"
+import "std/net"
+
+// The status and body of the answer to one raw request.
+fn ask(s: HttpServer, line: string, headers: string = "") -> string {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.write(line + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n" + headers + "\r\n")
+    let all = t.readAll()
+    t.close()
+    let body = Str.indexOf(all, "\r\n\r\n")
+    return all[9..12] + " " + (body >= 0 ? all[body + 4..] : "")
+}
+// The same, its head arriving in two parts.
+fn askSlowly(s: HttpServer, line: string) -> string {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.write(line[..3])
+    Time.sleepMs(30)
+    t.write(line[3..] + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
+    let all = t.readAll()
+    t.close()
+    return all[9..12]
+}
+
+test "a method not all in capital letters is refused (issue #118)" {
+    let ran = new AtomicInt(0)
+    let s = new HttpServer()
+    s.delete("/x", fn(req: HttpRequest) -> HttpResponse { ran.increment(); return HttpResponse.text("deleted by " + req.method) })
+    s.get("/x", fn(req: HttpRequest) => HttpResponse.text("got"))
+    s.route("purge", "/x", fn(req: HttpRequest) => HttpResponse.text(req.method))   // (registration still folds case)
+    s.any("/any", fn(req: HttpRequest) -> HttpResponse { ran.increment(); return HttpResponse.text(req.method) })
+    s.start(0)
+    for (m in ["delete", "Delete", "DELETe", "dELETE"]) {
+        assertEq(ask(s, m + " /x"), "400 not a valid method (capital letters only): " + m)
+        assertEq(askSlowly(s, m + " /x"), "400")
+    }
+    assertEq(ask(s, "Get /x"), "400 not a valid method (capital letters only): Get")
+    for (m in ["get", "G3T", "GET_", "G\xc3\x89T", "[GET", "@GET"]) { assert(Str.startsWith(ask(s, m + " /any"), "400 "), m) }
+    assert(Str.startsWith(ask(s, " /any"), "400 "))                     // no method at all
+    assertEq(ran.get(), 0)
+    assertEq(ask(s, "DELETE /x"), "200 deleted by DELETE")
+    assertEq(ask(s, "GET /x"), "200 got")
+    assertEq(ask(s, "PURGE /x"), "200 PURGE")
+    assertEq(ran.get(), 1)
+    s.stop()
+}
+
+fn site(ran: AtomicInt) -> HttpServer {
+    let s = new HttpServer()
+    s.get("/admin/secret", fn(req: HttpRequest) -> HttpResponse { ran.increment(); return HttpResponse.text("ADMIN") })
+    s.get("/files/:name", fn(req: HttpRequest) => HttpResponse.text("file [" + req.param("name") + "] " + req.path))
+    s.get("/pub/:a", fn(req: HttpRequest) => HttpResponse.text("pub [" + req.param("a") + "]"))
+    s.get("/pub/:a/:b", fn(req: HttpRequest) => HttpResponse.text("pub2 [" + req.param("a") + "] [" + req.param("b") + "]"))
+    s.get("/one/:a", fn(req: HttpRequest) => HttpResponse.text(req.path + " [" + req.param("a") + "]"))
+    return s
+}
+
+test "an encoded slash or backslash in the path is refused (issue #119)" {
+    let ran = new AtomicInt(0)
+    let s = site(ran)
+    s.start(0)
+    for (p in ["/admin%2fsecret", "/admin%2Fsecret", "/pub/..%2fadmin%2fsecret", "/x%2f..%2fadmin%2fsecret", "/pub/%2e%2e%2fadmin/secret",
+               "%2fadmin/secret", "/a%5cb", "/a%5Cb", "/%61%2fb", "/admin%2fsecret?q=1"]) {
+        assertEq(ask(s, "GET " + p), "400 the path has an encoded slash or backslash")
+        assertEq(ask(s, "GET " + p, "X-Fold : a\r\n")[..3], "400")
+        assertEq(askSlowly(s, "GET " + p), "400")
+    }
+    assertEq(ran.get(), 0)
+    // other escapes, and encoded slashes in the query, are ordinary
+    assertEq(ask(s, "GET /one/caf%C3%A9"), "200 /one/café [café]")
+    assertEq(ask(s, "GET /one/a%20b"), "200 /one/a b [a b]")
+    assertEq(ask(s, "GET /one/a%252Fb"), "200 /one/a%2Fb [a%2Fb]")      // (decoded once: a "%", then "2Fb")
+    assertEq(ask(s, "GET /one/100%"), "200 /one/100% [100%]")
+    assertEq(ask(s, "GET /one/a?to=%2Fhome%5C"), "200 /one/a [a]")
+    assertEq(ask(s, "GET /%61dmin/x/%2e%2e/secret"), "200 ADMIN")
+    s.stop()
+}
+
+test "allowEncodedSlashes: an encoded slash is data in its segment (issue #119)" {
+    let ran = new AtomicInt(0)
+    let gated = new AtomicInt(0)
+    let dir = Path.combine(Dir.temp(), "grav_http9_${Time.nowMs()}")
+    Dir.create(Path.combine(dir, "private"))
+    new File(Path.combine(dir, "private/f.txt")).write("FILE")
+    let s = site(ran).allowEncodedSlashes(true)
+    s.use(fn(req: HttpRequest) -> HttpResponse {
+        if (req.path == "/old/a%2Fb") { req.path = "/one/moved" }           // (a rewritten path is the one routed)
+        if (Str.startsWith(req.path, "/static/private/")) { gated.increment(); return HttpResponse.text(403, "gate") }
+        return null
+    })
+    s.serveDir("/static", dir)
+    s.start(0)
+    assertEq(ask(s, "GET /files/a%2Fb"), "200 file [a/b] /files/a%2Fb")
+    assertEq(ask(s, "GET /files/a%2fb%20c"), "200 file [a/b c] /files/a%2Fb c")
+    assertEq(ask(s, "GET /files/a%5cb"), "200 file [a\\b] /files/a\\b")
+    assertEq(ask(s, "GET /files/%2F"), "200 file [/] /files/%2F")
+    assertEq(ask(s, "GET /pub/..%2fadmin%2fsecret"), "200 pub [../admin/secret]")
+    assertEq(ask(s, "GET /pub/a%2fb/c"), "200 pub2 [a/b] [c]")
+    for (p in ["/admin%2fsecret", "/x%2f..%2fadmin%2fsecret", "%2fadmin/secret", "/%2e%2e%2fadmin%2fsecret"]) {
+        assertEq(ask(s, "GET " + p)[..3], "404")
+    }
+    assertEq(ran.get(), 0)
+    // real dot segments still resolve around one, encoded or not
+    assertEq(ask(s, "GET /pub/a%2Fb/../../files//./c%2Fd"), "200 file [c/d] /files/c%2Fd")
+    assertEq(ask(s, "GET /q%2Fr/%2e%2e/admin/secret"), "200 ADMIN")
+    assertEq(ask(s, "GET /old/a%2Fb"), "200 /one/moved [moved]")
+    // serveDir makes no path of one, so it slips past no check on req.path
+    assertEq(ask(s, "GET /static/private/f.txt"), "403 gate")
+    assertEq(ask(s, "GET /static/private%2Ff.txt")[..3], "404")
+    assertEq(ask(s, "GET /static/..%2f..%2fetc/passwd")[..3], "404")
+    assertEq(gated.get(), 1)
+    assertEq(ask(s, "GET /one/caf%C3%A9"), "200 /one/café [café]")
+    assertEq(ask(s, "delete /admin%2fsecret")[..3], "400")
+    s.stop()
+    Dir.removeAll(dir)
+}

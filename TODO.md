@@ -53,10 +53,11 @@ overloading, `weak`, traits, generics, tuples, raw strings.
       the implementation.
 - [ ] **Pipeline operator `|>`** (proposal) — `x |> f |> g` for left-to-right
       call chaining. Needs precedence/placeholder design.
-- [ ] **Multiline / block string literals** (proposal) — a triple-delimited or
-      indented string form with defined indentation stripping.
-- [ ] **`match` ergonomics** (proposal) — confirm guard clauses, binding
-      patterns, and exhaustiveness checking are all covered; fill any gaps.
+- [x] **Multiline / block string literals** — present: `"""…"""` (shared
+      indentation removed) and raw `r"""…"""`, in `docs/reference/syntax.md`.
+- [ ] **`match` ergonomics** (proposal) — guard clauses are present, and a
+      `match` on an enum that misses a case is an error; confirm binding patterns
+      and fill any gaps.
 - [ ] **Destructuring in more positions** (proposal) — audit where tuple/struct
       destructuring is allowed (`let`, params, `for`, `match`) and close gaps.
 

@@ -54,7 +54,7 @@ few
   Swahili (`sw`), French, German, Spanish, Portuguese (BR and PT), Italian, Dutch,
   Russian, Japanese and Chinese. A tag is written `en-KE`, `en_KE` or `en`; an unknown
   region falls back to its language, and an unknown language to `en-US`.
-  `Locale.of` makes each locale once and shares it.
+  `Locale.of` makes each locale once and shares it (up to 256 tags; more are made each time).
 - **Numbers**: `number(x)` (up to 3 decimals, trailing zeros dropped), `number(x, 2)`
   (exactly 2), `integer(n)`, `percent(ratio)`, `bytes(n)` (`1.5 MB`; `bytes(n, true)`
   for `KiB` units), and `parseNumber("1.234,5")` to read one back. Rounding is half away
@@ -88,7 +88,7 @@ How one locale writes numbers, money, dates and plurals.
 
 **Static members**
 
-- `static fn of(tag: string) -> Locale` — The locale for a BCP 47 tag ("en-KE", "fr", "pt_BR"); made once and shared.
+- `static fn of(tag: string) -> Locale` — The locale for a BCP 47 tag ("en-KE", "fr", "pt_BR"); made once and shared. Spellings of one tag ("en_us", "EN-US") share it. The first 256 different tags are kept; any after that is made each time, so tags taken from requests (Accept-Language) cannot fill memory (issue #123).
 - `static fn languages() -> Array<string>` — The languages with data of their own.
 - `static fn currencyDigits(code: string) -> int` — The decimals a currency is written with (ISO 4217).
 - `static fn symbolOf(code: string, region: string = "") -> string` — A currency's symbol ($, €, KSh), or the code when there is no well-known one.

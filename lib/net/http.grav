@@ -83,6 +83,21 @@ namespace std.net {
         for (; *s; s++) if ((unsigned char)*s <= 32 || *s == 127) return 1;
         return 0;
     }
+    /* Whether m[0..n) is a method as a server takes it: capital letters only, at
+       least one (methods are case-sensitive: RFC 9110 9.1). */
+    static int grav_http_is_method(const char* m, size_t n) {
+        for (size_t i = 0; i < n; i++) if (m[i] < 'A' || m[i] > 'Z') return 0;
+        return n > 0;
+    }
+    /* Whether a path has an escaped slash or backslash (%2F, %5C). */
+    static int grav_http_escaped_slash(const char* s) {
+        while ((s = strchr(s, '%')) != 0) {
+            s++;
+            if (s[0] == '2' && (s[1] == 'F' || s[1] == 'f')) return 1;
+            if (s[0] == '5' && (s[1] == 'C' || s[1] == 'c')) return 1;
+        }
+        return 0;
+    }
     /* Whether the comma-separated `value` has `token` as one of its items
        (trimmed, ignoring case). */
     static int grav_http_has_token(const char* value, const char* token) {
@@ -552,7 +567,9 @@ namespace std.net {
         // "GET", "POST", ... (upper case).
         public method: string
         public target: string                 // as sent: "/users/7?x=1"
-        public path: string                   // decoded path without the query: "/users/7"
+        // The decoded path without the query: "/users/7". An encoded slash stays "%2F"
+        // here, as it separates nothing (see HttpServer.allowEncodedSlashes).
+        public path: string
         // "HTTP/1.1" or "HTTP/1.0".
         public version: string
         // The request headers.
@@ -569,6 +586,8 @@ namespace std.net {
         private ctx: Context                  // made when context() is first called
         private ctxParent: byte*              // the server's context (its handle: no reference counted)
         private ctxTimeoutMs: int
+        private slashSegs: Array<string>      // the decoded segments of a path with an encoded slash, else null
+        private slashPath: string             // the `path` they belong to
 
         // `p` with empty, "." and ".." segments resolved ("//api/./x/../y" is "/api/y"; ".."
         // stops at the root): the path middleware checks is then the path the router
@@ -596,7 +615,11 @@ namespace std.net {
             self.scheme = "http";
             let q = Str.indexOf(target, "?");
             let raw = q >= 0 ? target[..q] : target;
-            self.path = HttpRequest.normalPath(Str.contains(raw, "%") ? Url.decodePath(raw) : raw);   // (only escapes change in decoding)
+            self.slashSegs = null;
+            self.slashPath = "";
+            if (!Str.contains(raw, "%")) { self.path = HttpRequest.normalPath(raw); }   // (only escapes change in decoding)
+            else if (%{ grav_http_escaped_slash(raw) %} as bool) { self.splitThenDecode(raw); }
+            else { self.path = HttpRequest.normalPath(Url.decodePath(raw)); }
             self.queryText = q >= 0 ? target[q + 1..] : "";
             self.queryMap = null;
             self.params = null;                                                  // made when a route captures one
@@ -604,6 +627,32 @@ namespace std.net {
             self.ctx = null;
             self.ctxParent = null;
             self.ctxTimeoutMs = 0;
+        }
+        // The path of a target with an encoded slash or backslash: split on its real
+        // slashes, then each segment decoded, so an encoded one is data in a segment
+        // and takes no part in resolving "." and "..".
+        private fn splitThenDecode(raw: string) {
+            let segs = new Array<string>();
+            let shown = new Array<string>();
+            let tail = false;                                                    // ends in "/", "." or ".."
+            for (part in Str.split(raw, "/")) {
+                let seg = Url.decodePath(part);
+                tail = seg == "" || seg == "." || seg == "..";
+                if (seg == "..") { if (!segs.isEmpty()) { segs.pop(); shown.pop(); } continue; }
+                if (tail) { continue; }
+                segs.push(seg);
+                shown.push(Str.replace(seg, "/", "%2F"));
+            }
+            self.path = "/" + Str.join(shown, "/") + (tail && !segs.isEmpty() ? "/" : "");
+            self.slashSegs = segs;
+            self.slashPath = self.path;
+        }
+        // Whether the path was sent with an encoded slash or backslash (%2F, %5C).
+        public fn hasEncodedSlash() -> bool { return self.slashSegs != null; }
+        // For HttpServer: the decoded segments to route by when the path has an encoded
+        // slash; null when `path` split on "/" gives them (also once middleware changed it).
+        public fn encodedSegments() -> Array<string> {
+            return self.slashSegs != null && self.path == self.slashPath ? self.slashSegs : null;
         }
         // This request's Context: it ends when the server cancels its requests
         // (stopAndWait, after its grace period) and, with the server's

@@ -71,7 +71,7 @@ Output:
 - `fn operator[](i: int) -> T` — `d[i]`: the element at index i from the front.
 - `fn operator[]=(i: int, item: T)` — `d[i] = v`: replaces the element at index i.
 - `fn contains(item: T) -> bool` — Whether some element equals `item`.
-- `fn forEach(f: fn(T))` — Calls f on each element, front to back.
+- `fn forEach(f: fn(T))` — Calls f on each element, front to back. (the length read again and each element held while f runs: f may change the deque, issue #122)
 - `fn toString() -> string` — As text: [1, 2, 3] (strings in quotes).
 - `fn toArray() -> Array<T>` — The elements as a new Array, front to back.
 - `fn filter(keep: fn(T) -> bool) -> Deque<T>` — A new Deque of the elements f holds for.

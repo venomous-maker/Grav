@@ -36,7 +36,6 @@ import "http.grav"
 namespace std.net {
 
     %{
-    #include <ctype.h>
     #include <strings.h>
     #include <unistd.h>
     #include <sys/resource.h>
@@ -155,7 +154,8 @@ namespace std.net {
             if (c < 0x20 || c == 0x7f) return -1;
             if (c == ' ') { if (!sp1) sp1 = q; else if (!sp2) sp2 = q; else return -1; }
         }
-        if (!sp2 || sp1 == p || sp2 == sp1 + 1 || le - (sp2 + 1) < 7 || memcmp(sp2 + 1, "HTTP/1.", 7) != 0) return -1;
+        if (!sp1 || !grav_http_is_method(p, (size_t)(sp1 - p))) return -1;
+        if (!sp2 || sp2 == sp1 + 1 || le - (sp2 + 1) < 7 || memcmp(sp2 + 1, "HTTP/1.", 7) != 0) return -1;
         int* o = grav_http_offs;
         o[0] = (int)(p - base); o[1] = (int)(sp1 - p);
         o[2] = (int)(sp1 + 1 - base); o[3] = (int)(sp2 - sp1 - 1);
@@ -185,9 +185,8 @@ namespace std.net {
         return n;
     }
     /* Piece k of the head just taken apart, as a string: words and names that
-       are common come back as shared constants (no copy); a method is in upper
-       case, as the general reader gives it. */
-    static const char* grav_http_piece(GravSock* s, int k, int upper) {
+       are common come back as shared constants (no copy). */
+    static const char* grav_http_piece(GravSock* s, int k) {
         const char* p = s->buf + s->pos + grav_http_offs[2 * k];
         int n = grav_http_offs[2 * k + 1];
         #define GRAV_HTTP_W(s) { s, sizeof s - 1 }
@@ -201,19 +200,12 @@ namespace std.net {
             GRAV_HTTP_W("Transfer-Encoding"), GRAV_HTTP_W("If-None-Match"), GRAV_HTTP_W("Range"),
             GRAV_HTTP_W("keep-alive"), GRAV_HTTP_W("close"), GRAV_HTTP_W("*/*") };
         #undef GRAV_HTTP_W
-        char tmp[32];
-        const char* w = p;
-        if (upper && n < (int)sizeof tmp) {
-            for (int i = 0; i < n; i++) tmp[i] = (char)toupper((unsigned char)p[i]);
-            w = tmp;
-        }
         if (n < 20)
             for (size_t c = 0; c < sizeof common / sizeof common[0]; c++)
-                if (common[c].n == n && memcmp(common[c].s, w, (size_t)n) == 0) return common[c].s;
+                if (common[c].n == n && memcmp(common[c].s, p, (size_t)n) == 0) return common[c].s;
         char* out = grav_str_alloc((size_t)n + 1);
         if (!out) abort();
-        if (upper) for (int i = 0; i < n; i++) out[i] = (char)toupper((unsigned char)p[i]);
-        else memcpy(out, p, (size_t)n);
+        memcpy(out, p, (size_t)n);
         out[n] = 0;
         return out;
     }
@@ -558,6 +550,7 @@ namespace std.net {
         private log: bool
         private logLock: Mutex
         private tls: TlsContext
+        private slashesAllowed: bool              // allowEncodedSlashes
         private corsPolicy: Cors
         private notFoundHandler: fn(HttpRequest) -> HttpResponse
         private errorHandler: fn(HttpRequest, string) -> HttpResponse
@@ -623,6 +616,7 @@ namespace std.net {
             self.log = false;
             self.logLock = new Mutex();
             self.tls = null;
+            self.slashesAllowed = false;
             self.corsPolicy = null;
             self.notFoundHandler = null;
             self.errorHandler = null;
@@ -698,6 +692,7 @@ namespace std.net {
         public fn serveDir(prefix: string, dir: string) -> HttpServer {
             let base = Str.endsWith(prefix, "/") ? prefix : prefix + "/";
             return self.get(base + "*", fn(req: HttpRequest) -> HttpResponse {
+                if (req.hasEncodedSlash()) { return HttpResponse.notFound(); }   // (no file name has a slash)
                 let rest = req.param("*");
                 for (seg in Str.split(rest, "/")) { if (seg == ".." || Str.contains(seg, "\\")) { return HttpResponse.notFound(); } }
                 let path = rest == "" ? dir : Path.combine(dir, rest);
@@ -713,6 +708,13 @@ namespace std.net {
         // for clients that accept it (Accept-Encoding: zstd, br or gzip; see
         // encodings); returns this server.
         public fn compress(on: bool) -> HttpServer { self.compressMinBytes = on ? 1024 : 0; return self; }
+        // Whether a path may hold an encoded slash or backslash (%2F, %5C); returns this
+        // server. Off (the default), such a request is answered 400. On, the path is
+        // split on its real slashes and each segment decoded afterwards: an encoded
+        // slash is part of its segment, so "/files/a%2Fb" matches "/files/:name" with
+        // the parameter "a/b" (check it before using it as a file name), and req.path
+        // shows it as "%2F". serveDir answers 404 for one.
+        public fn allowEncodedSlashes(on: bool) -> HttpServer { self.slashesAllowed = on; return self; }
         // Print one line per request ("GET /path -> 200 (1.2 ms)").
         public fn logRequests(on: bool) -> HttpServer { self.log = on; return self; }
         // Whether a panic in a handler is answered with a 500 instead of stopping the server (on by default).
@@ -1238,9 +1240,13 @@ namespace std.net {
                 if (parts.size() != 3 || !Str.startsWith(parts.get(2), "HTTP/1.") || %{ grav_http_has_ctl(parts->data[0]) || grav_http_has_ctl(parts->data[1]) || grav_http_has_ctl(parts->data[2]) %} as bool) {
                     throw new NetError("malformed request line: " + Str.truncate(line, 80));
                 }
-                req = new HttpRequest(Str.upper(parts.get(0)), parts.get(1), parts.get(2));
+                if (!(%{ grav_http_is_method(parts->data[0], strlen(parts->data[0])) %} as bool)) {
+                    throw new NetError("not a valid method (capital letters only): " + Str.truncate(parts.get(0), 40));
+                }
+                req = new HttpRequest(parts.get(0), parts.get(1), parts.get(2));
                 Http.readHeaders(conn, req.headers, true);
             }
+            if (!self.slashesAllowed && req.hasEncodedSlash()) { throw new NetError("the path has an encoded slash or backslash"); }
             Http.checkFraming(req.headers);
             Http.checkHost(req.headers, req.version == "HTTP/1.1");
             if (Str.equalsIgnoreCase(req.headers.get("Expect"), "100-continue")) {
@@ -1259,12 +1265,12 @@ namespace std.net {
             let h = conn.handle();
             let n = %{ grav_http_parse_head((GravSock*)h, 200, 16384) %} as int;
             if (n < 0) { return null; }
-            let req = new HttpRequest(%{ grav_http_piece((GravSock*)h, 0, 1) %} as string,
-                                      %{ grav_http_piece((GravSock*)h, 1, 0) %} as string,
-                                      %{ grav_http_piece((GravSock*)h, 2, 0) %} as string);
+            let req = new HttpRequest(%{ grav_http_piece((GravSock*)h, 0) %} as string,
+                                      %{ grav_http_piece((GravSock*)h, 1) %} as string,
+                                      %{ grav_http_piece((GravSock*)h, 2) %} as string);
             for (i in 0..n) {
                 let k = 3 + 2 * i;
-                req.headers.add(%{ grav_http_piece((GravSock*)h, k, 0) %} as string, %{ grav_http_piece((GravSock*)h, k + 1, 0) %} as string);
+                req.headers.add(%{ grav_http_piece((GravSock*)h, k) %} as string, %{ grav_http_piece((GravSock*)h, k + 1) %} as string);
             }
             %{ ((GravSock*)h)->pos += grav_http_head_len; %};
             return req;
@@ -1295,7 +1301,8 @@ namespace std.net {
                     return self.failed(req, e.describe());
                 }
             }
-            let segs = Route.split(req.path);
+            let segs = req.encodedSegments();                 // (null but for a path with an encoded slash)
+            if (segs == null) { segs = Route.split(req.path); }
             let pathMatched = false;
             for (r in self.routes) {
                 if (!r.matches(segs, null)) { continue; }

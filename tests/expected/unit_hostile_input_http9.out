@@ -1,0 +1,5 @@
+running 3 tests
+  ok    a method not all in capital letters is refused (issue #118)
+  ok    an encoded slash or backslash in the path is refused (issue #119)
+  ok    allowEncodedSlashes: an encoded slash is data in its segment (issue #119)
+result: 3 passed, 0 failed

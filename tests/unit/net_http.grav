@@ -548,7 +548,7 @@ test "unusual requests: case, spacing, folding and bad lines" {
         let cut = Str.indexOf(all, "\r\n\r\n")
         return all[..Str.indexOf(all, "\r\n")] + " | " + all[cut + 4..]
     }
-    assertEq(ask("get /show/%41%2Fb HTTP/1.1\r\nHost: x\r\n\r\n"), "HTTP/1.1 200 OK | GET /show/A/b [Host]=[x] keep=true")
+    assertEq(ask("GET /show/%41/b HTTP/1.1\r\nHost: x\r\n\r\n"), "HTTP/1.1 200 OK | GET /show/A/b [Host]=[x] keep=true")
     assertEq(ask("GET /show/a HTTP/1.1\r\nHost: x\r\nX-A:  spaced value \r\nX-T:\ttabbed\t\r\n\r\n"),
              "HTTP/1.1 200 OK | GET /show/a [Host]=[x] [X-A]=[spaced value] [X-T]=[tabbed] keep=true")
     assertEq(ask("\r\n\r\nGET /show/a HTTP/1.1\r\nHost: x\r\n\r\n"), "HTTP/1.1 200 OK | GET /show/a [Host]=[x] keep=true")

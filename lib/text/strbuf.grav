@@ -13,13 +13,17 @@ namespace std.text {
     #include <stdio.h>
     #include <stdlib.h>
     #include <string.h>
-    static unsigned char* grav_sb_grow(unsigned char* buf, int* cap, int need) {
+    /* (in 64 bits: past 1 GiB an int doubling wrapped, and a length sum past the int
+       range read as "no room needed", issue #121) */
+    static unsigned char* grav_sb_grow(unsigned char* buf, int* cap, long long need) {
+        if (need < 0 || need >= 2147483647LL) { fprintf(stderr, "panic: StringBuilder past 2 GB\n"); exit(1); }
         if (need + 1 <= *cap) return buf;
-        int nc = *cap < 32 ? 32 : *cap;
+        long long nc = *cap < 32 ? 32 : *cap;
         while (nc < need + 1) nc *= 2;
+        if (nc > 2147483647LL) nc = 2147483647LL;
         unsigned char* nb = (unsigned char*)realloc(buf, (size_t)nc);
         if (!nb) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
-        *cap = nc;
+        *cap = (int)nc;
         return nb;
     }
     static const char* grav_sb_g(double f) { static _Thread_local char b[48]; return grav_dtoa(f, b); }
@@ -42,7 +46,7 @@ namespace std.text {
 
         // Appends raw bytes (the core every other append funnels through).
         private fn put(s: string, n: int) {
-            %{ self->buf = grav_sb_grow(self->buf, &self->cap, self->len + n);
+            %{ self->buf = grav_sb_grow(self->buf, &self->cap, (long long)self->len + n);
                memcpy(self->buf + self->len, s, (size_t)n);
                self->len += n;
                self->buf[self->len] = 0; %};
@@ -59,7 +63,7 @@ namespace std.text {
                unsigned long long u = n < 0 ? 0ULL - (unsigned long long)n : (unsigned long long)n;
                do { d[k++] = (char)('0' + (int)(u % 10)); u /= 10; } while (u);
                if (n < 0) d[k++] = '-';
-               self->buf = grav_sb_grow(self->buf, &self->cap, self->len + k);
+               self->buf = grav_sb_grow(self->buf, &self->cap, (long long)self->len + k);
                while (k) self->buf[self->len++] = (unsigned char)d[--k];
                self->buf[self->len] = 0; %};
             return self;
@@ -76,7 +80,7 @@ namespace std.text {
         public fn insert(at: int, s: string) -> StringBuilder {
             let n = %{ (int)strlen(s) %} as int;
             let pos = at < 0 ? 0 : (at > self.len ? self.len : at);
-            %{ self->buf = grav_sb_grow(self->buf, &self->cap, self->len + n);
+            %{ self->buf = grav_sb_grow(self->buf, &self->cap, (long long)self->len + n);
                memmove(self->buf + pos + n, self->buf + pos, (size_t)(self->len - pos));
                memcpy(self->buf + pos, s, (size_t)n);
                self->len += n; self->buf[self->len] = 0; %};
@@ -88,10 +92,10 @@ namespace std.text {
             return self;
         }
         // Pre-allocates room for `n` more bytes.
-        public fn reserve(n: int) { %{ self->buf = grav_sb_grow(self->buf, &self->cap, self->len + n); %}; }
+        public fn reserve(n: int) { %{ self->buf = grav_sb_grow(self->buf, &self->cap, (long long)self->len + n); %}; }
         // Appends one byte (e.g. 10 for a newline, 65 for 'A').
         public fn appendChar(c: int) -> StringBuilder {
-            %{ self->buf = grav_sb_grow(self->buf, &self->cap, self->len + 1);
+            %{ self->buf = grav_sb_grow(self->buf, &self->cap, (long long)self->len + 1);
                self->buf[self->len++] = (unsigned char)c;
                self->buf[self->len] = 0; %};
             return self;

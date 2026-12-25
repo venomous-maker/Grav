@@ -195,7 +195,7 @@ Output:
 - `static fn after(s: string, sep: string) -> string` — The text after the first `sep`, or "" when it does not contain one.
 - `static fn truncate(s: string, max: int) -> string` — At most `max` characters, ending in "…" when it was cut.
 - `static fn wrap(s: string, width: int) -> Array<string>` — The words of `s` re-flowed into lines of at most `width` characters (a longer word gets a line of its own).
-- `static fn indent(s: string, prefix: string) -> string` — Each line of `s` prefixed with `prefix`.
+- `static fn indent(s: string, prefix: string) -> string` — Each line of `s` prefixed with `prefix`. A result over 256 MB throws ValueError: its size is the lines times the prefix, so a long prefix from a request could cost thousands of times the request (issue #120).
 - `static fn identifierWords(s: string) -> Array<string>` — The words of an identifier or phrase: "parseHTTPRequest", "parse_http request" and "parse-http" all split into lowercase words.
 - `static fn toSnakeCase(s: string) -> string` — snake_case: "parseHttpRequest" -> "parse_http_request".
 - `static fn toKebabCase(s: string) -> string` — kebab-case: "parseHttpRequest" -> "parse-http-request".

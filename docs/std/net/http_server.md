@@ -64,6 +64,14 @@ https://app.example
   continue); `after(f)` runs after the handler and may change the response.
   `req.path` is decoded and normalized first (`//`, `.` and `..` resolved, so
   `//admin/./x` is `/admin/x`): what middleware checks is what the router matches.
+- `allowEncodedSlashes(true)` accepts paths with an encoded slash or backslash
+  (`%2F`, `%5C`), which are otherwise refused (below). The path is then split on
+  its real slashes first and each segment decoded afterwards, so an encoded slash
+  is data in one segment, never a separator nor part of a `..`: `/files/a%2Fb`
+  matches `/files/:name` with `req.param("name")` being `a/b`, and
+  `/admin%2Fsecret` is not `/admin/secret`. Such a parameter may be `../x`: check
+  it before making a file path of it. In `req.path` the slash stays `%2F`; `*`
+  gives the decoded segments joined with `/`; `serveDir` answers 404.
 - `serveDir("/static", "public")` serves a folder, with ETags and ranges.
 - `upgrade(path, handler)` hands the connection over for other protocols
   ([`WebSocket.route`](websocket.md) uses it).
@@ -76,7 +84,11 @@ is not just digits; `Content-Length` together with `Transfer-Encoding`; a transf
 coding other than `chunked`; white space before a header's colon; lines that end in a
 bare LF; chunks longer than their size; and more than one `Host` header, or one
 that is not a host name or address and an optional port (`req.host()` and `req.url()`
-then name the server the client asked for). A body over `maxBodyBytes` gets 413,
+then name the server the client asked for). So is a method that is not all capital
+letters (`delete` is not `DELETE`: methods are case-sensitive, and a proxy's rule
+for one does not cover the other), and, unless `allowEncodedSlashes(true)` is set,
+a path with an encoded slash or backslash (`%2F`, `%5C`), which a proxy may take for
+part of a segment. A body over `maxBodyBytes` gets 413,
 and a line over 16 KB 431.
 
 ## Browsers and caches
@@ -303,6 +315,7 @@ An HTTP/1.1 server with a router.
 - `fn corsPolicyOrNull() -> Cors` — The policy set with cors(), or null.
 - `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` (with "..") get 404. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
 - `fn compress(on: bool) -> HttpServer` — Compresses text, JSON and other compressible responses of 1 KiB or more for clients that accept it (Accept-Encoding: zstd, br or gzip; see encodings); returns this server.
+- `fn allowEncodedSlashes(on: bool) -> HttpServer` — Whether a path may hold an encoded slash or backslash (%2F, %5C); returns this server. Off (the default), such a request is answered 400. On, the path is split on its real slashes and each segment decoded afterwards: an encoded slash is part of its segment, so "/files/a%2Fb" matches "/files/:name" with the parameter "a/b" (check it before using it as a file name), and req.path shows it as "%2F". serveDir answers 404 for one.
 - `fn logRequests(on: bool) -> HttpServer` — Print one line per request ("GET /path -> 200 (1.2 ms)").
 - `fn withPanicRecovery(on: bool) -> HttpServer` — Whether a panic in a handler is answered with a 500 instead of stopping the server (on by default).
 - `fn listen(host: string, port: int)` — Serve on host:port, blocking until stop().

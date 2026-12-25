@@ -287,7 +287,7 @@ An incoming request (server side).
 
 - `method: string` — "GET", "POST", ... (upper case).
 - `target: string                 // as sent: "/users/7?x=1"` — as sent: "/users/7?x=1"
-- `path: string                   // decoded path without the query: "/users/7"` — decoded path without the query: "/users/7"
+- `path: string` — The decoded path without the query: "/users/7". An encoded slash stays "%2F" here, as it separates nothing (see HttpServer.allowEncodedSlashes).
 - `version: string` — "HTTP/1.1" or "HTTP/1.0".
 - `headers: Headers` — The request headers.
 - `bodyBytes: Bytes` — The body as sent.
@@ -296,6 +296,8 @@ An incoming request (server side).
 
 **Methods**
 
+- `fn hasEncodedSlash() -> bool` — Whether the path was sent with an encoded slash or backslash (%2F, %5C).
+- `fn encodedSegments() -> Array<string>` — For HttpServer: the decoded segments to route by when the path has an encoded slash; null when `path` split on "/" gives them (also once middleware changed it).
 - `fn context() -> Context` — This request's Context: it ends when the server cancels its requests (stopAndWait, after its grace period) and, with the server's requestTimeoutMs set, that long after it is first asked for. Pass it to the waits the handler does (queries, outgoing requests, channels). Made on first use: a request that never asks costs nothing.
 - `fn bindContext(parent: byte*, timeoutMs: int)` — For HttpServer: the context its requests' contexts are children of.
 - `fn header(name: string) -> string` — The value of header `name` ("" when absent).

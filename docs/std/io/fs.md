@@ -74,8 +74,10 @@ read failed: true
   cached token: `f.replace(data)` writes a new file beside it (0o600, or
   `f.replace(data, mode)`) and renames it over the old one, so a reader sees the
   old contents or the new, never part; it never follows a link or reuses a file
-  that was there. `f.isOwned()` says whether it is a regular file of this user
-  before you trust it (the temporary folder is everybody's). `FileLock.acquire(path,
+  that was there. `f.readIfOwned()` reads it only if it is a regular file of this
+  user, checked on the file it opened, so nothing can be swapped in between (the
+  temporary folder is everybody's); `null` otherwise. (`f.isOwned()` is the check
+  alone, for when nothing is read after it.) `FileLock.acquire(path,
   10000)` lets one process at a time past: `null` when the wait runs out, and at
   once when the lock file cannot be opened.
 - Paths are plain strings; [`Path`](path.md) builds and takes them apart.
@@ -84,7 +86,8 @@ read failed: true
 let lock = FileLock.acquire(Dir.temp() + "/app-token.lock", 10000)
 try {
     let f = new File(Dir.temp() + "/app-token.json")
-    if (!f.isOwned()) { f.replace(fetchToken()) }
+    let token = f.readIfOwned()
+    if (token == null) { f.replace(fetchToken()) }
 } finally { if (lock != null) { lock!.release() } }
 ```
 
@@ -169,7 +172,8 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn setMode(mode: int) -> bool` — Sets the file's permission bits (0o600, 0o644...); whether it worked.
 - `fn replace(data: string, mode: int) -> bool` — Replaces the contents whole, with permission bits `mode` (0o600: only this user) from the start: written to a new file beside it, then renamed over it, so another process reading it at the same moment sees the old contents or the new, never part. Never follows a link, never reuses a file that was there; whether it worked.
 - `fn replace(data: string) -> bool` — replace, with the usual bits for a file only this user reads (0o600).
-- `fn isOwned() -> bool` — Whether it is a regular file (not a link to one) owned by this process's user: before trusting what is in a file kept where others can write, such as the temporary folder.
+- `fn isOwned() -> bool` — Whether it is a regular file (not a link to one) owned by this process's user. A check alone: where others can write and delete, as in a shared folder without the sticky bit, the file can be swapped before a later read. To read it, readIfOwned.
+- `fn readIfOwned() -> string?` — The contents, if the file is a regular file (not a link) owned by this process's user; null if it is missing or is not. The check and the read are on one open file, so nothing can be swapped in between: for files kept where others can write, such as the temporary folder. IOError when it is such a file but cannot be read.
 - `fn writeLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn appendLine(line: string) -> bool` — Adds a line (with "\n") at the end of the file; whether it worked.
 - `fn readLines() -> Array<string>` — Lines of the file (handles \n and \r\n); IOError when it cannot be read.

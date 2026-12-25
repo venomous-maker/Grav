@@ -130,6 +130,28 @@ namespace std.text {
         *b = e;
         return 1;
     }
+    /* Str.indent in two passes over the lines (as Str.lines splits them) and one
+       allocation; NULL when the result would pass GRAV_INDENT_MAX bytes. */
+    #define GRAV_INDENT_MAX 268435456LL
+    static const char* grav_str_indent(const char* s, const char* prefix) {
+        long long n = (long long)grav_str_len(s), pl = (long long)grav_str_len(prefix);
+        long long pos = 0, a = 0, b = 0, lines = 0, bytes = 0;
+        while (grav_str_next_piece(s, n, "", 2, &pos, &a, &b)) { lines++; bytes += b - a; }
+        if (lines == 0) return grav_str_piece("", 0);
+        long long total = bytes + lines * pl + (lines - 1);
+        if (total > GRAV_INDENT_MAX) return 0;
+        char* r = grav_str_alloc((size_t)total + 1);
+        char* w = r;
+        pos = 0;
+        long long k = 0;
+        while (grav_str_next_piece(s, n, "", 2, &pos, &a, &b)) {
+            if (k++) *w++ = '\n';
+            memcpy(w, prefix, (size_t)pl); w += pl;
+            memcpy(w, s + a, (size_t)(b - a)); w += b - a;
+        }
+        *w = 0;
+        return r;
+    }
     static const char* grav_str_reverse(const char* s) {
         size_t n = grav_str_len(s); char* r = grav_str_alloc(n + 1);
         for (size_t i = 0; i < n; i++) r[i] = s[n - 1 - i];
@@ -440,10 +462,13 @@ namespace std.text {
             return lines;
         }
         // Each line of `s` prefixed with `prefix`.
+        // A result over 256 MB throws ValueError: its size is the lines times the
+        // prefix, so a long prefix from a request could cost thousands of times
+        // the request (issue #120).
         static fn indent(s: string, prefix: string) -> string {
-            let lines = Str.lines(s);
-            for (i in 0..lines.size()) { lines[i] = prefix + lines[i]; }
-            return Str.join(lines, "\n");
+            let r = %{ grav_str_indent(s, prefix) %} as string?;
+            if (r == null) { throw new ValueError("Str.indent: the result would pass 256 MB (a ${prefix.length}-byte prefix on every line)"); }
+            return r;
         }
         // The words of an identifier or phrase: "parseHTTPRequest", "parse_http request"
         // and "parse-http" all split into lowercase words.

@@ -1,0 +1,8 @@
+running 6 tests
+  ok    a capacity whose byte count passes the int range is allocated in full or refused (issue #121)
+  ok    callback helpers survive a callback that empties or shrinks the array (issue #122)
+  ok    a sortBy comparator that changes the array gets StateError (issue #124)
+  ok    Str.indent builds once and refuses a result past 256 MB (issue #120)
+  ok    Locale.of shares spellings of one tag and keeps at most 256 (issue #123)
+  ok    File.readIfOwned checks and reads one open file (issue #117)
+result: 6 passed, 0 failed

@@ -1,0 +1,125 @@
+// Sizes and callbacks a request can steer: capacities whose byte count wrapped,
+// callbacks that change the list being walked or sorted, a prefix that multiplies
+// the output, locale tags without end, and a file swapped after its check
+// (issues #117 and #120 to #124).
+import "std"
+
+fn err(f: fn()) -> string { try { f() } catch (e: Exception) { return e.message() } return "no error" }
+
+class Sub {
+    public name: string
+    public inbox: Array<string> = new Array<string>()
+    constructor(name: string) { self.name = name }
+}
+fn names(a: Array<Sub>) -> string { let out = new Array<string>(); for (s in a) { out.push(s.name) }; return out.join(",") }
+fn subs(n: int) -> Array<Sub> { let a = new Array<Sub>(); for (i in 0..n) { a.push(new Sub("s${i}")) }; return a }
+
+test "a capacity whose byte count passes the int range is allocated in full or refused (issue #121)" {
+    let a = new Array<int>(1073741828)                 // 2^30 + 4: four bytes each wrapped to 16
+    for (i in 0..64) { a.push(i) }
+    assertEq(a.size(), 64)
+    assertEq(a[63], 63)
+    let b = new Array<long>()
+    b.reserve(536870914)                                // 2^29 + 2: eight bytes each
+    for (i in 0..64) { b.push(i as long) }
+    assertEq(b[63], 63 as long)
+    assert(Str.contains(err(fn() { new Channel<int>(1073741828) }), "is over 1073741824"))
+    let c = new Channel<int>(100)
+    for (i in 0..64) { c.send(i) }
+    assertEq(c.receive(), 0)
+}
+
+test "callback helpers survive a callback that empties or shrinks the array (issue #122)" {
+    let a = subs(3)
+    let delivered = 0
+    a.forEach(fn(s: Sub) { s.inbox.push("reset"); delivered += 1; a.clear(); assertEq(s.name, "s0") })
+    assertEq(delivered, 1)
+    a = subs(6)
+    assertEq(a.filter(fn(s: Sub) -> bool { a.pop(); return true }).size(), 3)
+    a = subs(6)
+    assertEq(a.map(fn(s: Sub) -> Sub { a.clear(); return s }).size(), 1)
+    a = subs(6)
+    assertEq(a.maxBy(fn(x: Sub, y: Sub) -> int { a.clear(); return 0 }).name, "s0")
+    a = subs(6)
+    assertEq(a.partition(fn(s: Sub) -> bool { a.clear(); return true }).first.size(), 1)
+    a = subs(6)
+    assertEq(a.any(fn(s: Sub) -> bool { a.removeAt(0); return false }), false)
+    a = subs(4)
+    assert(Str.contains(err(fn() { a.removeWhere(fn(s: Sub) -> bool { a.pop(); return true }) }), "changed while removeWhere"))
+    a = subs(6)
+    assertEq(a.removeWhere(fn(s: Sub) -> bool { return s.name == "s1" || s.name == "s4" }), 2)
+    assertEq(a.size(), 4)
+    let d = new Deque<Sub>()
+    for (s in subs(4)) { d.pushBack(s) }
+    let seen = 0
+    d.forEach(fn(s: Sub) { seen += 1; d.clear() })
+    assertEq(seen, 1)
+    let l = new List<Sub>()
+    for (s in subs(4)) { l.add(s) }
+    seen = 0
+    l.forEach(fn(s: Sub) { seen += 1; l.clear() })
+    assertEq(seen, 1)
+}
+
+test "a sortBy comparator that changes the array gets StateError (issue #124)" {
+    let a = subs(8)
+    assert(Str.contains(err(fn() { a.sortBy(fn(x: Sub, y: Sub) -> int { for (j in 0..300) { a.push(new Sub("more")) }; return 0 }) }),
+           "changed while it was being sorted"))
+    assertEq(a.size(), 8)                                // (what the comparator added is dropped)
+    // while it sorts the array looks empty: clearing it does nothing
+    a = subs(8)
+    let seen = -1
+    a.sortBy(fn(x: Sub, y: Sub) -> int { seen = a.size(); a.clear(); return Str.compare(x.name, y.name) })
+    assertEq(seen, 0)
+    assertEq(names(a), "s0,s1,s2,s3,s4,s5,s6,s7")
+    // a comparator that throws leaves the array as it was
+    a = subs(8)
+    assertEq(err(fn() { a.sortBy(fn(x: Sub, y: Sub) -> int { throw new ValueError("no") }) }), "no")
+    assertEq(names(a), "s0,s1,s2,s3,s4,s5,s6,s7")
+    // ordinary sorts
+    let n = new Array<int>()
+    for (v in [5, 3, 9, 1, 1, 8]) { n.push(v) }
+    n.sortBy(fn(x: int, y: int) -> int { return x - y })
+    assertEq(n.join(","), "1,1,3,5,8,9")
+    a = subs(5)
+    a.sortBy(fn(x: Sub, y: Sub) -> int { return Str.compare(y.name, x.name) })
+    assertEq(names(a), "s4,s3,s2,s1,s0")
+    assertEq(a.sorted(fn(x: Sub, y: Sub) -> int { return Str.compare(x.name, y.name) }).first().name, "s0")
+}
+
+test "Str.indent builds once and refuses a result past 256 MB (issue #120)" {
+    assertEq(Str.indent("a\nb", "> "), "> a\n> b")
+    assertEq(Str.indent("a\r\nb\r\n", "  "), "  a\n  b")
+    assertEq(Str.indent("\n\n", ""), "\n")
+    assertEq(Str.indent("", "> "), "")
+    assertEq(String.indent("x", "\t"), "\tx")
+    let t0 = Time.monotonicMs()
+    assert(Str.contains(err(fn() { Str.indent(Str.repeat("x\n", 24000), Str.repeat("p", 24000)) }), "would pass 256 MB"))
+    assert(Time.monotonicMs() - t0 < 1000)
+}
+
+test "Locale.of shares spellings of one tag and keeps at most 256 (issue #123)" {
+    let a = Locale.of("en-US")
+    assert(Locale.of("en_us") == a)
+    assert(Locale.of("EN-US") == a)
+    for (i in 0..1000) { Locale.of("en-${i}") }
+    assertEq(Locale.of("de_de").tag, "de-DE")
+    assertEq(Locale.of("fr-FR").language, "fr")
+    assert(Locale.of("en-US") == a)
+}
+
+test "File.readIfOwned checks and reads one open file (issue #117)" {
+    let dir = Dir.temp() + "/grav-owned-" + Hash.randomToken(6)
+    Dir.create(dir)
+    let f = new File(dir + "/token.json")
+    assertEq(f.readIfOwned(), null)
+    assert(f.replace("{\"t\": 1}"))
+    assertEq(f.readIfOwned(), "{\"t\": 1}")
+    // a link is never followed, even to a file of this user
+    let link = dir + "/link.json"
+    %{ symlink("token.json", link); %};
+    assertEq(new File(link).readIfOwned(), null)
+    // a folder is not a regular file
+    assertEq(new File(dir).readIfOwned(), null)
+    Dir.removeAll(dir)
+}

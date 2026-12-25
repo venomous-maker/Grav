@@ -126,14 +126,27 @@ namespace std.text {
         }
 
         // The locale for a BCP 47 tag ("en-KE", "fr", "pt_BR"); made once and shared.
+        // Spellings of one tag ("en_us", "EN-US") share it. The first 256 different
+        // tags are kept; any after that is made each time, so tags taken from requests
+        // (Accept-Language) cannot fill memory (issue #123).
         static fn of(tag: string) -> Locale {
             Locale.lock.lock();
             try {
-                if (Locale.cache.containsKey(tag)) { return Locale.cache.get(tag); }
-                let l = new Locale(tag);
-                Locale.cache.put(tag, l);
+                if (Locale.cache.containsKey(tag)) { return Locale.cache.get(tag); }      // (a tag as written: the usual case)
+                let key = Locale.normalTag(tag);
+                let l = Locale.cache.containsKey(key) ? Locale.cache.get(key) : new Locale(tag);
+                // (the spelling as written too, so it is found at once next time; both
+                // count toward the 256)
+                if (Locale.cache.size() < 256) { Locale.cache.put(key, l); }
+                if (tag != key && Locale.cache.size() < 256) { Locale.cache.put(tag, l); }
                 return l;
             } finally { Locale.lock.unlock(); }
+        }
+        // The tag as the constructor writes it: language in lower case, region in upper.
+        private static fn normalTag(tag: string) -> string {
+            let t = Str.replace(Str.trim(tag), "_", "-");
+            let dash = Str.indexOf(t, "-");
+            return dash < 0 ? Str.lower(t) : Str.lower(t[..dash]) + "-" + Str.upper(t[dash + 1..]);
         }
         // The languages with data of their own.
         static fn languages() -> Array<string> { return Str.split("en sw fr de es pt it nl ru ja zh", " "); }

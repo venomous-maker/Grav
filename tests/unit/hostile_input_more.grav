@@ -39,9 +39,11 @@ test "middleware sees the path the router matches (issue #30)" {
     s.use(fn(req: HttpRequest) -> HttpResponse { return Str.startsWith(req.path, "/admin") ? HttpResponse.text(403, "gate") : null })
     s.get("/admin/x", fn(req: HttpRequest) => HttpResponse.text("secret"))
     s.start(0)
-    for (p in ["/admin/x", "//admin/x", "/./admin/x", "/x/../admin/x", "/%2Fadmin/x"]) {
+    for (p in ["/admin/x", "//admin/x", "/./admin/x", "/x/../admin/x", "/%2E/admin/x"]) {
         assertEq(rawAsk(s, "GET " + p + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"), "HTTP/1.1 403 Forbidden | gate")
     }
+    // (an encoded slash is refused outright, issue #119)
+    assert(Str.startsWith(rawAsk(s, "GET /%2Fadmin/x HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n"), "HTTP/1.1 400"))
     s.stop()
     assertEq(HttpRequest.normalPath("/a/./b/../c"), "/a/c")
     assertEq(HttpRequest.normalPath("/../../etc"), "/etc")

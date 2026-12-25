@@ -29,10 +29,10 @@ namespace std.collections {
         }
 
         private fn grow() {
+            if (self.cap >= 1073741824) { throw new ValueError("Deque: more than 1073741824 elements"); }
             let nc = self.cap == 0 ? 8 : self.cap * 2;
-            let bytes = nc * sizeof(T);
-            let nb = %{ (void*)malloc((size_t)bytes) %} as T*;
-            if (nb == null) { panic("Deque: out of memory"); }
+            let nb = %{ (void*)malloc((size_t)nc * sizeof(*self->buf)) %} as T*;     // (in size_t, issue #121)
+            if (nb == null) { throw new ValueError("Deque: no memory for ${nc} elements"); }
             for (i in 0..self.len) { nb[i] = self.buf[(self.head + i) & (self.cap - 1)]; }
             free(self.buf);
             self.buf = nb;
@@ -111,7 +111,11 @@ namespace std.collections {
             return false;
         }
         // Calls f on each element, front to back.
-        public fn forEach(f: fn(T)) { for (i in 0..self.len) { f(self.buf[(self.head + i) & (self.cap - 1)]); } }
+        // (the length read again and each element held while f runs: f may change the deque, issue #122)
+        public fn forEach(f: fn(T)) {
+            let i = 0;
+            while (i < self.len) { let x = self.buf[(self.head + i) & (self.cap - 1)]; f(x); i += 1; }
+        }
         // As text: [1, 2, 3] (strings in quotes).
         public fn toString() -> string {
             let out = "["

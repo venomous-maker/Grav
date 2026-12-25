@@ -120,11 +120,11 @@ of numbers and strings `sum`, `min`, `max`, `sort()`, `sortDescending()` and
 **Constructors**
 
 - `new Array()`
-- `new Array(capacity: int)` — Pre-sized: room for `capacity` elements before the first reallocation.
+- `new Array(capacity: int)` — Pre-sized: room for `capacity` elements before the first reallocation (ValueError when that much memory cannot be had).
 
 **Methods**
 
-- `fn reserve(capacity: int)` — Make room for at least `capacity` elements in total.
+- `fn reserve(capacity: int)` — Make room for at least `capacity` elements in total (ValueError when that much memory cannot be had).
 - `fn size() -> int` — The number of elements.
 - `fn length() -> int` — The number of elements (same as size()).
 - `fn isEmpty() -> bool` — Whether the array has no elements.
@@ -143,7 +143,7 @@ of numbers and strings `sum`, `min`, `max`, `sort()`, `sortDescending()` and
 - `fn insert(index: int, item: T)` — Inserts an element before `index` (0..size()); later elements move up.
 - `fn removeAt(index: int) -> T` — Removes and returns the element at index; later elements move down.
 - `fn remove(item: T) -> bool` — Removes the first element equal to `item`; reports whether one was found.
-- `fn removeWhere(pred: fn(T) -> bool) -> int` — Removes every element matching `pred` (keeping order); returns how many.
+- `fn removeWhere(pred: fn(T) -> bool) -> int` — Removes every element matching `pred` (keeping order); returns how many. (pred is asked about every element first, each held while it is asked, and the array is compacted after: compacting under pred let a pred that changed the array reach released elements, issue #122)
 - `fn swap(i: int, j: int)` — Exchanges the elements at indexes i and j.
 - `fn fill(item: T)` — Sets every element to `item`.
 - `fn indexOf(item: T) -> int` — The index of the first element equal to `item` (==), or -1.
@@ -169,7 +169,7 @@ of numbers and strings `sum`, `min`, `max`, `sort()`, `sortDescending()` and
 - `fn fold<A>(init: A, f: fn(A, T) -> A) -> A` — Reduce into an accumulator of any type.
 - `fn maxBy(cmp: fn(T, T) -> int) -> T` — The largest element by `cmp` (throws StateError when empty).
 - `fn minBy(cmp: fn(T, T) -> int) -> T` — The smallest element by `cmp` (cmp(a, b) < 0 means a is smaller); empty throws IndexError.
-- `fn sortBy(cmp: fn(T, T) -> int)` — Stable sort (TimSort, lib/core/timsort.grav): `cmp(a, b)` < 0 puts a first. O(n log n), and close to O(n) on input that is mostly in order.
+- `fn sortBy(cmp: fn(T, T) -> int)` — Stable sort (TimSort, lib/core/timsort.grav): `cmp(a, b)` < 0 puts a first. O(n log n), and close to O(n) on input that is mostly in order. While it sorts, the array looks empty to the comparator. A comparator that adds to it gets StateError: what it added is dropped and the elements stay (in some order). A comparator that throws leaves the array as it was. (The sorter takes the buffer for the sort, as CPython's list.sort does: sorting the live buffer let a comparator that grew or cleared the array reach freed memory, issue #124. No copy, no reference counting.)
 - `fn take(n: int) -> Array<T>` — The first `n` elements (all of them when there are fewer), as a new array.
 - `fn drop(n: int) -> Array<T>` — Everything after the first `n` elements, as a new array.
 - `fn takeWhile(keep: fn(T) -> bool) -> Array<T>` — The elements from the start for as long as `keep` holds.

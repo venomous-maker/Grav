@@ -151,7 +151,7 @@ fail and receivers drain what is left; hasNext() reports whether more will come.
 
 **Constructors**
 
-- `new Channel(capacity: int)`
+- `new Channel(capacity: int)` — A channel holding up to `capacity` values (at most 2^30) before send waits.
 
 **Methods**
 

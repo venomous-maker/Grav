@@ -31,7 +31,8 @@ namespace std.collections {
         private cap: int
 
         constructor() { self.len = 0; self.cap = 0; self.data = null; }
-        // Pre-sized: room for `capacity` elements before the first reallocation.
+        // Pre-sized: room for `capacity` elements before the first reallocation
+        // (ValueError when that much memory cannot be had).
         constructor(capacity: int) {
             self.len = 0; self.cap = 0; self.data = null;
             if (capacity > 0) { self.ensure(capacity); }
@@ -51,17 +52,21 @@ namespace std.collections {
 
         // Library-internal: the element buffer (valid until the array next grows).
         public fn __buffer() -> T* { return self.data; }
+        // (sizes in 64 bits: an int product wrapped to a small block that the
+        // recorded capacity then let writes run past, issue #121)
         private fn ensure(need: int) {
             if (self.cap >= need) { return; }
-            let nc = self.cap < 4 ? 4 : self.cap * 2;
-            if (nc < need) { nc = need; }
+            if (need < 0) { throw new ValueError("Array: more than 2147483647 elements"); }
+            let grown: long = self.cap < 4 ? 4 : (self.cap as long) * 2;
+            let nc = (grown < need ? need : grown > 2147483647 ? 2147483647 : grown) as int;
             let old = self.data;
-            let bytes = nc * sizeof(T);
-            self.data = %{ (void*)realloc((void*)old, (size_t)bytes) %} as T*;
-            if (self.data == null) { panic("Array: out of memory"); }
+            let nd = %{ (void*)realloc((void*)old, (size_t)nc * sizeof(*self->data)) %} as T*;
+            if (nd == null) { throw new ValueError("Array: no memory for ${need} elements"); }
+            self.data = nd;
             self.cap = nc;
         }
-        // Make room for at least `capacity` elements in total.
+        // Make room for at least `capacity` elements in total (ValueError when that much
+        // memory cannot be had).
         public fn reserve(capacity: int) { self.ensure(capacity); }
 
         // ── size ───────────────────────────────────────────────────────────────
@@ -103,7 +108,7 @@ namespace std.collections {
         // ── adding and removing ────────────────────────────────────────────────
         // Appends an element at the end (amortized O(1)).
         public fn push(item: T) {
-            if (self.len == self.cap) { self.ensure(self.len + 1); }
+            if (self.len == self.cap) { self.ensure(self.len + 1); }     // (len + 1 < 0 past the int range: ensure refuses)
             self.data[self.len] = __retain(item);
             self.len = self.len + 1;
         }
@@ -151,10 +156,18 @@ namespace std.collections {
             return true;
         }
         // Removes every element matching `pred` (keeping order); returns how many.
+        // (pred is asked about every element first, each held while it is asked, and
+        // the array is compacted after: compacting under pred let a pred that changed
+        // the array reach released elements, issue #122)
         public fn removeWhere(pred: fn(T) -> bool) -> int {
+            let n = self.len;
+            let drop = new Array<bool>(n);
+            let i = 0;
+            while (i < self.len) { let x = self.data[i]; drop.push(pred(x)); i += 1; }
+            if (self.len != n) { throw new StateError("the array changed while removeWhere was asking pred"); }
             let w = 0;
-            for (r in 0..self.len) {
-                if (!pred(self.data[r])) { self.data[w] = self.data[r]; w += 1; }
+            for (r in 0..n) {
+                if (!drop.get(r)) { self.data[w] = self.data[r]; w += 1; }
                 else { __release(self.data[r]); }
             }
             let removed = self.len - w;
@@ -242,84 +255,102 @@ namespace std.collections {
 
         // ── higher-order operations ────────────────────────────────────────────
         // Calls f on each element, in order.
-        public fn forEach(f: fn(T)) { for (i in 0..self.len) { f(self.data[i]); } }
+        public fn forEach(f: fn(T)) { let i = 0; while (i < self.len) { let x = self.data[i]; f(x); i += 1; } }
         // Calls f with each index and element, in order.
-        public fn forEachIndexed(f: fn(int, T)) { for (i in 0..self.len) { f(i, self.data[i]); } }
+        public fn forEachIndexed(f: fn(int, T)) { let i = 0; while (i < self.len) { let x = self.data[i]; f(i, x); i += 1; } }
         // A new array of f(x) for each element x (same element type; see mapTo for another).
         public fn map(f: fn(T) -> T) -> Array<T> {
             let out = new Array<T>(self.len);
-            for (i in 0..self.len) { out.push(f(self.data[i])); }
+            let i = 0; while (i < self.len) { let x = self.data[i]; out.push(f(x)); i += 1; }
             return out;
         }
         // A new array of the elements for which `keep` returns true.
         public fn filter(keep: fn(T) -> bool) -> Array<T> {
             let out = new Array<T>();
-            for (i in 0..self.len) { if (keep(self.data[i])) { out.push(self.data[i]); } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (keep(x)) { out.push(x); } i += 1; }
             return out;
         }
         // Combines the elements left to right: f(f(init, x0), x1)...
         public fn reduce(init: T, f: fn(T, T) -> T) -> T {
             let acc = init;
-            for (i in 0..self.len) { acc = f(acc, self.data[i]); }
+            let i = 0; while (i < self.len) { let x = self.data[i]; acc = f(acc, x); i += 1; }
             return acc;
         }
         // Whether `pred` holds for at least one element.
         public fn any(pred: fn(T) -> bool) -> bool {
-            for (i in 0..self.len) { if (pred(self.data[i])) { return true; } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (pred(x)) { return true; } i += 1; }
             return false;
         }
         // Whether `pred` holds for every element (true when empty).
         public fn all(pred: fn(T) -> bool) -> bool {
-            for (i in 0..self.len) { if (!pred(self.data[i])) { return false; } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (!pred(x)) { return false; } i += 1; }
             return true;
         }
         // How many elements `pred` holds for.
         public fn countWhere(pred: fn(T) -> bool) -> int {
             let n = 0;
-            for (i in 0..self.len) { if (pred(self.data[i])) { n += 1; } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (pred(x)) { n += 1; } i += 1; }
             return n;
         }
         // Index of the first element matching `pred`, or -1.
         public fn findIndex(pred: fn(T) -> bool) -> int {
-            for (i in 0..self.len) { if (pred(self.data[i])) { return i; } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (pred(x)) { return i; } i += 1; }
             return -1;
         }
         // The first element matching `pred`, or `fallback`.
         public fn findFirst(pred: fn(T) -> bool, fallback: T) -> T {
-            for (i in 0..self.len) { if (pred(self.data[i])) { return self.data[i]; } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (pred(x)) { return x; } i += 1; }
             return fallback;
         }
         // Map into another element type.
         public fn mapTo<U>(f: fn(T) -> U) -> Array<U> {
             let out = new Array<U>(self.len);
-            for (i in 0..self.len) { out.push(f(self.data[i])); }
+            let i = 0; while (i < self.len) { let x = self.data[i]; out.push(f(x)); i += 1; }
             return out;
         }
         // Reduce into an accumulator of any type.
         public fn fold<A>(init: A, f: fn(A, T) -> A) -> A {
             let acc = init;
-            for (i in 0..self.len) { acc = f(acc, self.data[i]); }
+            let i = 0; while (i < self.len) { let x = self.data[i]; acc = f(acc, x); i += 1; }
             return acc;
         }
         // The largest element by `cmp` (throws StateError when empty).
         public fn maxBy(cmp: fn(T, T) -> int) -> T {
             self.check(0);
             let best = self.data[0];
-            for (i in 1..self.len) { if (cmp(self.data[i], best) > 0) { best = self.data[i]; } }
+            let i = 1; while (i < self.len) { let x = self.data[i]; if (cmp(x, best) > 0) { best = x; } i += 1; }
             return best;
         }
         // The smallest element by `cmp` (cmp(a, b) < 0 means a is smaller); empty throws IndexError.
         public fn minBy(cmp: fn(T, T) -> int) -> T {
             self.check(0);
             let best = self.data[0];
-            for (i in 1..self.len) { if (cmp(self.data[i], best) < 0) { best = self.data[i]; } }
+            let i = 1; while (i < self.len) { let x = self.data[i]; if (cmp(x, best) < 0) { best = x; } i += 1; }
             return best;
         }
         // Stable sort (TimSort, lib/core/timsort.grav): `cmp(a, b)` < 0 puts a
         // first. O(n log n), and close to O(n) on input that is mostly in order.
+        // While it sorts, the array looks empty to the comparator. A comparator that
+        // adds to it gets StateError: what it added is dropped and the elements stay
+        // (in some order). A comparator that throws leaves the array as it was.
+        // (The sorter takes the buffer for the sort, as CPython's list.sort does:
+        // sorting the live buffer let a comparator that grew or cleared the array
+        // reach freed memory, issue #124. No copy, no reference counting.)
         public fn sortBy(cmp: fn(T, T) -> int) {
-            if (self.len < 2) { return; }
-            new TimSorter<T>(self.data, self.len, cmp).sort();
+            let n = self.len;
+            if (n < 2) { return; }
+            let buf = self.data;
+            let cap = self.cap;
+            self.data = null; self.len = 0; self.cap = 0;
+            let changed = false;
+            try {
+                new TimSorter<T>(buf, n, cmp).sort();
+            } finally {
+                changed = self.len != 0 || self.data != null;
+                if (changed) { self.clear(); free(self.data); }
+                self.data = buf; self.len = n; self.cap = cap;
+            }
+            if (changed) { throw new StateError("the array changed while it was being sorted"); }
         }
 
         // ── more ways to slice and reshape ─────────────────────────────────────
@@ -330,7 +361,7 @@ namespace std.collections {
         // The elements from the start for as long as `keep` holds.
         public fn takeWhile(keep: fn(T) -> bool) -> Array<T> {
             let out = new Array<T>();
-            for (i in 0..self.len) { if (!keep(self.data[i])) { break; } out.push(self.data[i]); }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (!keep(x)) { break; } out.push(x); i += 1; }
             return out;
         }
         // The elements after the leading run for which `skip` holds.
@@ -342,7 +373,7 @@ namespace std.collections {
         // Each element once, in first-seen order (compared with ==; O(n²), fine for small arrays).
         public fn distinct() -> Array<T> {
             let out = new Array<T>();
-            for (i in 0..self.len) { if (!out.contains(self.data[i])) { out.push(self.data[i]); } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (!out.contains(x)) { out.push(x); } i += 1; }
             return out;
         }
         // A new array in reverse order (reverse() reverses this one in place).
@@ -360,29 +391,32 @@ namespace std.collections {
         // f applied to every element, with the resulting arrays joined into one.
         public fn flatMap<U>(f: fn(T) -> Array<U>) -> Array<U> {
             let out = new Array<U>();
-            for (i in 0..self.len) { out.addAll(f(self.data[i])); }
+            let i = 0; while (i < self.len) { let x = self.data[i]; out.addAll(f(x)); i += 1; }
             return out;
         }
         // The elements as text joined by `sep`: [1, 2, 3].join(", ") == "1, 2, 3".
         public fn join(sep: string) -> string {
             let out = new StringBuilder();
-            for (i in 0..self.len) {
+            let i = 0;
+            while (i < self.len) {
+                let x = self.data[i];
                 if (i > 0) { out.append(sep); }
-                out.append(str(self.data[i]));
+                out.append(str(x));
+                i += 1;
             }
             return out.toString();
         }
         // The sum of f(x) over the elements.
         public fn sumBy(f: fn(T) -> float) -> float {
             let t = 0.0;
-            for (i in 0..self.len) { t += f(self.data[i]); }
+            let i = 0; while (i < self.len) { let x = self.data[i]; t += f(x); i += 1; }
             return t;
         }
         // The elements for which `keep` holds, and those for which it does not.
         public fn partition(keep: fn(T) -> bool) -> Pair<Array<T>, Array<T>> {
             let yes = new Array<T>();
             let no = new Array<T>();
-            for (i in 0..self.len) { if (keep(self.data[i])) { yes.push(self.data[i]); } else { no.push(self.data[i]); } }
+            let i = 0; while (i < self.len) { let x = self.data[i]; if (keep(x)) { yes.push(x); } else { no.push(x); } i += 1; }
             return new Pair<Array<T>, Array<T>>(yes, no);
         }
         // Pairs of elements at the same position, as long as the shorter array.
