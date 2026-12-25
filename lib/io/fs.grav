@@ -32,6 +32,32 @@ namespace std.io {
     #include <fcntl.h>
     #include <sys/time.h>
     #include <sys/file.h>
+    /* Removes `name` in the directory `parent` (rm -r), walking by descriptor: each
+       directory is opened with O_NOFOLLOW | O_DIRECTORY from its parent's descriptor,
+       so a directory swapped for a symbolic link mid-walk is never followed (the
+       link is removed instead), as rm -r and Rust's remove_dir_all do. */
+    static int grav_rm_tree(int parent, const char* name) {
+        struct stat st;
+        if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return 0;
+        if (!S_ISDIR(st.st_mode)) return unlinkat(parent, name, 0) == 0;
+        int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) {
+            /* (no longer a directory: a link or a file swapped in) */
+            if (errno == ELOOP || errno == ENOTDIR) return unlinkat(parent, name, 0) == 0;
+            return 0;
+        }
+        DIR* d = fdopendir(fd);
+        if (!d) { close(fd); return 0; }
+        int ok = 1;
+        struct dirent* e;
+        while ((e = readdir(d)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            if (!grav_rm_tree(dirfd(d), e->d_name)) ok = 0;
+        }
+        closedir(d);
+        if (unlinkat(parent, name, AT_REMOVEDIR) != 0) ok = 0;
+        return ok;
+    }
     /* A whole line from f without its line break, or NULL at the end (a counted string). */
     static const char* grav_read_line(void* fp) {
         FILE* f = (FILE*)fp;
@@ -447,16 +473,11 @@ namespace std.io {
             }
         }
         // Removes a directory and everything in it (like rm -r); whether it worked.
-        // Symbolic links are removed, not followed.
+        // Symbolic links are removed, not followed, also when one is swapped in for a
+        // directory while it runs: each directory is opened from its parent's
+        // descriptor without following links, never by its path again.
         static fn removeAll(path: string) -> bool {
-            if (!Dir.exists(path) || Dir.isLink(path)) { return %{ unlink(path) == 0 %} as bool; }
-            let ok = true;
-            for (name in Dir.list(path)) {
-                let p = Path.combine(path, name);
-                if (Dir.exists(p) && !Dir.isLink(p)) { ok = Dir.removeAll(p) && ok; }
-                else { ok = %{ unlink(p) == 0 %} as bool && ok; }
-            }
-            return Dir.remove(path) && ok;
+            return %{ grav_rm_tree(AT_FDCWD, path) %} as bool;
         }
         // Whether `path` is a symbolic link.
         static fn isLink(path: string) -> bool {

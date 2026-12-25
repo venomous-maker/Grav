@@ -1,0 +1,15 @@
+running 13 tests
+  ok    idle pooled connections are capped in all, the oldest closed first (issue #126)
+  ok    connections idle past idleTimeoutMs are closed by the next request (issue #126)
+  ok    a send to a WebSocket that stopped reading fails, and closes it (issue #128)
+  ok    a silent WebSocket is pinged, then closed; one that answers stays (issue #129)
+  ok    upgrades past maxUpgrades are answered 503 (issue #129)
+  ok    upgrades from one address past maxUpgradesPerAddress are answered 503 (issue #129)
+  ok    a full server closes the WebSocket silent for longest for a new one (issue #129)
+  ok    an HTTP/2 connection that says nothing is closed (issue #130)
+  ok    one address may hold only maxConnectionsPerAddress (issue #130)
+  ok    answers a client gives no window for are reset, and the workers freed (issue #133)
+  ok    a client that opens the windows but reads nothing holds no worker (issue #133)
+  ok    stalled answers hold at most two workers of a connection and half in all (issue #133)
+  ok    a full gRPC server closes the connection quiet for longest for a new one (issue #130)
+result: 13 passed, 0 failed

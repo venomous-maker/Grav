@@ -37,8 +37,10 @@ LOCAL ONLY
 false
 ```
 
-- `UnixSocket.listen(path)` creates the socket file, replacing a socket left by
-  an earlier run (but never another kind of file); `UnixSocket.remove(listener,
+- `UnixSocket.listen(path)` creates the socket file with mode `0o600` (only this
+  user may connect), whatever the umask, replacing a socket left by an earlier run
+  (but never another kind of file). `UnixSocket.listen(path, 0o660)` lets the
+  group connect too; `UnixSocket.remove(listener,
   path)` closes the listener and deletes the file.
 - `UnixSocket.connect(path)` throws `NetError` when nothing listens there.
 - Paths are limited to about 100 bytes by the system.
@@ -54,7 +56,8 @@ Unix domain sockets.
 **Static members**
 
 - `static fn connect(path: string) -> TcpStream` — Connects to the socket at `path` (NetError when nothing listens there).
-- `static fn listen(path: string) -> TcpListener` — Listens at `path`, replacing a socket file left by an earlier run (but never another kind of file). Delete the file with remove(path) when done.
+- `static fn listen(path: string) -> TcpListener` — Listens at `path`, replacing a socket file left by an earlier run (but never another kind of file). The socket file is mode 0600: only this user can connect, whatever the umask. Delete the file with remove(path) when done.
+- `static fn listen(path: string, mode: int) -> TcpListener` — Listens at `path` with the socket file's permission bits `mode`, such as 0o660 to let the group connect too (connecting needs write permission).
 - `static fn remove(listener: TcpListener, path: string)` — Closes `listener` and deletes its socket file.
 
 <!-- api:end -->

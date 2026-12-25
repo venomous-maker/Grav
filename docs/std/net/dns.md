@@ -42,7 +42,10 @@ fn main() {
   `priority` (MX), `texts` (each TXT string), `flags` and `tag` (CAA). Unknown types
   keep their data as hex.
 - **Caching**: answers are kept for their TTL (at most 5 minutes), and "no such
-  records" for 30 s. `caching(false)` and `clearCache()` control it. `ask(name, type)`
+  records" for 30 s. The cache holds at most 1024 names and 4 MB of answers, the
+  oldest going first, and never an answer over a sixteenth of that, so names a client
+  chooses cannot fill memory; `cacheLimits(entries, bytes)` changes the limits and
+  `cacheSize()` counts the names. `caching(false)` and `clearCache()` control it. `ask(name, type)`
   returns the raw `DnsMessage` without caching.
 - `DnsMessage.query` and `DnsMessage.parse` build and read the packets themselves, for
   tools, tests and servers of your own.
@@ -101,7 +104,11 @@ A parsed DNS message (for tests, tools, and servers of your own).
 
 ### class DnsResolver
 
-Asks name servers, caching answers for their time to live.
+Asks name servers, caching answers for their time to live. The cache is
+bounded: at most `maxCacheEntries` names (1024) and `maxCacheBytes` of
+answers (4 MB), the oldest going first, and an answer over a sixteenth of
+that (a 60 KB TXT record) is not kept, so names a client picks, under a domain
+whose name server it runs, cannot fill memory.
 
 **Constructors**
 
@@ -121,6 +128,8 @@ Asks name servers, caching answers for their time to live.
 - `fn timeoutMs(ms: int) -> DnsResolver` — How long to wait for each server, in milliseconds.
 - `fn attempts(n: int) -> DnsResolver` — How many rounds through the servers before giving up.
 - `fn caching(on: bool) -> DnsResolver` — Whether answers are cached for their TTL (on by default).
+- `fn cacheLimits(entries: int, bytes: long) -> DnsResolver` — The most names and bytes of answers the cache keeps (1024 and 4 MB).
+- `fn cacheSize() -> int` — How many names the cache holds now.
 - `fn clearCache()`
 - `fn lookup(name: string, type: string) -> Array<DnsRecord>` — The records of `type` for `name` (an empty list when there are none).
 - `fn ask(name: string, type: string) -> DnsMessage` — The answer message itself (uncached), for the rcode and every record.

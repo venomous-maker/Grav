@@ -62,7 +62,10 @@ read failed: true
 - `modified()` is the last change time in Unix seconds.
 - `Dir.list` returns names (not full paths), sorted.
 - `Dir.create` creates the directory and any missing parents; `Dir.remove`
-  removes an empty directory and `Dir.removeAll` a whole tree.
+  removes an empty directory and `Dir.removeAll` a whole tree. `removeAll` never
+  follows a symbolic link, also one swapped in for a directory while it runs (it
+  opens each directory from its parent's descriptor), so it is safe on a tree
+  another account can write to.
 - **Permissions.** Files are created `0o666` and folders `0o777`, less the
   process's umask (usually readable by every account). For a secret,
   `f.write(data, 0o600)`, `f.writeBinary(data, 0o600)` and `Dir.create(path,
@@ -208,7 +211,7 @@ Directory operations on paths.
 - `static fn walk(path: string) -> Array<string>` — Every file under `path`, recursively, as paths starting with `path`, sorted.
 - `static fn find(path: string, pattern: string) -> Array<string>` — The files under `path` (recursively) whose name matches a glob pattern such as "*.grav" or "test_?.txt" (* any text, ? one character, [abc] one of).
 - `static fn glob(pattern: string) -> Array<string>` — The paths matching a glob pattern, sorted: `*` any text within one name, `?` one character, `[abc]` one of, and `**` any number of directories ("src/**/*.grav", "logs/*.log", "/etc/*.conf"). As in a shell, `*` and `?` do not match a leading "." (write ".*" for hidden files), and links to directories are not followed.
-- `static fn removeAll(path: string) -> bool` — Removes a directory and everything in it (like rm -r); whether it worked. Symbolic links are removed, not followed.
+- `static fn removeAll(path: string) -> bool` — Removes a directory and everything in it (like rm -r); whether it worked. Symbolic links are removed, not followed, also when one is swapped in for a directory while it runs: each directory is opened from its parent's descriptor without following links, never by its path again.
 - `static fn isLink(path: string) -> bool` — Whether `path` is a symbolic link.
 - `static fn size(path: string) -> long` — The total size in bytes of the files under `path`.
 

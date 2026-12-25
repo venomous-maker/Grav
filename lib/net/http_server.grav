@@ -546,6 +546,7 @@ namespace std.net {
         private pollThread: Thread
         private running: AtomicInt
         private active: AtomicInt
+        private upgraded: AtomicInt               // upgraded connections open now
         private served: AtomicInt
         private log: bool
         private logLock: Mutex
@@ -574,6 +575,17 @@ namespace std.net {
         // 0 (the default): as many as the process may open files for, less a
         // few for its own use; serving raises the soft limit to the hard one.
         public maxConnections: int
+        // At most this many upgraded connections (WebSockets) at once: each has a thread
+        // of its own. Past it, the WebSocket that has gone longest without a frame from
+        // its client (2 s at least) is closed to make room; with none like that, a request
+        // to upgrade is answered 503. 1024 by default; 0: no limit but maxConnections.
+        public maxUpgrades: int
+        // Of those, at most this many from one address (0, the default: no limit, as
+        // clients behind a proxy share its address). Past it, 503.
+        public maxUpgradesPerAddress: int
+        private upgradesFrom: HashMap<string, int>  // (only with maxUpgradesPerAddress)
+        private upgradedConns: Array<TcpStream>     // the upgraded connections open now
+        private upgradeLock: Mutex
         // Requests served on one connection before it is closed (0 = no limit).
         public maxRequestsPerConnection: int
         // Responses at least this large (bytes) are compressed for clients that
@@ -612,6 +624,7 @@ namespace std.net {
             self.pollThread = null;
             self.running = new AtomicInt(0);
             self.active = new AtomicInt(0);
+            self.upgraded = new AtomicInt(0);
             self.served = new AtomicInt(0);
             self.log = false;
             self.logLock = new Mutex();
@@ -624,6 +637,11 @@ namespace std.net {
             self.idleTimeoutMs = 15000;
             self.headerTimeoutMs = 20000;
             self.maxConnections = 0;
+            self.maxUpgrades = 1024;
+            self.maxUpgradesPerAddress = 0;
+            self.upgradesFrom = new HashMap<string, int>();
+            self.upgradedConns = new Array<TcpStream>();
+            self.upgradeLock = new Mutex();
             self.connectionCap = 1024;
             self.maxRequestsPerConnection = 0;
             self.loops = new Array<HttpLoop>();
@@ -762,6 +780,8 @@ namespace std.net {
         public fn baseUrl() -> string { return (self.tls != null ? "https" : "http") + "://127.0.0.1:${self.port()}"; }
         // Connections open now.
         public fn activeConnections() -> int { return self.active.get() as int; }
+        // Upgraded connections (WebSockets) open now; activeConnections counts them too.
+        public fn activeUpgrades() -> int { return self.upgraded.get() as int; }
         // Requests answered so far.
         public fn requestsServed() -> long {
             let n = self.served.get();
@@ -1143,6 +1163,10 @@ namespace std.net {
                 d.res = self.internalError(failure);
                 if (span != null) { span.setError(failure); }
             }
+            if (d.upgrade != null && !self.admitUpgrade(req.remote)) {      // (before it costs a thread)
+                d.upgrade = null;
+                d.res = HttpResponse.text(503, "too many upgraded connections").header("Retry-After", "1").header("Connection", "close");
+            }
             if (span != null) {
                 if (d.route != "") { span.name = req.method + " " + d.route; span.setAttribute("http.route", d.route); }
                 if (d.res != null) {
@@ -1153,14 +1177,25 @@ namespace std.net {
             }
             if (d.upgrade != null) {                              // the connection stops being HTTP
                 let route = d.upgrade;
-                if (pooled == null) { self.runUpgrade(route, req, conn); return 2; }
+                if (pooled == null) {
+                    self.runUpgrade(route, req, conn);
+                    self.releaseUpgrade(req.remote);
+                    return 2;
+                }
                 self.detach(pooled);
                 pooled.loop.load.decrement();                     // its own thread's from now on
-                Thread.spawn("http-upgrade", fn() {
-                    if (!self.recoverPanics) { Panic.setThreadRecovery(false); }
-                    self.runUpgrade(route, r, conn);
+                try {
+                    Thread.spawn("http-upgrade", fn() {
+                        if (!self.recoverPanics) { Panic.setThreadRecovery(false); }
+                        self.runUpgrade(route, r, conn);
+                        self.releaseUpgrade(r.remote);
+                        self.active.decrement();
+                    }).detach();
+                } catch (e: Exception) {                          // (no more threads to be had)
+                    self.releaseUpgrade(r.remote);
                     self.active.decrement();
-                }).detach();
+                    self.refuse(conn);
+                }
                 return 2;
             }
             let res = d.res;
@@ -1217,12 +1252,69 @@ namespace std.net {
             let line = req.method + " " + req.target + " -> ${res.status} (${ms / 1000}.${(ms % 1000) / 100} ms)";
             self.logLock.withLock(fn() { print(line); });
         }
+        // Counts one more upgraded connection, unless maxUpgrades are open.
+        private fn admitUpgrade(remote: string) -> bool {
+            let n = self.upgraded.increment();                    // (the loops do this side by side)
+            if (self.maxUpgrades > 0 && n > (self.maxUpgrades as long) && !self.evictQuietest()) { self.upgraded.decrement(); return false; }
+            if (self.maxUpgradesPerAddress <= 0) { return true; }
+            let ip = HttpServer.addressOf(remote);
+            self.upgradeLock.lock();
+            let mine = self.upgradesFrom.getOr(ip, 0);
+            let ok = mine < self.maxUpgradesPerAddress;
+            if (ok) { self.upgradesFrom.put(ip, mine + 1); }
+            self.upgradeLock.unlock();
+            if (!ok) { self.upgraded.decrement(); }
+            return ok;
+        }
+        // Full: shuts down the WebSocket that has gone longest without a frame from its
+        // client (2 s at least), to make room; false when none has. (The count goes down
+        // when its handler ends, a moment later.)
+        private fn evictQuietest() -> bool {
+            self.upgradeLock.lock();
+            let best = -1;
+            let i = 0;
+            while (i < self.upgradedConns.size()) {
+                let h = self.upgradedConns[i].handle();
+                let b = best >= 0 ? self.upgradedConns[best].handle() : null;
+                if (%{ ({ GravSock* grav_s = (GravSock*)h; GravSock* grav_b = (GravSock*)b;
+                        struct timespec grav_ts; clock_gettime(CLOCK_MONOTONIC, &grav_ts);
+                        long long grav_now = (long long)grav_ts.tv_sec * 1000 + grav_ts.tv_nsec / 1000000;
+                        grav_s->heard > 0 && grav_now - grav_s->heard >= 2000 && (!grav_b || grav_s->heard < grav_b->heard); }) %} as bool) {
+                    best = i;
+                }
+                i += 1;
+            }
+            let victim: TcpStream = best >= 0 ? self.upgradedConns.removeAt(best) : null;
+            self.upgradeLock.unlock();
+            if (victim == null) { return false; }
+            let vh = victim.handle();
+            %{ shutdown(((GravSock*)vh)->fd, SHUT_RDWR); ((GravSock*)vh)->heard = 0; %};
+            return true;
+        }
+        // An upgraded connection has ended.
+        private fn releaseUpgrade(remote: string) {
+            self.upgraded.decrement();
+            if (self.maxUpgradesPerAddress <= 0) { return; }
+            let ip = HttpServer.addressOf(remote);
+            self.upgradeLock.lock();
+            let mine = self.upgradesFrom.getOr(ip, 0);
+            if (mine <= 1) { self.upgradesFrom.remove(ip); } else { self.upgradesFrom.put(ip, mine - 1); }
+            self.upgradeLock.unlock();
+        }
+        // "10.0.0.7" of "10.0.0.7:5123", "::1" of "[::1]:5123".
+        private static fn addressOf(remote: string) -> string {
+            let colon = Str.lastIndexOf(remote, ":");
+            let a = colon > 0 ? remote[..colon] : remote;
+            return Str.startsWith(a, "[") && Str.endsWith(a, "]") ? a[1..a.length - 1] : a;
+        }
         // Runs an upgrade handler, which owns the connection from now on.
         private fn runUpgrade(route: Route, req: HttpRequest, conn: TcpStream) {
             let h = conn.handle();
             %{ ((GravSock*)h)->crlf = 0; %};                      // (the new protocol has its own lines)
+            self.upgradeLock.withLock(fn() { self.upgradedConns.push(conn); });
             let failure = Panic.recover(fn() { route.upgrader(req, conn); });
             if (failure != "") { IO.eprint("grav http: upgrade " + Http.printable(req.target + ": " + failure) + " (recovered)"); }
+            self.upgradeLock.withLock(fn() { self.upgradedConns.remove(conn); });
             conn.close();
         }
 

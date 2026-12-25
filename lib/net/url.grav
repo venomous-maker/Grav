@@ -228,7 +228,21 @@ namespace std.net {
         }
         // The URL a link `ref` on this page points to (RFC 3986): an absolute URL,
         // "//host/x", "/abs/path", "rel/path", "../up", "?query" or "#frag".
-        public fn resolve(ref: string) -> Url {
+        // It is read as a browser reads it, so it cannot keep a host a browser leaves:
+        // spaces at the ends and every tab, CR and LF are dropped, and on an http(s)
+        // or ws(s) page a "\" before the query is a "/" ("/\evil.example" is
+        // "//evil.example"). Another control character there throws ValueError.
+        public fn resolve(text: string) -> Url {
+            let ref = text;
+            // (the usual reference has no space at its ends, control or "\\": as it is)
+            if (%{ ({ const unsigned char* grav_p = (const unsigned char*)text; const unsigned char* grav_s = grav_p;
+                    int grav_any = *grav_p <= 32;
+                    while (!grav_any && *grav_p) { grav_any = *grav_p < 32 || *grav_p == 127 || *grav_p == '\\'; grav_p++; }
+                    grav_any || (grav_p > grav_s && grav_p[-1] <= 32); }) %} as bool) {
+                let special = self.scheme == "http" || self.scheme == "https" || self.scheme == "ws" ||
+                    self.scheme == "wss" || self.scheme == "ftp" || self.scheme == "file";
+                ref = Url.browserRef(text, special);
+            }
             // Absolute only when it starts with a scheme: "/login?next=http://x/" is a path.
             if (Url.schemeEnd(ref) >= 0) { return Url.parse(ref); }
             if (Str.startsWith(ref, "//")) { return Url.parse(self.scheme + ":" + ref); }
@@ -251,6 +265,38 @@ namespace std.net {
             }
             u.path = Url.removeDots(merged) + refQuery;
             return u;
+        }
+        // Whether `ref`, followed from this page, stays on its origin (scheme, host and
+        // port): the check before redirecting to a `?next=` a client sent. A `ref` that
+        // cannot be read is not. Redirect to `resolve(ref).toString()`, the URL checked,
+        // rather than to `ref` itself.
+        public fn isSameOrigin(ref: string) -> bool {
+            try {
+                let u = self.resolve(ref);
+                return u.scheme == self.scheme && Str.lower(u.host) == Str.lower(self.host) && u.port == self.port;
+            } catch (e: ValueError) { return false; }
+        }
+        // `ref` as a browser takes it (WHATWG URL): without spaces and controls at its
+        // ends or tabs and line breaks inside, and for a special scheme with "\" as "/"
+        // before its query; another control character before the query is refused.
+        private static fn browserRef(ref: string, special: bool) -> string {
+            let s = Str.replace(Str.replace(Str.replace(ref, "\t", ""), "\r", ""), "\n", "");
+            let from = 0;
+            let to = s.length;
+            while (from < to && (s[from] as int) <= 32 && (s[from] as int) >= 0) { from += 1; }
+            while (to > from && (s[to - 1] as int) <= 32 && (s[to - 1] as int) >= 0) { to -= 1; }
+            s = s[from..to];
+            let cut = -1;
+            let q = Str.indexOf(s, "?");
+            let h = Str.indexOf(s, "#");
+            cut = q >= 0 && (h < 0 || q < h) ? q : h;
+            let head = cut >= 0 ? s[..cut] : s;
+            let tail = cut >= 0 ? s[cut..] : "";
+            if (special) { head = Str.replace(head, "\\", "/"); }
+            if (%{ ({ const unsigned char* grav_p = (const unsigned char*)head; while (*grav_p && *grav_p >= 32 && *grav_p != 127) grav_p++; *grav_p != 0; }) %} as bool) {
+                throw new ValueError("URL reference has a control character before its query: " + Url.encode(ref));
+            }
+            return head + tail;
         }
         // The index of the ':' after a scheme at the start of `s` (RFC 3986: a letter,
         // then letters, digits, '+', '-' or '.'), or -1 when `s` does not start with one.

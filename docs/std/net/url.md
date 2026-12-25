@@ -40,7 +40,20 @@ a%20b%2Fc /a%20b/c
 - **Building:** `withParam(name, value)`, `withQuery(map)`, `withPath(target)`,
   `copy()`, and `toString()` (the default port is left out).
 - **Resolving:** `resolve(ref)` follows a link found on the page: an absolute
-  URL, `//host/x`, `/abs`, `rel`, `../up`, `?query` or `#frag` (RFC 3986).
+  URL, `//host/x`, `/abs`, `rel`, `../up`, `?query` or `#frag` (RFC 3986). It reads
+  `ref` as a browser does, so it never keeps a host a browser leaves: spaces at the
+  ends and every tab, CR and LF are dropped, `\` is `/` before the query on an
+  http(s) or ws(s) page (`/\evil.example` is `//evil.example`), and another control
+  character throws `ValueError`.
+- **Safe redirects:** `isSameOrigin(ref)` says whether `ref` stays on this URL's
+  scheme, host and port. Check a `?next=` with it, then redirect to
+  `resolve(next).toString()`, the URL you checked, not to `next` itself:
+
+  ```grav
+  let next = req.query("next")
+  let site = Url.parse("https://shop.example/")
+  let to = site.isSameOrigin(next) ? site.resolve(next).toString() : "/"
+  ```
 - **Encoding:** `encode` for query values and path segments, `encodePath` for a
   whole path (keeps `/`), `decode` (also turns `+` into a space, as forms do) and
   `decodePath` (leaves `+` alone).
@@ -103,7 +116,8 @@ A parsed URL: scheme://user:password@host:port/path?query#fragment.
 - `fn withParam(name: string, value: string) -> Url` — This URL with one more query field.
 - `fn withPath(target: string) -> Url` — This URL with a different path (and query): "/v2/items?page=3".
 - `fn copy() -> Url` — A copy of this URL.
-- `fn resolve(ref: string) -> Url` — The URL a link `ref` on this page points to (RFC 3986): an absolute URL, "//host/x", "/abs/path", "rel/path", "../up", "?query" or "#frag".
+- `fn resolve(text: string) -> Url` — The URL a link `ref` on this page points to (RFC 3986): an absolute URL, "//host/x", "/abs/path", "rel/path", "../up", "?query" or "#frag". It is read as a browser reads it, so it cannot keep a host a browser leaves: spaces at the ends and every tab, CR and LF are dropped, and on an http(s) or ws(s) page a "\" before the query is a "/" ("/\evil.example" is "//evil.example"). Another control character there throws ValueError.
+- `fn isSameOrigin(ref: string) -> bool` — Whether `ref`, followed from this page, stays on its origin (scheme, host and port): the check before redirecting to a `?next=` a client sent. A `ref` that cannot be read is not. Redirect to `resolve(ref).toString()`, the URL checked, rather than to `ref` itself.
 - `fn toString() -> string` — The URL as text (the port is left out when it is the scheme's default; the password is kept, so take care when logging).
 
 <!-- api:end -->

@@ -55,8 +55,19 @@ INVALID_ARGUMENT: an id is needed
   when `server.stop()` cancels the running calls. A call that runs out of time
   answers `DEADLINE_EXCEEDED`.
 - **Limits.** The server holds at most `server.maxConnections` connections
-  (1024 by default) and closes more as they arrive. A client has 10 seconds to
-  send the HTTP/2 preface. When the process runs out of file descriptors the
+  (1024 by default) and closes more as they arrive (`maxConnectionsPerAddress`
+  limits one address, off by default). A client has 10 seconds to send the HTTP/2
+  preface and 10 more to start a call, and a connection with no call running that
+  sends no frame for `idleTimeoutMs` (60 s) gets GOAWAY and is closed; `GrpcClient`
+  reconnects on its next call. When `maxConnections` are open, the one quiet for
+  longest (no call running, no frame for 2 s) is closed for a new one, so clients
+  that connect and say nothing cannot keep others out. An answer the client takes nothing of (flow-control windows shut) waits
+  until the call's deadline, and at most `sendTimeoutMs` (10 s) for each 16 KB, and
+  then the call is reset (RST_STREAM) and its worker freed. At most
+  `maxStalledPerConnection` (2) answers of one connection wait like this at once,
+  and never more than half the workers in all: more are reset at once, and a
+  connection with 8 answers reset this way is closed (GOAWAY), so the other half of
+  the workers always serve. When the process runs out of file descriptors the
   server waits a moment and goes on accepting.
 - **Metadata.** `client.metadata` is sent with every call, and
   `call.header(name)` reads it. `call.trailers` goes back with the answer, and
@@ -185,6 +196,7 @@ calls are answered from the worker pool, one writer at a time.
 - `conn: TcpStream`
 - `server: GrpcServer`
 - `peer: string`
+- `heardAt: long                     // when the client's last frame began` — when the client's last frame began
 
 **Methods**
 
@@ -192,7 +204,9 @@ calls are answered from the worker pool, one writer at a time.
 - `fn shutdown()` — Ends the connection politely (GOAWAY), then closes it: its reader stops.
 - `fn finished()` — For GrpcServer: a worker is done with a call.
 - `fn wants(st: GrpcStream) -> bool` — For GrpcServer: whether the client still waits for the call's answer.
-- `fn reply(st: GrpcStream, message: Bytes, code: int, why: string, trailers: HashMap<string, string>)` — Sends the answer: headers, the message (as the windows allow), then the trailers with the status; with `message` null, a trailers-only answer.
+- `fn reply(st: GrpcStream, message: Bytes, code: int, why: string, trailers: HashMap<string, string>, ctx: Context = null)` — Sends the answer: headers, the message (as the windows allow), then the trailers with the status; with `message` null, a trailers-only answer. While the windows are shut it waits until `ctx` (the call's; may be null) passes its deadline, and at most the server's sendTimeoutMs for each 16 KB; then it resets the stream. (The client writes the deadline, so that alone would be no limit.)
+- `fn evictable(now: long) -> bool` — For GrpcServer: whether this connection may make room for a new one, being full: no call running and no frame from the client for 2 s or more.
+- `fn evict()` — For GrpcServer: closes it for a new connection (GOAWAY, then the socket).
 
 ### class GrpcJob
 
@@ -221,7 +235,12 @@ the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
 - `maxMessageBytes: int` — Requests (and answers) larger than this many bytes are refused (RESOURCE_EXHAUSTED). 4 MiB by default, as in other gRPC servers.
 - `maxConcurrentCalls: int` — Calls a client may have open on one connection (set before listen()); more are refused (REFUSED_STREAM), and clients wait instead. 100 by default.
 - `workers: int` — Threads that run calls (set before listen()): calls on every connection share them, and wait in a queue when all are busy. 4 per CPU by default.
-- `maxConnections: int` — Connections open at once (set before listen()); more are closed as they arrive, so a client cannot use up the descriptors (each one is a thread). 1024 by default.
+- `maxConnections: int` — Connections open at once (set before listen()). When it is reached, the one quiet for longest (no call running, no frame for 2 s) is closed for a new one; with none like that, new ones are closed as they arrive, so a client cannot use up the descriptors (each one is a thread). 1024 by default. A connection must start a call within 10 s of connecting.
+- `maxConnectionsPerAddress: int` — Of those, connections open at once from one address; more are closed as they arrive. 0 (the default): no limit, as clients behind a proxy share its address.
+- `idleTimeoutMs: int` — A connection that sends no frame for this many milliseconds, with none of its calls running, is told so (GOAWAY) and closed; it stays open at least as long after its last call. Clients connect again when they next call. 60000 by default; 0 = never.
+- `sendTimeoutMs: int` — How long an answer waits for a client that does not take it: past this many milliseconds without room for 16 KB more in the client's flow-control windows, or past the call's own deadline, the call is reset and its worker freed; a connection that takes no bytes at all for as long is closed. 10000 by default; 0 = no limit but the call's deadline.
+- `maxStalledPerConnection: int` — Answers of one connection that may wait at once for room in the client's windows, each on a worker; more are reset at once (2 by default). Waiting answers never hold more than half the workers in all, and a connection with 8 answers reset this way is closed.
+- `stalledAnswers: AtomicInt          // answers waiting for windows now, in all` — answers waiting for windows now, in all
 - `showErrors: bool = false` — Whether a handler's unexpected exception (anything but a GrpcError, a timeout or a cancellation) is told to the caller in grpc-message (off by default: its text can hold file paths, hosts or credentials). It is always written to standard error; the caller otherwise gets INTERNAL with "internal error".
 
 **Methods**

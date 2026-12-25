@@ -24,9 +24,30 @@ Packages state the compiler versions they need in `grav.toml`
   left in place for the release. `install.sh --ref beta` and
   `grav self-update --ref beta` follow pre-releases as well as releases; see
   [Versions and releases](docs/tools/releasing.md#pre-releases-betas).
+- `Url.isSameOrigin(ref)`: whether a link or a `?next=` stays on this URL's scheme,
+  host and port, read as a browser reads it (see Security).
+- `DnsResolver.cacheLimits(entries, bytes)` and `cacheSize()`: the cache keeps at
+  most 1024 names and 4 MB of answers by default (see Security).
+- `UnixSocket.listen(path, mode)`: the socket file's permission bits, such as `0o660`
+  to let the group connect; `listen(path)` makes it `0o600` (see Security).
+- `Csv.quoteRaw`, `Csv.formatRowRaw`, `Csv.formatRaw` and `Csv.isFormula`: fields
+  written exactly, for CSV that no spreadsheet will open (see Security).
+- `HttpClient.maxIdleTotal` (64) and `HttpClient.idleTimeoutMs` (30 s) for its pool;
+  `WebSocket.idleTimeoutMs` and `writeTimeoutMs` (60 s and 10 s on a server's side);
+  `HttpServer.maxUpgrades` (1024), `maxUpgradesPerAddress` (off) and
+  `activeUpgrades()`; `GrpcServer.idleTimeoutMs` (60 s), `sendTimeoutMs` (10 s),
+  `maxStalledPerConnection` (2) and `maxConnectionsPerAddress` (off) (see Security).
 
 ### Changed
 
+- `WebSocket.receive()` returns `null` (`closeCode` 1006) when the connection breaks
+  off inside a message; it threw `NetError` there. `WebSocket.close()` waits at most
+  about a second for a peer that goes on sending.
+- `GrpcClient` reconnects when a call comes a second or more after the last and the
+  server has closed the connection meanwhile (as idle servers now do), instead of
+  failing the call UNAVAILABLE.
+- `examples/20_networking.grav`: the chat room's `broadcast` sends outside its lock
+  and drops members whose send fails.
 - `latest` (install.sh, `grav self-update`) and a package dependency without a
   version pick the newest `vX.Y.Z` tag only, never a pre-release, which a plain
   version sort had put after its release.
@@ -88,6 +109,57 @@ Fixes to reports by @Steiner-254:
   shared folder without the sticky bit. The new `File.readIfOwned()` opens the file once
   (never through a link, never waiting on a pipe), checks that open file and reads it;
   the docs' example uses it (#117).
+- `DnsResolver` (and `Dns.*`) kept every answer until the process ended, so names a
+  client picked under a domain whose name server it runs (a 60 KB TXT record each)
+  filled memory. The cache now keeps at most 1024 names and 4 MB, the oldest going
+  first, and never keeps an answer over a sixteenth of that (#125).
+- `Url.resolve` kept `/\evil.example` and `/<TAB>/evil.example` on the page's host,
+  where every browser leaves it, so a same-host check on a login `next=` was an open
+  redirect. It now reads a reference as a browser does: spaces at the ends and every
+  tab, CR and LF dropped, `\` as `/` before the query on http(s) and ws(s) pages, and
+  another control character refused with `ValueError`. `Url.isSameOrigin(ref)` makes
+  the check (#127).
+- `Csv.quote` and `Csv.format` left a field such as `=HYPERLINK(...)` as it was, so a
+  value one user submitted ran as a formula in the spreadsheet another opened. A
+  field starting with `=`, `+`, `-`, `@`, a tab or a CR now gets a leading `'`, unless
+  it is a plain number such as `-12` (CWE-1236). The `...Raw` variants write fields
+  exactly (#131).
+- `UnixSocket.listen` left the socket file's permissions to the umask, so under umask
+  `002` the group, and under `000` (root, many containers) every account, could
+  connect. The file is now `0o600` before anyone can connect; `listen(path, mode)`
+  chooses others (#132).
+- `Dir.removeAll` checked for a link by path and then opened the directory by path,
+  so a directory swapped for a link in between (`renameat2(RENAME_EXCHANGE)`) was
+  followed and the files it pointed to deleted: about 30% of runs in a race test. It
+  now opens each directory from its parent's descriptor without following links
+  (`openat` with `O_NOFOLLOW`, `unlinkat`), as `rm -r` does: no run of 4,360 lost a
+  file (#134).
+- `HttpClient` kept up to 8 idle connections for every server it had ever reached and
+  never closed them, so a shared client sending webhooks to many ports ran out of file
+  descriptors. Its pool now keeps 64 in all, closes ones idle for 30 s, and the oldest
+  go first (#126).
+- A server's WebSocket had no write timeout, so one client that stopped reading
+  stopped a broadcast to every other member. A send it takes nothing of for 10 s
+  now throws `TimeoutError` and closes that connection (#128).
+- Every upgraded connection kept a thread with no idle limit and no cap, so 2,500
+  silent WebSockets held 2,500 threads and 320 MB. A WebSocket with no frame for 30 s
+  is pinged and closed after 60 s. At `maxUpgrades` (1024) the WebSocket silent for
+  longest (2 s at least) is closed to make room for a new one, so silent connections
+  cannot keep clients out; with none, an upgrade gets 503 before a thread is
+  started. `maxUpgradesPerAddress` limits one address (off by default, as a reverse
+  proxy gives every client its address) (#129).
+- `GrpcServer` waited for frames for ever after the HTTP/2 preface, so 1,030 silent
+  connections used up its connection limit. A connection must start a call within
+  10 s, one with no call running and no frame for 60 s gets GOAWAY and is closed,
+  and at `maxConnections` the one quiet for longest (no call, no frame for 2 s) is
+  closed to make room for a new one, so silent connections cannot keep clients out
+  (#130).
+- `GrpcServer` waited for ever for room in a client's flow-control windows, so a
+  client advertising a zero window held a worker per call until none were left. The
+  answer now waits until the call's deadline and at most 10 s for each 16 KB, then
+  the call is reset and its worker freed. At most 2 answers of one connection wait
+  at once, and half the workers in all: more are reset at once, and a connection
+  with 8 answers reset this way is closed, so the other half always serve (#133).
 
 ## 1.23.0 (2026-12-24)
 

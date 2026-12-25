@@ -7,6 +7,13 @@ that spreadsheets import and export. It follows RFC 4180: fields containing the
 separator, quotes or line breaks are wrapped in quotes, and a quote inside a field
 is written twice.
 
+What `quote` and `format` write is also safe to open in a spreadsheet: a field
+starting with `=`, `+`, `-`, `@`, a tab or a CR, which Excel, LibreOffice and
+Google Sheets would run as a formula (`=HYPERLINK(...)`), gets a leading `'`
+(CWE-1236). Plain numbers such as `-12` and `+3.5` are left alone. For CSV no
+spreadsheet will open, `quoteRaw`, `formatRowRaw` and `formatRaw` write fields
+exactly.
+
 ```grav
 import "std"
 
@@ -62,11 +69,15 @@ Parsing and formatting CSV text.
 - `static fn parseWith(text: string, sep: string) -> Array<Array<string>>` — The rows of `text` with fields separated by `sep` (one character, such as "\t" or ";").
 - `static fn parseRecords(text: string) -> Array<HashMap<string, string>>` — The rows after the first, each as a map from the first row's column names to the row's values (missing fields are "").
 - `static fn parseRecordsWith(text: string, sep: string) -> Array<HashMap<string, string>>` — The same as parseRecords, with fields separated by `sep`.
-- `static fn quote(field: string) -> string` — One field, quoted when it contains the separator, a quote or a line break.
-- `static fn quoteWith(field: string, sep: string) -> string` — One field, quoted when it contains `sep`, a quote or a line break.
+- `static fn quote(field: string) -> string` — One field, quoted when it contains the separator, a quote or a line break, and with a leading ' when a spreadsheet would take it for a formula.
+- `static fn quoteWith(field: string, sep: string) -> string` — One field, quoted when it contains `sep`, a quote or a line break, and with a leading ' when a spreadsheet would take it for a formula.
+- `static fn isFormula(field: string) -> bool` — Whether a spreadsheet would run `field` as a formula: it starts with =, +, -, @, a tab or a CR and is not a plain number (-12, +3.5, -1e5).
+- `static fn quoteRaw(field: string, sep: string) -> string` — One field written exactly: quoted when it contains `sep`, a quote or a line break, never changed otherwise (for CSV no spreadsheet will open).
 - `static fn formatRow(row: Array<string>) -> string` — One row as a CSV line (without the line break).
 - `static fn formatRowWith(row: Array<string>, sep: string) -> string` — One row with fields separated by `sep`.
+- `static fn formatRowRaw(row: Array<string>, sep: string) -> string` — One row with every field written exactly (see quoteRaw).
 - `static fn format(rows: Array<Array<string>>) -> string` — Rows as CSV text, each line ending in "\n".
 - `static fn formatWith(rows: Array<Array<string>>, sep: string) -> string` — Rows as text with fields separated by `sep`.
+- `static fn formatRaw(rows: Array<Array<string>>, sep: string) -> string` — Rows with every field written exactly (see quoteRaw), each line ending in "\n".
 
 <!-- api:end -->

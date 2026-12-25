@@ -72,6 +72,7 @@ namespace std.net {
         int ctxEnded;                                         /* an operation failed because the context was cancelled */
         int ioTimeout;                                        /* setTimeoutMs's value (0 = none) */
         int crlf;                                             /* lines must end in CRLF and hold no NUL (an HTTP server's side) */
+        long long heard;                                      /* when a protocol last had a frame from the peer (ms; 0: not tracked) */
         char alpn[32];                                        /* the one the server chose, else "" */
         long long base;                                       /* bytes moved off the buffer's front: base + pos is an offset in the stream */
         struct {                                              /* how far an HTTP server has looked into the request at stream offset `at` */

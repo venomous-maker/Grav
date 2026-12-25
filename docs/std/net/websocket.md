@@ -43,6 +43,13 @@ closed: true, code 4000, reason: see you
 - `send(text)` sends a text frame, `sendBytes(data)` a binary one; `send` may be
   called from several threads at once.
 - Pings are answered automatically; `ping()` checks that the other side is alive.
+- **Timeouts (server side).** A connection from `WebSocket.accept` is pinged after
+  30 s with no frame and closed after 60 s (`idleTimeoutMs`; browsers answer pings
+  by themselves), and a send that the client takes nothing of for 10 s throws
+  `TimeoutError` and closes it (`writeTimeoutMs`), so a client that stops reading
+  cannot hold up a sender. Both are 0 (never) on a client's side. Send to many
+  peers outside any lock, and drop the ones whose send fails, as the chat room in
+  `examples/20_networking.grav` does.
   Fragmented messages are reassembled; `maxMessageBytes` limits their size.
 - `close(code, reason)` performs the closing handshake; `closeCode` and
   `closeReason` hold what the other side sent.
@@ -98,7 +105,7 @@ A WebSocket connection (either end).
 - `static fn connect(url: string) -> WebSocket` — Connect to "ws://host[:port]/path" or "wss://..." (TLS, verified against the system's CAs). Throws NetError if the server refuses.
 - `static fn connect(url: string, timeoutMs: int) -> WebSocket` — Opens a WebSocket to `url` (ws:// or wss://), waiting at most `timeoutMs` (NetError on failure).
 - `static fn connect(url: string, timeoutMs: int, tls: TlsContext) -> WebSocket` — Opens a WebSocket; for wss://, `tls` says which servers to trust (null: the system's CAs).
-- `static fn accept(req: HttpRequest, conn: TcpStream) -> WebSocket` — Complete the server side of the handshake for an upgrade request.
+- `static fn accept(req: HttpRequest, conn: TcpStream) -> WebSocket` — Complete the server side of the handshake for an upgrade request. The WebSocket has an idleTimeoutMs of 60 s and a writeTimeoutMs of 10 s; the handler may change them.
 - `static fn route(server: HttpServer, path: string, handler: fn(WebSocket))` — Serve WebSockets on `path` of an HttpServer: `handler` runs on the connection's thread; the socket is closed when it returns. A browser opens a WebSocket from any site, with the user's cookies, so the Origin header is checked: with a Cors policy on the server (HttpServer.cors), only the origins it allows may connect; without one, only the server's own (Origin's host is the Host header). Clients that send no Origin (not browsers) are let in. Other requests get 403. To decide otherwise, use the form with `allowOrigin`.
 - `static fn route(server: HttpServer, path: string, handler: fn(WebSocket), allowOrigin: fn(HttpRequest) -> bool)` — As route(server, path, handler), with `allowOrigin` deciding which requests may connect (it sees the request; Origin is req.origin()).
 - `static fn sameOrCors(server: HttpServer, req: HttpRequest) -> bool` — Whether `req` may open a WebSocket by the default rule of route().
@@ -108,16 +115,18 @@ A WebSocket connection (either end).
 - `closeCode: int` — The close code the peer sent (1000 = normal), or 0.
 - `closeReason: string` — The reason text the peer sent with its close, or "".
 - `maxMessageBytes: int` — Messages larger than this (bytes) close the connection with 1009.
+- `idleTimeoutMs: int` — A connection that sends no frame for this many milliseconds is closed: receive() returns null. It is pinged half way there, and the answer (which browsers and other clients send by themselves) keeps it open; so does a Grav client's, while it waits in receive(). 60000 on a server's side; 0 (never) on a client's. It counts while receive() waits, and a change applies from the next receive().
+- `writeTimeoutMs: int` — A send of which the other side takes nothing for this many milliseconds (it has stopped reading) throws TimeoutError, and the connection is closed: part of a message may have gone. 10000 on a server's side; 0 (never) on a client's.
 - `path: string` — The request path (server side) or URL (client side).
 - `request: HttpRequest = null` — The upgrade request (server side: its headers, cookies, remote address and context, for the handler to check who is connecting); null on the client side.
 
 **Methods**
 
-- `fn send(text: string)` — Sends a text message.
+- `fn send(text: string)` — Sends a text message (NetError when the connection is closed or fails, and TimeoutError past writeTimeoutMs; it is closed then).
 - `fn sendBytes(data: Bytes)` — Sends a binary message.
 - `fn ping()` — Sends a ping frame.
 - `fn isOpen() -> bool` — Whether the connection is open.
-- `fn receive() -> WsMessage` — The next message, or null once the connection has closed.
+- `fn receive() -> WsMessage` — The next message, or null once the connection has closed (closeCode is 1006 when it broke off, inside a message too, or was idle for idleTimeoutMs).
 - `fn messages(f: fn(WsMessage))` — Calls `f` with each message until the connection closes.
 - `fn close()` — Closes the connection normally (status 1000).
 - `fn close(code: int, reason: string)` — Send a close frame with a status code and reason, then close the socket.

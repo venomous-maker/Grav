@@ -49,10 +49,15 @@ class ChatRoom {
     constructor() { self.members = new Array<WebSocket>(); self.lock = new Mutex() }
     fn join(ws: WebSocket) { self.lock.withLock(fn() { self.members.push(ws) }) }
     fn leave(ws: WebSocket) { self.lock.withLock(fn() { self.members.remove(ws) }) }
+    // Sends outside the lock: a member that stops reading holds up this one message, for
+    // its writeTimeoutMs at most, and is dropped; joining and other senders go on.
     fn broadcast(text: string) {
-        self.lock.withLock(fn() {
-            for (m in self.members) { if (m.isOpen()) { m.send(text) } }
-        })
+        self.lock.lock()
+        let members = self.members.copy()
+        self.lock.unlock()
+        for (m in members) {
+            try { m.send(text) } catch (e: Exception) { self.leave(m) }
+        }
     }
 }
 

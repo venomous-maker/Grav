@@ -125,7 +125,12 @@ and a line over 16 KB 431.
   default as many as the process may open files for, less a few: serving
   raises the soft descriptor limit to the hard one, so tens of thousands of
   connections at once need no setup),
-  `idleTimeoutMs` for idle keep-alive connections (and bodies that stop
+  `maxUpgrades` (1024 WebSockets and other upgraded connections at once, each a
+  thread of its own: when it is reached, the WebSocket silent for longest, 2 s at
+  least, is closed for the new one; with none like that, 503, before a thread is
+  started; `activeUpgrades()`
+  counts them; `maxUpgradesPerAddress` limits one address, off by default since a
+  reverse proxy gives every client its own address), `idleTimeoutMs` for idle keep-alive connections (and bodies that stop
   arriving), `headerTimeoutMs` for a request's line and headers (408 when they
   take longer), `maxRequestsPerConnection`. Header lines longer than 16 KiB are
   refused with 431.
@@ -287,6 +292,8 @@ An HTTP/1.1 server with a router.
 - `idleTimeoutMs: int` — Idle keep-alive connections are closed after this many milliseconds (and so are connections whose request body stops arriving for as long).
 - `headerTimeoutMs: int` — A request's line and headers (and an https connection's handshake) must arrive within this many milliseconds of their first byte; slower ones are answered 408 and closed.
 - `maxConnections: int` — At most this many connections at once; more are answered 503 and closed. 0 (the default): as many as the process may open files for, less a few for its own use; serving raises the soft limit to the hard one.
+- `maxUpgrades: int` — At most this many upgraded connections (WebSockets) at once: each has a thread of its own. Past it, the WebSocket that has gone longest without a frame from its client (2 s at least) is closed to make room; with none like that, a request to upgrade is answered 503. 1024 by default; 0: no limit but maxConnections.
+- `maxUpgradesPerAddress: int` — Of those, at most this many from one address (0, the default: no limit, as clients behind a proxy share its address). Past it, 503.
 - `maxRequestsPerConnection: int` — Requests served on one connection before it is closed (0 = no limit).
 - `compressMinBytes: int` — Responses at least this large (bytes) are compressed for clients that accept it; 0 turns compression off (see compress).
 - `encodings: Array<string>` — The codings responses are compressed with, best first: the first one the client accepts (and whose library could be loaded) is used. By default "zstd" (fastest, and small), "br" (Brotli: smallest, slower) and "gzip".
@@ -330,6 +337,7 @@ An HTTP/1.1 server with a router.
 - `fn isTls() -> bool` — Whether this server uses TLS.
 - `fn baseUrl() -> string` — "http://127.0.0.1:8080" (or https) for the address being served.
 - `fn activeConnections() -> int` — Connections open now.
+- `fn activeUpgrades() -> int` — Upgraded connections (WebSockets) open now; activeConnections counts them too.
 - `fn requestsServed() -> long` — Requests answered so far.
 - `fn stop()` — Stop accepting connections; requests being served are finished first (except when a handler calls this: then it returns at once, and the server winds down after that handler's request).
 - `fn stopAndWait(ms: int) -> bool` — Stops, then waits up to `ms` for open connections to finish; returns whether they all did. Requests still running then have their contexts cancelled (CancelledError in the waits that take them), and get up to a second more to wind down.

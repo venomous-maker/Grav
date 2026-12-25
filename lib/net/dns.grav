@@ -15,6 +15,7 @@
 // server that fails or does not answer is a NetError (TimeoutError when none answered).
 import "../core/exception.grav"
 import "../collections/array.grav"
+import "../collections/deque.grav"
 import "../collections/hashmap.grav"
 import "../collections/hashset.grav"
 import "../concurrency/async.grav"
@@ -328,7 +329,11 @@ namespace std.net {
         }
     }
 
-    // Asks name servers, caching answers for their time to live.
+    // Asks name servers, caching answers for their time to live. The cache is
+    // bounded: at most `maxCacheEntries` names (1024) and `maxCacheBytes` of
+    // answers (4 MB), the oldest going first, and an answer over a sixteenth of
+    // that (a 60 KB TXT record) is not kept, so names a client picks, under a domain
+    // whose name server it runs, cannot fill memory.
     class DnsResolver {
         public servers: Array<string>
         private timeout: int = 2000
@@ -336,6 +341,11 @@ namespace std.net {
         private useCache: bool = true
         private cache: HashMap<string, Array<DnsRecord>> = new HashMap<string, Array<DnsRecord>>()
         private expires: HashMap<string, long> = new HashMap<string, long>()
+        private sizes: HashMap<string, long> = new HashMap<string, long>()
+        private order: Deque<string> = new Deque<string>()
+        private bytes: long = 0
+        private maxEntries: int = 1024
+        private maxBytes: long = 4194304
         private lock: Mutex = new Mutex()
         private static system: DnsResolver = null
         private static systemLock: Mutex = new Mutex()
@@ -380,7 +390,53 @@ namespace std.net {
         fn attempts(n: int) -> DnsResolver { self.tries = n < 1 ? 1 : n; return self; }
         // Whether answers are cached for their TTL (on by default).
         fn caching(on: bool) -> DnsResolver { self.useCache = on; return self; }
-        fn clearCache() { self.lock.lock(); self.cache = new HashMap<string, Array<DnsRecord>>(); self.expires = new HashMap<string, long>(); self.lock.unlock(); }
+        // The most names and bytes of answers the cache keeps (1024 and 4 MB).
+        fn cacheLimits(entries: int, bytes: long) -> DnsResolver {
+            self.lock.lock();
+            self.maxEntries = entries < 1 ? 1 : entries;
+            self.maxBytes = bytes < 1024 ? 1024 as long : bytes;
+            self.shrink(0, 0 as long);
+            self.lock.unlock();
+            return self;
+        }
+        // How many names the cache holds now.
+        fn cacheSize() -> int { self.lock.lock(); let n = self.cache.size(); self.lock.unlock(); return n; }
+        fn clearCache() {
+            self.lock.lock();
+            self.cache = new HashMap<string, Array<DnsRecord>>();
+            self.expires = new HashMap<string, long>();
+            self.sizes = new HashMap<string, long>();
+            self.order = new Deque<string>();
+            self.bytes = 0;
+            self.lock.unlock();
+        }
+        // (under the lock) Drops the oldest names until `entries` more and `bytes`
+        // more fit.
+        private fn shrink(entries: int, bytes: long) {
+            while (self.order.size() > 0 &&
+                    (self.cache.size() + entries > self.maxEntries || self.bytes + bytes > self.maxBytes)) {
+                let k = self.order.popFront();
+                if (self.sizes.containsKey(k)) {
+                    self.bytes -= self.sizes.get(k);
+                    self.sizes.remove(k);
+                    self.cache.remove(k);
+                    self.expires.remove(k);
+                }
+            }
+        }
+        // About how many bytes an answer holds.
+        private static fn weigh(key: string, out: Array<DnsRecord>) -> long {
+            let n: long = 96 + key.length;
+            let i = 0;
+            while (i < out.size()) {
+                let r = out[i];
+                n += 96 + r.name.length + r.type.length + r.data.length + r.tag.length;
+                let j = 0;
+                while (j < r.texts.size()) { n += 24 + r.texts[j].length; j += 1; }
+                i += 1;
+            }
+            return n;
+        }
 
         // The records of `type` for `name` (an empty list when there are none).
         fn lookup(name: string, type: string) -> Array<DnsRecord> {
@@ -416,10 +472,26 @@ namespace std.net {
                 }
             }
             if (self.useCache) {
+                let size = DnsResolver.weigh(key, out);
                 self.lock.lock();
-                self.cache.put(key, out);
-                // a negative answer is kept for a short while too
-                self.expires.put(key, now + (out.size() == 0 ? 30 : minTtl) * 1000);
+                // (`order` holds each key of `sizes` once; an expired answer replaced
+                // keeps its place)
+                let known = self.sizes.containsKey(key);
+                if (known) {
+                    self.bytes -= self.sizes.get(key);
+                    self.sizes.put(key, 0 as long);
+                    self.cache.remove(key);
+                    self.expires.remove(key);
+                }
+                if (size <= self.maxBytes / 16) {
+                    self.shrink(1, size);
+                    if (!self.sizes.containsKey(key)) { self.order.pushBack(key); }
+                    self.cache.put(key, out);
+                    self.sizes.put(key, size);
+                    self.bytes += size;
+                    // a negative answer is kept for a short while too
+                    self.expires.put(key, now + (out.size() == 0 ? 30 : minTtl) * 1000);
+                }
                 self.lock.unlock();
             }
             return out;

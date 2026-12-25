@@ -1,0 +1,7 @@
+running 5 tests
+  ok    the DNS cache keeps at most its limits of names and bytes (issue #125)
+  ok    Url.resolve reads a reference as a browser does (issue #127)
+  ok    Csv output does not run as a spreadsheet formula (issue #131)
+  ok    a Unix socket is only this user's, whatever the umask (issue #132)
+  ok    Dir.removeAll never follows a link, given or swapped in (issue #134)
+result: 5 passed, 0 failed

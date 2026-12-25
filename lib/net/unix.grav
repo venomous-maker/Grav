@@ -1,6 +1,7 @@
 // lib/net/unix.grav — Unix domain sockets: connections between programs on the
 // same machine through a file path, faster than TCP over localhost and guarded
-// by file permissions.
+// by file permissions: a listening socket is made mode 0600 (only this user may
+// connect), whatever the umask; `listen(path, 0o660)` shares it with the group.
 //
 //   let listener = UnixSocket.listen("/tmp/app.sock")
 //   // another program:
@@ -43,7 +44,7 @@ namespace std.net {
         }
         return fd;
     }
-    static int grav_unix_listen(const char* path, int backlog, const char** err) {
+    static int grav_unix_listen(const char* path, int backlog, int mode, const char** err) {
         grav_net_init();
         struct sockaddr_un a;
         if (grav_unix_addr(path, &a, err) != 0) return -1;
@@ -54,9 +55,17 @@ namespace std.net {
         }
         int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
         if (fd < 0) { *err = grav_net_err("cannot create a socket", strerror(errno)); return -1; }
-        if (bind(fd, (struct sockaddr*)&a, sizeof a) != 0 || listen(fd, backlog) != 0) {
+        if (bind(fd, (struct sockaddr*)&a, sizeof a) != 0) {
             *err = grav_net_err("cannot listen", strerror(errno));
             close(fd);
+            return -1;
+        }
+        /* the node bind made has the umask's bits (0777 & ~umask: 0775 for umask 002,
+           0777 for 000); set them before listen, so no one connects in between */
+        if (chmod(path, (mode_t)mode) != 0 || listen(fd, backlog) != 0) {
+            *err = grav_net_err("cannot listen", strerror(errno));
+            close(fd);
+            unlink(path);
             return -1;
         }
         return fd;
@@ -73,10 +82,15 @@ namespace std.net {
             return new TcpStream(fd, "unix:" + path);
         }
         // Listens at `path`, replacing a socket file left by an earlier run (but
-        // never another kind of file). Delete the file with remove(path) when done.
-        static fn listen(path: string) -> TcpListener {
+        // never another kind of file). The socket file is mode 0600: only this user
+        // can connect, whatever the umask. Delete the file with remove(path) when done.
+        static fn listen(path: string) -> TcpListener { return UnixSocket.listen(path, 0o600); }
+        // Listens at `path` with the socket file's permission bits `mode`, such as
+        // 0o660 to let the group connect too (connecting needs write permission).
+        static fn listen(path: string, mode: int) -> TcpListener {
+            if (mode < 0 || mode > 0o777) { throw new ValueError("UnixSocket.listen: mode must be 0 to 0o777, not " + str(mode)); }
             let err = "";
-            let fd = %{ grav_unix_listen(path, 128, &err) %} as int;
+            let fd = %{ grav_unix_listen(path, 128, (int)mode, &err) %} as int;
             if (fd < 0) { throw new NetError(err + " (" + path + ")"); }
             return new TcpListener(fd, "unix:" + path);
         }

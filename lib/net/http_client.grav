@@ -36,6 +36,16 @@ import "http.grav"
 
 namespace std.net {
 
+    // A connection an HttpClient keeps for reuse.
+    class IdleConn {
+        public conn: TcpStream
+        // The server it is for (scheme, host and port).
+        public key: string
+        // When it went idle (Time.monotonicMs).
+        public since: long
+        constructor(conn: TcpStream, key: string, since: long) { self.conn = conn; self.key = key; self.since = since; }
+    }
+
     // An HTTP/1.1 client with a connection pool.
     class HttpClient {
         // Give up on connecting or waiting for data after this long (0 = never).
@@ -50,6 +60,12 @@ namespace std.net {
         public keepAlive: bool
         // Idle connections kept per server.
         public maxIdlePerHost: int
+        // Idle connections kept in all, whatever their servers (64 by default; 0 keeps
+        // none): past it, the one idle for longest is closed.
+        public maxIdleTotal: int
+        // Connections idle for longer than this many milliseconds are closed, when the
+        // client next takes or returns one (30000 by default; 0 = never).
+        public idleTimeoutMs: int
         // Responses larger than this many bytes throw NetError.
         public maxResponseBytes: int
         // A compressed response (Content-Encoding) decoding to more than this many bytes,
@@ -63,7 +79,7 @@ namespace std.net {
         public decompress: bool
         private acceptEncoding: string                 // worked out on the first request
         private acceptKnown: bool
-        private pool: HashMap<string, Array<TcpStream>>
+        private pool: Array<IdleConn>                  // the one idle for longest first
         private poolLock: Mutex
         private jar: HashMap<string, Array<Cookie>>             // host -> its cookies (one per name and path)
         private jarLock: Mutex
@@ -77,13 +93,15 @@ namespace std.net {
             self.maxRedirects = 5;
             self.keepAlive = true;
             self.maxIdlePerHost = 8;
+            self.maxIdleTotal = 64;
+            self.idleTimeoutMs = 30000;
             self.maxResponseBytes = 512 * 1024 * 1024;
             self.maxDecodedBytes = 64 * 1024 * 1024;
             self.tls = null;
             self.decompress = true;
             self.acceptEncoding = "";
             self.acceptKnown = false;
-            self.pool = new HashMap<string, Array<TcpStream>>();
+            self.pool = new Array<IdleConn>();
             self.poolLock = new Mutex();
             self.jar = new HashMap<string, Array<Cookie>>();
             self.jarLock = new Mutex();
@@ -174,15 +192,14 @@ namespace std.net {
         public fn close() {
             self.poolLock.lock();
             let all = self.pool;
-            self.pool = new HashMap<string, Array<TcpStream>>();
+            self.pool = new Array<IdleConn>();
             self.poolLock.unlock();
-            all.forEach(fn(k: string, list: Array<TcpStream>) { for (c in list) { c.close(); } });
+            for (c in all) { c.conn.close(); }
         }
         // Idle connections held for reuse, across all servers.
         public fn idleConnections() -> int {
             self.poolLock.lock();
-            let n = 0;
-            for (conns in self.pool.values()) { n += conns.size(); }
+            let n = self.pool.size();
             self.poolLock.unlock();
             return n;
         }
@@ -461,10 +478,13 @@ namespace std.net {
         private fn takeIdle(key: string) -> TcpStream {
             while (true) {
                 self.poolLock.lock();
-                let list = self.pool.getOr(key, null);
+                let old = self.takeOld(self.maxIdleTotal);
                 let c: TcpStream = null;
-                if (list != null && list.size() > 0) { c = list.pop(); }
+                let i = self.pool.size() - 1;                 // (the newest one: the likeliest to be open still)
+                while (i >= 0 && self.pool[i].key != key) { i -= 1; }
+                if (i >= 0) { c = self.pool.removeAt(i).conn; }
                 self.poolLock.unlock();
+                HttpClient.closeAll(old);
                 if (c == null) { return null; }
                 if (c.isIdle()) { c.setTimeoutMs(self.timeoutMs); return c; }
                 c.close();
@@ -473,12 +493,32 @@ namespace std.net {
         }
         private fn giveBack(key: string, conn: TcpStream) {
             self.poolLock.lock();
-            if (!self.pool.containsKey(key)) { self.pool.put(key, new Array<TcpStream>()); }
-            let list = self.pool.get(key);
-            let keep = list.size() < self.maxIdlePerHost;
-            if (keep) { list.push(conn); }
+            let same = 0;
+            for (c in self.pool) { if (c.key == key) { same += 1; } }
+            let keep = same < self.maxIdlePerHost && self.maxIdleTotal > 0;
+            let old = self.takeOld(keep ? self.maxIdleTotal - 1 : self.maxIdleTotal);
+            if (keep) { self.pool.push(new IdleConn(conn, key, Time.monotonicMs())); }
             self.poolLock.unlock();
             if (!keep) { conn.close(); }
+            HttpClient.closeAll(old);
+        }
+        // Takes out of the pool (with its lock held) the connections idle for longer than
+        // idleTimeoutMs, and the oldest others past `room` of them; null for none.
+        private fn takeOld(room: int) -> Array<IdleConn> {
+            let size = self.pool.size();
+            let n = size > room ? size - (room < 0 ? 0 : room) : 0;
+            if (self.idleTimeoutMs > 0 && n < size) {
+                let before = Time.monotonicMs() - (self.idleTimeoutMs as long);
+                while (n < size && self.pool[n].since < before) { n += 1; }
+            }
+            if (n == 0) { return null; }
+            let old = self.pool.slice(0, n);
+            self.pool = self.pool.slice(n, size);
+            return old;
+        }
+        // (outside the lock: closing a TLS connection writes to it)
+        private static fn closeAll(old: Array<IdleConn>) {
+            if (old != null) { for (c in old) { c.conn.close(); } }
         }
         // Keeps the cookies a response from `url` sets: a Max-Age of 0 or less, or an
         // Expires in the past, removes one; a cookie without Path applies to the folder of

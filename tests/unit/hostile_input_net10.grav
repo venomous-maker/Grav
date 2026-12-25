@@ -1,0 +1,428 @@
+// Peers that go quiet, stop reading or never let go: each may cost a descriptor, a
+// thread or a worker only for a bounded time (issues #126, #128, #129, #130, #133).
+import "std"
+import "std/net"
+
+// Waits (at most 5 s) until `ok` holds; whether it did.
+fn soon(ok: fn() -> bool) -> bool {
+    let until = Time.monotonicMs() + 5000
+    while (!ok()) {
+        if (Time.monotonicMs() > until) { return false }
+        Thread.sleepMs(5)
+    }
+    return true
+}
+
+// ── HttpClient's pool ────────────────────────────────────────────────────────
+fn origins(n: int) -> Array<HttpServer> {
+    let out = new Array<HttpServer>()
+    for (i in 0..n) {
+        let s = new HttpServer()
+        s.workers = 1
+        s.get("/", fn(req: HttpRequest) => HttpResponse.text("ok"))
+        s.start(0)
+        out.push(s)
+    }
+    return out
+}
+
+test "idle pooled connections are capped in all, the oldest closed first (issue #126)" {
+    let servers = origins(6)
+    let c = new HttpClient()
+    assertEq(c.maxIdleTotal, 64)
+    assertEq(c.idleTimeoutMs, 30000)
+    c.maxIdleTotal = 4
+    for (s in servers) { assertEq(c.get(s.baseUrl() + "/").status, 200) }
+    assertEq(c.idleConnections(), 4)
+    assert(soon(fn() => servers[0].activeConnections() == 0 && servers[1].activeConnections() == 0), "the two oldest were closed")
+    for (i in 2..6) { assertEq(servers[i].activeConnections(), 1) }
+    c.get(servers[2].baseUrl() + "/")                 // used again: now the newest
+    c.get(servers[0].baseUrl() + "/")
+    assertEq(c.idleConnections(), 4)
+    assert(soon(fn() => servers[3].activeConnections() == 0), "the oldest was closed")
+    assertEq(servers[2].activeConnections(), 1)
+    c.maxIdleTotal = 0
+    c.get(servers[5].baseUrl() + "/")
+    assertEq(c.idleConnections(), 0)
+    c.close()
+    for (s in servers) { s.stop() }
+}
+
+test "connections idle past idleTimeoutMs are closed by the next request (issue #126)" {
+    let servers = origins(4)
+    let c = new HttpClient()
+    c.idleTimeoutMs = 80
+    for (i in 0..3) { c.get(servers[i].baseUrl() + "/") }
+    assert(c.idleConnections() >= 1)
+    Thread.sleepMs(150)
+    c.get(servers[3].baseUrl() + "/")
+    assertEq(c.idleConnections(), 1)
+    for (i in 0..3) { let s = servers[i]; assert(soon(fn() => s.activeConnections() == 0), "closed") }
+    c.idleTimeoutMs = 0                                // never
+    Thread.sleepMs(100)
+    c.get(servers[0].baseUrl() + "/")
+    assertEq(c.idleConnections(), 2)
+    c.close()
+    for (s in servers) { s.stop() }
+}
+
+// ── WebSockets ───────────────────────────────────────────────────────────────
+// Asks for a WebSocket and gives the connection and the status it was answered.
+fn upgrade(s: HttpServer) -> Pair<TcpStream, string> {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.setTimeoutMs(5000)
+    t.write("GET /ws HTTP/1.1\r\nHost: x\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n")
+    let status = t.readLine()[9..12]
+    while (t.readLine() != "") {}
+    return new Pair<TcpStream, string>(t, status)
+}
+
+test "a send to a WebSocket that stopped reading fails, and closes it (issue #128)" {
+    let s = new HttpServer()
+    let got = new Channel<string>(8)
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) {
+        got.send("${ws.writeTimeoutMs} ${ws.idleTimeoutMs}")
+        ws.writeTimeoutMs = 200
+        let big = Str.repeat("x", 60000)
+        let reader = Thread.spawn(fn() { got.send(ws.receive() == null ? "null" : "message") })   // (waiting when the send fails)
+        try { for (i in 0..2000) { ws.send(big) } } catch (e: Exception) { got.send(e.kind()) }
+        reader.join()
+        got.send("open: ${ws.isOpen()}, code ${ws.closeCode}")
+        try { ws.send("more") } catch (e: Exception) { got.send(e.kind()) }
+    })
+    s.start(0)
+    let t = upgrade(s).first
+    let ctx = Context.withTimeout(8000)
+    assertEq(got.receive(ctx), "10000 60000")
+    let both = got.receive(ctx) + " " + got.receive(ctx)
+    assert(Str.contains(both, "TimeoutError") && Str.contains(both, "null"), both)
+    assertEq(got.receive(ctx), "open: false, code 1006")
+    assertEq(got.receive(ctx), "NetError")
+    assert(soon(fn() => s.activeUpgrades() == 0 && s.activeConnections() == 0), "its thread ended")
+    t.close()
+    s.stop()
+}
+
+test "a silent WebSocket is pinged, then closed; one that answers stays (issue #129)" {
+    let s = new HttpServer()
+    let codes = new Channel<int>(8)
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) {
+        ws.idleTimeoutMs = 300
+        ws.messages(fn(m: WsMessage) { ws.send("echo " + m.text()) })
+        codes.send(ws.closeCode)
+    })
+    s.start(0)
+    let ctx = Context.withTimeout(8000)
+    // says nothing
+    let t = upgrade(s).first
+    let t0 = Time.monotonicMs()
+    assertEq(t.readExactly(2).toHex(), "8900")                       // a ping
+    assertEq(t.readExactly(4).toHex(), "880e03e9")                   // a close frame: 1001
+    assertEq(t.readExactly(12).toString(), "idle timeout")
+    assert(Time.monotonicMs() - t0 >= 250, "not before its time")
+    assertEq(codes.receive(ctx), 1006)
+    t.close()
+    // stops inside a frame: its first byte, and part of a message
+    for (part in ["81", "818501020304aa"]) {
+        let u = upgrade(s).first
+        u.writeBytes(Bytes.fromHex(part))
+        assertEq(codes.receive(ctx), 1006)
+        u.close()
+    }
+    assert(soon(fn() => s.activeUpgrades() == 0), "their threads ended")
+    // a client that waits in receive() answers the pings
+    let ws = WebSocket.connect("ws://127.0.0.1:${s.port()}/ws")
+    assertEq(ws.idleTimeoutMs, 0)
+    let said = Thread.spawn(fn() { Thread.sleepMs(1000); ws.send("still here") })
+    assertEq(ws.receive().text(), "echo still here")
+    said.join()
+    ws.close()
+    assertEq(codes.receive(ctx), 1000)
+    s.stop()
+}
+
+test "upgrades past maxUpgrades are answered 503 (issue #129)" {
+    let s = new HttpServer()
+    assertEq(s.maxUpgrades, 1024)
+    s.maxUpgrades = 2
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) { ws.messages(fn(m: WsMessage) {}) })
+    s.get("/", fn(req: HttpRequest) => HttpResponse.text("ok"))
+    s.start(0)
+    let a = upgrade(s)
+    let b = upgrade(s)
+    assertEq(a.second + " " + b.second, "101 101")
+    for (i in 0..3) {
+        let c = upgrade(s)
+        assertEq(c.second, "503")
+        c.first.close()
+    }
+    assertEq(s.activeUpgrades(), 2)
+    assertEq(HttpClient.fetch(s.baseUrl() + "/").status, 200)       // (plain requests go on)
+    a.first.close()
+    assert(soon(fn() => s.activeUpgrades() == 1), "one left")
+    let d = upgrade(s)
+    assertEq(d.second, "101")
+    b.first.close()
+    d.first.close()
+    assert(soon(fn() => s.activeUpgrades() == 0 && s.activeConnections() == 0), "all left")
+    s.stop()
+}
+
+test "upgrades from one address past maxUpgradesPerAddress are answered 503 (issue #129)" {
+    let s = new HttpServer()
+    assertEq(s.maxUpgradesPerAddress, 0)
+    s.maxUpgradesPerAddress = 2
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) { ws.messages(fn(m: WsMessage) {}) })
+    s.start(0)
+    let a = upgrade(s)
+    let b = upgrade(s)
+    let c = upgrade(s)
+    assertEq(a.second + " " + b.second + " " + c.second, "101 101 503")
+    c.first.close()
+    a.first.close()
+    assert(soon(fn() => s.activeUpgrades() == 1), "one left")
+    let d = upgrade(s)
+    assertEq(d.second, "101")                            // (its place is free again)
+    b.first.close()
+    d.first.close()
+    assert(soon(fn() => s.activeUpgrades() == 0), "all left")
+    s.stop()
+}
+
+test "a full server closes the WebSocket silent for longest for a new one (issue #129)" {
+    let s = new HttpServer()
+    s.maxUpgrades = 2
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) { ws.messages(fn(m: WsMessage) {}) })
+    s.start(0)
+    let a = upgrade(s)
+    Thread.sleepMs(300)
+    let b = upgrade(s)
+    assertEq(a.second + " " + b.second, "101 101")
+    Thread.sleepMs(2300)                                 // both silent for 2 s and more
+    let c = upgrade(s)
+    assertEq(c.second, "101")                            // a, silent for longest, made room
+    let gone = false
+    try { gone = a.first.readExactly(1).size() == 0 } catch (e: Exception) { gone = true }
+    assert(gone || a.first.eof(), "a was closed")
+    assert(soon(fn() => s.activeUpgrades() == 2), "two left")
+    b.first.close()
+    c.first.close()
+    s.stop()
+}
+
+// ── gRPC ─────────────────────────────────────────────────────────────────────
+fn frame(type: int, flags: int, id: int, payload: Bytes) -> Bytes {
+    let f = new Bytes()
+    f.appendUint(payload.size() as long, 3).appendByte(type)
+    f.appendByte(flags)
+    f.appendUint(id as long, 4)
+    f.append(payload)
+    return f
+}
+// Opens a raw HTTP/2 connection whose streams start with this window.
+fn h2(s: GrpcServer, window: long) -> TcpStream {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.setTimeoutMs(5000)
+    t.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    let p = new Bytes()
+    p.appendUint(4, 2).appendUint(window, 4)
+    t.writeBytes(frame(4, 0, 0, p))
+    return t
+}
+// Opens a stream for a call of `method`; its request message, which is empty, only when `whole`.
+fn call(t: TcpStream, id: int, method: string, timeout: string = "", whole: bool = true) {
+    let h = new Bytes()
+    GrpcConn.hpHeader(h, ":method", "POST")
+    GrpcConn.hpHeader(h, ":scheme", "http")
+    GrpcConn.hpHeader(h, ":path", method)
+    GrpcConn.hpHeader(h, "content-type", "application/grpc")
+    if (timeout != "") { GrpcConn.hpHeader(h, "grpc-timeout", timeout) }
+    t.writeBytes(frame(1, 4, id, h))
+    if (whole) { t.writeBytes(frame(0, 1, id, Bytes.fromHex("0000000000"))) }
+}
+// The next frame of this type: "stream id: payload in hex"; "end" when the connection ends first.
+fn next(t: TcpStream, type: int) -> string {
+    while (true) {
+        let h: Bytes = null
+        try { h = t.readExactly(9) } catch (e: TimeoutError) { return "timeout" } catch (e: NetError) { return "end" }
+        let p = t.readExactly(h.readUint(0, 3) as int)
+        if (h.get(3) == type) { return "${h.readUint(5, 4)}: ${p.toHex()}" }
+    }
+    return ""
+}
+fn grpcServer() -> GrpcServer {
+    let s = new GrpcServer()
+    s.workers = 2
+    s.handle("/t.T/Small", fn(c: GrpcCall, b: Bytes) => Bytes.fromString("small"))
+    s.handle("/t.T/Big", fn(c: GrpcCall, b: Bytes) => new Bytes(4000000).appendString(Str.repeat("x", 4000000)))
+    s.handle("/t.T/Slow", fn(c: GrpcCall, b: Bytes) -> Bytes { Thread.sleepMs(700); return Bytes.fromString("slow") })
+    return s
+}
+fn serve(s: GrpcServer) -> Thread {
+    let t = Thread.spawn(fn() { s.listen("127.0.0.1", 0) })
+    while (s.port() <= 0) { Thread.sleepMs(2) }
+    return t
+}
+
+test "an HTTP/2 connection that says nothing is closed (issue #130)" {
+    let s = grpcServer()
+    assertEq(s.idleTimeoutMs, 60000)
+    s.idleTimeoutMs = 200
+    let th = serve(s)
+    // with no stream, and with one whose request never comes
+    let a = h2(s, 65535)
+    let b = h2(s, 65535)
+    call(b, 1, "/t.T/Small", "", false)
+    for (t in [a, b]) {
+        assertEq(next(t, 7), "0: 0000000000000000")                  // GOAWAY, no error
+        assertEq(next(t, 7), "end")
+        t.close()
+    }
+    // a call that takes longer than that is answered
+    let c = GrpcClient.open(s.address())
+    assertEq(c.call("/t.T/Slow", new Bytes()).toString(), "slow")
+    // and a client whose connection was closed meanwhile calls on a new one
+    Thread.sleepMs(1200)
+    assertEq(c.call("/t.T/Small", new Bytes()).toString(), "small")
+    c.close()
+    s.stop()
+    th.join()
+}
+
+test "one address may hold only maxConnectionsPerAddress (issue #130)" {
+    let s = grpcServer()
+    assertEq(s.maxConnectionsPerAddress, 0)
+    s.maxConnectionsPerAddress = 2
+    let th = serve(s)
+    let a = h2(s, 65535)
+    let b = h2(s, 65535)
+    assertEq(next(a, 8)[..2] + next(b, 8)[..2], "0:0:")
+    let c = TcpStream.connect("127.0.0.1", s.port())
+    c.setTimeoutMs(5000)
+    assertEq(next(c, 8), "end")
+    a.close()
+    b.close()
+    c.close()
+    let d = GrpcClient.open(s.address())
+    assert(soon(fn() -> bool {
+        try { return d.call("/t.T/Small", new Bytes()).toString() == "small" } catch (e: GrpcError) { return false }
+    }), "there is room again")
+    d.close()
+    s.stop()
+    th.join()
+}
+
+test "answers a client gives no window for are reset, and the workers freed (issue #133)" {
+    let s = grpcServer()
+    assertEq(s.sendTimeoutMs, 10000)
+    s.sendTimeoutMs = 300
+    let th = serve(s)
+    let t = h2(s, 0)
+    // both workers; a deadline of the client's far away changes nothing
+    call(t, 1, "/t.T/Small")
+    call(t, 3, "/t.T/Small", "99999999H")
+    Thread.sleepMs(50)
+    let c = GrpcClient.open(s.address())
+    let t0 = Time.monotonicMs()
+    assertEq(c.call("/t.T/Small", new Bytes()).toString(), "small")
+    assert(Time.monotonicMs() - t0 < 3000, "the workers came back")
+    let resets = next(t, 3) + " " + next(t, 3)
+    assert(Str.contains(resets, "1: 00000008") && Str.contains(resets, "3: 00000008"), resets)
+    // opening the window a byte at a time does not hold a worker either
+    call(t, 5, "/t.T/Small")
+    call(t, 7, "/t.T/Big")
+    let drip = Thread.spawn(fn() {
+        try { for (i in 0..40) { t.writeBytes(frame(8, 0, 7, Bytes.fromHex("00000001"))); Thread.sleepMs(20) } } catch (e: NetError) {  // (reset meanwhile)
+        }
+    })
+    let more = next(t, 3) + " " + next(t, 3)
+    assert(Str.contains(more, "5: 00000008") && Str.contains(more, "7: 00000008"), more)
+    drip.join()
+    // the connection is still good: a stream it gives room to is answered
+    call(t, 9, "/t.T/Small")
+    t.writeBytes(frame(8, 0, 9, Bytes.fromHex("00001000")))
+    assertEq(next(t, 0), "9: 0000000005" + Bytes.fromString("small").toHex())
+    // the call's own deadline ends the wait too
+    s.sendTimeoutMs = 0
+    call(t, 11, "/t.T/Small", "200m")
+    assertEq(next(t, 3), "11: 00000008")
+    t.close()
+    c.close()
+    s.stop()
+    th.join()
+}
+
+test "a client that opens the windows but reads nothing holds no worker (issue #133)" {
+    let s = grpcServer()
+    s.sendTimeoutMs = 300
+    let th = serve(s)
+    let t = h2(s, 2147483647)
+    t.writeBytes(frame(8, 0, 0, Bytes.fromHex("7fff0000")))
+    for (i in 0..8) { call(t, 1 + 2 * i, "/t.T/Big") }                // (32 MB: more than the sockets buffer)
+    Thread.sleepMs(100)
+    let c = GrpcClient.open(s.address())
+    let t0 = Time.monotonicMs()
+    assertEq(c.call("/t.T/Small", new Bytes()).toString(), "small")
+    assert(Time.monotonicMs() - t0 < 3000, "the workers came back")
+    t.close()
+    c.close()
+    s.stop()
+    th.join()
+}
+
+test "stalled answers hold at most two workers of a connection and half in all (issue #133)" {
+    let s = grpcServer()
+    s.workers = 8
+    assertEq(s.maxStalledPerConnection, 2)
+    s.sendTimeoutMs = 3000
+    let th = serve(s)
+    let t = h2(s, 0)
+    // six calls the client gives no window for: two wait, four are reset at once
+    for (k in 0..6) { call(t, 1 + 2 * k, "/t.T/Small") }
+    let resets = new Array<string>()
+    for (k in 0..4) { resets.push(next(t, 3)) }
+    for (r in resets) { assert(Str.contains(r, ": 00000008"), r) }
+    assert(soon(fn() => s.stalledAnswers.get() == 2), "two wait")
+    // a second such connection gets its two as well; a third finds half the workers
+    // (four) waiting already, and its answers are reset at once
+    let u = h2(s, 0)
+    call(u, 1, "/t.T/Small")
+    call(u, 3, "/t.T/Small")
+    assert(soon(fn() => s.stalledAnswers.get() == 4), "four wait")
+    let v = h2(s, 0)
+    call(v, 1, "/t.T/Small")
+    assertEq(next(v, 3), "1: 00000008")
+    // the other workers still answer an honest client
+    let c = GrpcClient.open(s.address())
+    let t0 = Time.monotonicMs()
+    assertEq(c.call("/t.T/Small", new Bytes()).toString(), "small")
+    assert(Time.monotonicMs() - t0 < 1000, "answered at once")
+    // a connection that has had 8 answers reset this way is closed (GOAWAY 11)
+    for (k in 6..10) { call(t, 1 + 2 * k, "/t.T/Small") }
+    let away = next(t, 7)
+    assert(Str.endsWith(away, "0000000b"), away)
+    assertEq(next(t, 3) == "end" || next(t, 3) == "end", true)
+    t.close()
+    u.close()
+    v.close()
+    c.close()
+    s.stop()
+    th.join()
+}
+
+test "a full gRPC server closes the connection quiet for longest for a new one (issue #130)" {
+    let s = grpcServer()
+    s.maxConnections = 3
+    let th = serve(s)
+    let quiet = new Array<TcpStream>()
+    for (i in 0..3) { quiet.push(h2(s, 65535)); Thread.sleepMs(100) }
+    Thread.sleepMs(2300)
+    let c = GrpcClient.open(s.address())
+    assertEq(c.call("/t.T/Small", new Bytes()).toString(), "small")
+    // the first, quiet for longest, was told to go
+    assert(Str.endsWith(next(quiet[0], 7), "00000000"), "GOAWAY to the first")
+    for (q in quiet) { q.close() }
+    c.close()
+    s.stop()
+    th.join()
+}

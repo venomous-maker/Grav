@@ -15,11 +15,14 @@
 //
 // receive() returns null once the connection is closed. Pings are answered
 // automatically; fragmented messages are reassembled. send() may be called from
-// several threads at once. wss:// uses TLS (lib/net/tls.grav); servers get it from HttpServer.startTls.
+// several threads at once. A server's side of a connection pings a client that has
+// gone quiet and closes it if nothing comes back (idleTimeoutMs), and a send the client
+// takes nothing of fails instead of waiting for ever (writeTimeoutMs). wss:// uses TLS (lib/net/tls.grav); servers get it from HttpServer.startTls.
 import "../collections/array.grav"
 import "../text/string.grav"
 import "../data/bytes.grav"
 import "../concurrency/async.grav"
+import "../sys/time.grav"
 import "tcp.grav"
 import "tls.grav"
 import "url.grav"
@@ -126,6 +129,25 @@ namespace std.net {
         }
         return 1;
     }
+    /* How long the socket's reads (or writes) wait: SO_RCVTIMEO or SO_SNDTIMEO, 0 for ever. */
+    static void grav_ws_timeout(GravSock* s, int which, int ms) {
+        struct timeval tv;
+        tv.tv_sec = ms > 0 ? ms / 1000 : 0;
+        tv.tv_usec = ms > 0 ? (ms % 1000) * 1000 : 0;
+        setsockopt(s->fd, SOL_SOCKET, which, &tv, sizeof tv);
+    }
+    /* Waits for input: 1 some came, 0 the connection has ended, 2 none in the time reads wait. */
+    static int grav_ws_wait(GravSock* s) {
+        if (s->eof) return 0;
+        int r = grav_sock_fill(s);
+        if (r < 0 && s->timedOut) { s->timedOut = 0; return 2; }
+        return r > 0;
+    }
+    /* Notes that a frame came now (for HttpServer.maxUpgrades: the quietest goes first). */
+    static void grav_ws_heard(GravSock* s) {
+        struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts);
+        s->heard = (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    }
     static void grav_ws_mask(unsigned char* p, long long n, const unsigned char key[4]) {
         for (long long i = 0; i < n; i++) p[i] ^= key[i & 3];
     }
@@ -160,6 +182,19 @@ namespace std.net {
         public closeReason: string
         // Messages larger than this (bytes) close the connection with 1009.
         public maxMessageBytes: int
+        // A connection that sends no frame for this many milliseconds is closed: receive()
+        // returns null. It is pinged half way there, and the answer (which browsers and
+        // other clients send by themselves) keeps it open; so does a Grav client's, while
+        // it waits in receive(). 60000 on a server's side; 0 (never) on a client's. It
+        // counts while receive() waits, and a change applies from the next receive().
+        public idleTimeoutMs: int
+        // A send of which the other side takes nothing for this many milliseconds (it has
+        // stopped reading) throws TimeoutError, and the connection is closed: part of a
+        // message may have gone. 10000 on a server's side; 0 (never) on a client's.
+        public writeTimeoutMs: int
+        private idleSet: int          // the idleTimeoutMs and writeTimeoutMs the socket has now
+        private writeSet: int
+        private broken: bool          // a write failed (under sendLock): nothing may follow it
         // The request path (server side) or URL (client side).
         public path: string
         // The upgrade request (server side: its headers, cookies, remote address and
@@ -175,6 +210,11 @@ namespace std.net {
             self.closeReason = "";
             self.maxMessageBytes = 16 * 1024 * 1024;
             self.path = path;
+            self.idleTimeoutMs = 0;
+            self.writeTimeoutMs = 0;
+            self.idleSet = 0;
+            self.writeSet = 0;
+            self.broken = false;
         }
 
         // ── opening ────────────────────────────────────────────────────────────
@@ -216,7 +256,8 @@ namespace std.net {
             return new WebSocket(conn, true, url);
         }
 
-        // Complete the server side of the handshake for an upgrade request.
+        // Complete the server side of the handshake for an upgrade request. The WebSocket
+        // has an idleTimeoutMs of 60 s and a writeTimeoutMs of 10 s; the handler may change them.
         static fn accept(req: HttpRequest, conn: TcpStream) -> WebSocket {
             let key = req.header("Sec-WebSocket-Key");
             if (!Str.equalsIgnoreCase(req.header("Upgrade"), "websocket") || key == "") {
@@ -234,6 +275,10 @@ namespace std.net {
             conn.setNoDelay(true);
             let ws = new WebSocket(conn, false, req.path);
             ws.request = req;
+            ws.idleTimeoutMs = 60000;
+            ws.writeTimeoutMs = 10000;
+            let sock = conn.handle();
+            %{ grav_ws_heard((GravSock*)sock); %};
             return ws;
         }
 
@@ -278,7 +323,8 @@ namespace std.net {
         }
 
         // ── sending ────────────────────────────────────────────────────────────
-        // Sends a text message.
+        // Sends a text message (NetError when the connection is closed or fails, and
+        // TimeoutError past writeTimeoutMs; it is closed then).
         public fn send(text: string) { self.sendFrame(1, Bytes.fromString(text)); }
         // Sends a binary message.
         public fn sendBytes(data: Bytes) { self.sendFrame(2, data); }
@@ -313,25 +359,90 @@ namespace std.net {
             } else {
                 frame.append(payload);
             }
-            self.sendLock.withLock(fn() { self.conn.writeBytes(frame); });
+            self.sendLock.lock();
+            try {
+                if (self.broken) { throw new NetError("send on a closed WebSocket (" + self.path + ")"); }
+                if (self.writeTimeoutMs != self.writeSet) {
+                    self.writeSet = self.writeTimeoutMs;
+                    let h = self.conn.handle();
+                    let ms = self.writeSet;
+                    %{ grav_ws_timeout((GravSock*)h, SO_SNDTIMEO, ms); %};
+                }
+                self.conn.writeBytes(frame);
+            } catch (e: Exception) {
+                if (!self.broken) { self.breakOff(); }
+                throw e;
+            } finally {
+                self.sendLock.unlock();
+            }
             free(frame);
+        }
+        // Ends a connection a write failed on (with sendLock held). The socket is shut
+        // down, not closed: a thread waiting in receive() wakes, and closes it.
+        private fn breakOff() {
+            self.broken = true;
+            self.open = false;
+            if (self.closeCode == 0) { self.closeCode = 1006; }
+            if (self.conn.isClosed()) { return; }
+            let h = self.conn.handle();
+            %{ shutdown(((GravSock*)h)->fd, SHUT_RDWR); %};
         }
 
         // ── receiving ──────────────────────────────────────────────────────────
-        // The next message, or null once the connection has closed.
+        // Waits for a frame to begin; false once the connection has ended, or has been
+        // idle for idleTimeoutMs (it is pinged when half of that has passed).
+        private fn awaitFrame() -> bool {
+            let h = self.conn.handle();
+            if (self.idleTimeoutMs != self.idleSet) {
+                self.idleSet = self.idleTimeoutMs;
+                let half = self.idleSet > 0 ? self.idleSet / 2 + 1 : 0;
+                %{ grav_ws_timeout((GravSock*)h, SO_RCVTIMEO, half); %};
+            }
+            let pinged = false;
+            while (self.conn.bufferedBytes() == 0) {
+                if (self.conn.isClosed()) { return false; }
+                let got = %{ grav_ws_wait((GravSock*)h) %} as int;
+                if (got != 2) { return got == 1; }
+                if (!self.open) { return false; }
+                if (pinged) {
+                    self.closeCode = 1006;
+                    self.close(1001, "idle timeout");
+                    return false;
+                }
+                pinged = true;
+                try { self.writeFrame(9, new Bytes()); } catch (e: Exception) { return false; }
+            }
+            if (!self.client) { %{ grav_ws_heard((GravSock*)h); %}; }
+            return true;
+        }
+        // Closes the socket with sendLock held, so no other thread is writing to its
+        // descriptor (whose number may be another file's a moment later). A write that is
+        // waiting is ended first.
+        private fn hangUp() {
+            if (!self.sendLock.tryLock()) {
+                let h = self.conn.handle();
+                if (!self.conn.isClosed()) { %{ shutdown(((GravSock*)h)->fd, SHUT_RDWR); %}; }
+                self.sendLock.lock();
+            }
+            self.broken = true;
+            self.conn.close();
+            self.sendLock.unlock();
+        }
+        // The connection ended without a close frame.
+        private fn lost() {
+            self.open = false;
+            self.hangUp();
+            if (self.closeCode == 0) { self.closeCode = 1006; }       // abnormal closure
+        }
+        // The next message, or null once the connection has closed (closeCode is 1006 when
+        // it broke off, inside a message too, or was idle for idleTimeoutMs).
         public fn receive() -> WsMessage {
             let assembled: Bytes = null;
             let binaryMsg = false;
             while (self.open) {
+                if (!self.awaitFrame()) { self.lost(); return null; }
                 let head: Bytes = null;
-                try {
-                    head = self.conn.readExactly(2);
-                } catch (e: Exception) {
-                    self.open = false;
-                    self.conn.close();
-                    if (self.closeCode == 0) { self.closeCode = 1006; }   // abnormal closure
-                    return null;
-                }
+                try { head = self.conn.readExactly(2); } catch (e: Exception) { self.lost(); return null; }
                 let b0 = head.get(0);
                 let b1 = head.get(1);
                 free(head);
@@ -347,15 +458,18 @@ namespace std.net {
                     self.close(1002, "protocol error");
                     return null;
                 }
-                if (len == 126) { let ext = self.conn.readExactly(2); len = ext.readUint(0, 2); free(ext); }
-                else if (len == 127) { let ext = self.conn.readExactly(8); len = ext.readUint(0, 8); free(ext); }
-                if (len < 0 || len > (self.maxMessageBytes as long)) {
-                    self.close(1009, "message too big");
-                    return null;
-                }
                 let key: Bytes = null;
-                if (masked) { key = self.conn.readExactly(4); }
-                let payload = len > 0 ? self.conn.readExactly(len as int) : new Bytes();
+                let payload: Bytes = null;
+                try {
+                    if (len == 126) { let ext = self.conn.readExactly(2); len = ext.readUint(0, 2); free(ext); }
+                    else if (len == 127) { let ext = self.conn.readExactly(8); len = ext.readUint(0, 8); free(ext); }
+                    if (len < 0 || len > (self.maxMessageBytes as long)) {
+                        self.close(1009, "message too big");
+                        return null;
+                    }
+                    if (masked) { key = self.conn.readExactly(4); }
+                    payload = len > 0 ? self.conn.readExactly(len as int) : new Bytes();
+                } catch (e: Exception) { self.lost(); return null; }       // (cut short, or it stopped arriving)
                 if (masked) {
                     let p = payload.rawData();
                     let kp = key.rawData();
@@ -363,7 +477,10 @@ namespace std.net {
                     %{ grav_ws_mask(p, n, kp); %};
                     free(key);
                 }
-                if (opcode == 9) { if (self.open) { self.writeFrame(10, payload); } continue; }   // ping -> pong
+                if (opcode == 9) {                                                              // ping -> pong
+                    try { if (self.open) { self.writeFrame(10, payload); } } catch (e: Exception) { self.lost(); return null; }
+                    continue;
+                }
                 if (opcode == 10) { continue; }                                                 // pong
                 if (opcode == 8) {                                                              // close
                     if (payload.size() == 1) { self.close(1002, "protocol error"); return null; }
@@ -379,7 +496,7 @@ namespace std.net {
                         try { self.writeFrame(8, reply); } catch (e: Exception) {}
                         self.open = false;
                     }
-                    self.conn.close();
+                    self.hangUp();
                     return null;
                 }
                 if ((opcode == 1 || opcode == 2) && assembled == null) {
@@ -421,15 +538,16 @@ namespace std.net {
         public fn close() { self.close(1000, ""); }
         // Send a close frame with a status code and reason, then close the socket.
         public fn close(code: int, reason: string) {
-            if (!self.open) { self.conn.close(); return; }
+            if (!self.open) { self.hangUp(); return; }
             self.open = false;
             let body = new Bytes();
             body.appendUint(code as long, 2).appendString(reason);
             try { self.writeFrame(8, body); } catch (e: Exception) {}
             // Give the peer a moment to answer with its own close frame.
             self.conn.setTimeoutMs(1000);
+            let until = Time.monotonicMs() + 1000;               // (one that goes on sending is not waited for)
             try {
-                while (true) {
+                while (Time.monotonicMs() < until) {
                     let head = self.conn.readExactly(2);
                     let len = head.get(1) & 127;
                     let masked = (head.get(1) & 128) != 0;
@@ -439,7 +557,7 @@ namespace std.net {
                     if ((head.get(0) & 15) == 8) { break; }
                 }
             } catch (e: Exception) {}
-            self.conn.close();
+            self.hangUp();
         }
     }
 
