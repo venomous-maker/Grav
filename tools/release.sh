@@ -146,7 +146,7 @@ fi
 
 # ── commit, tag, push ──────────────────────────────────────────────────────────
 step "Releasing $NAME $TAG"
-echo "$notes" | sed 's/^/    /' | head -40
+sed -n '1,40s/^/    /p' <<<"$notes"   # (not | head: with pipefail, a long section would end the script)
 if [ "$DRY" = 1 ]; then
     git checkout -q -- CHANGELOG.md CMakeLists.txt 2>/dev/null || true
     echo; echo "Dry run: nothing committed, tagged or pushed."; exit 0
