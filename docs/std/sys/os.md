@@ -35,6 +35,7 @@ false
 | `platform()`, `arch()`, `kernel()` | e.g. `"linux"`, `"x86_64"`, the kernel version |
 | `hostname()`, `user()`, `home()` | the machine name, the user name, the home directory |
 | `cwd()`, `chdir(path)` | the working directory, and changing it |
+| `umask(mask)` | sets the bits new files and folders leave out; returns the old mask |
 | `pid()`, `ppid()` | this process's id and its parent's |
 | `cpuCount()`, `pageSize()` | online CPU cores, the memory page size |
 | `getEnv`, `getEnvOr`, `hasEnv`, `setEnv`, `unsetEnv` | environment variables (`getEnv` gives `""` when unset) |
@@ -75,6 +76,7 @@ fn main() {
 - `static fn home() -> string` — The home directory ($HOME).
 - `static fn cwd() -> string` — The working directory.
 - `static fn chdir(path: string) -> bool` — Changes the working directory; whether it worked.
+- `static fn umask(mask: int) -> int` — Sets the permission bits taken away from files and folders this process makes from now on (0o022: others can read, not write; 0o077: only this user) and returns the mask it had; for the whole process, every thread.
 - `static fn pid() -> int` — This process's id.
 - `static fn ppid() -> int` — The parent process's id.
 - `static fn cpuCount() -> int` — The number of CPU cores online.

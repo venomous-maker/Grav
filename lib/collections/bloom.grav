@@ -9,8 +9,16 @@
 // No false negatives: what was added always answers true. Items cannot be
 // removed. Adding is safe from several threads at once (each bit is set with
 // an atomic OR). toBytes and fromBytes keep a filter in a cache or a file.
+//
+// Items may be chosen by clients: each filter hashes with a random secret of its
+// own, so nobody outside can work out items that make another one test as seen, or
+// that fill the filter faster than others do. (Adding many more than it expects
+// still raises its false positive rate.) The secret is in toBytes's bytes: do not
+// show them to clients. A filter saved before filters had secrets keeps working
+// without one: rebuild it if clients choose its items.
 import "../core/exception.grav"
 import "../data/bytes.grav"
+import "hashmap.grav"
 
 namespace std.collections {
 
@@ -19,30 +27,76 @@ namespace std.collections {
     #include <string.h>
     #include <stdint.h>
     #include <math.h>
-    /* Two independent 64-bit hashes of the item (FNV-1a, and a multiply-xorshift
-       mix of it); bit i of k is h1 + i*h2 (Kirsch and Mitzenmacher). */
-    static void grav_bloom_hashes(const char* s, uint64_t* h1, uint64_t* h2) {
-        uint64_t h = 1469598103934665603ULL;
-        for (const unsigned char* p = (const unsigned char*)s; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+    /* Two 64-bit hashes of the item: SipHash-1-3 under the filter's seed, and a
+       multiply-xorshift mix of it; bit i of k is h1 + i*h2 (Kirsch and Mitzenmacher).
+       With seed 0 (a filter saved before there were seeds) the first is FNV-1a. */
+    #define GRAV_BLOOM_ROTL(x, b) (((x) << (b)) | ((x) >> (64 - (b))))
+    #define GRAV_BLOOM_SIP(a, b, c, d) do { \
+        a += b; b = GRAV_BLOOM_ROTL(b, 13); b ^= a; a = GRAV_BLOOM_ROTL(a, 32); c += d; d = GRAV_BLOOM_ROTL(d, 16); d ^= c; \
+        a += d; d = GRAV_BLOOM_ROTL(d, 21); d ^= a; c += b; b = GRAV_BLOOM_ROTL(b, 17); b ^= c; c = GRAV_BLOOM_ROTL(c, 32); } while (0)
+    /* 8 bytes, lowest first on any machine: a saved filter may move to another. */
+    static uint64_t grav_bloom_word(const char* p) {
+        uint64_t w; memcpy(&w, p, 8);
+    #if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+        w = __builtin_bswap64(w);
+    #endif
+        return w;
+    }
+    static void grav_bloom_hashes(const char* s, uint64_t k0, uint64_t k1, uint64_t* h1, uint64_t* h2) {
+        uint64_t h;
+        if (k0 | k1) {
+            size_t n = strlen(s), i = 0;
+            uint64_t a = k0 ^ 0x736f6d6570736575ULL, b = k1 ^ 0x646f72616e646f6dULL;
+            uint64_t c = k0 ^ 0x6c7967656e657261ULL, d = k1 ^ 0x7465646279746573ULL, w;
+            for (; i + 8 <= n; i += 8) { w = grav_bloom_word(s + i); d ^= w; GRAV_BLOOM_SIP(a, b, c, d); a ^= w; }
+            /* the last n % 8 bytes, and the length on top */
+            w = (uint64_t)n << 56;
+            if (i < n && n >= 8) w |= grav_bloom_word(s + n - 8) >> (8 * (8 - (n - i)));
+            else for (int j = 0; i < n; i++, j += 8) w |= (uint64_t)(unsigned char)s[i] << j;
+            d ^= w; GRAV_BLOOM_SIP(a, b, c, d); a ^= w;
+            c ^= 0xff;
+            GRAV_BLOOM_SIP(a, b, c, d); GRAV_BLOOM_SIP(a, b, c, d); GRAV_BLOOM_SIP(a, b, c, d);
+            h = a ^ b ^ c ^ d;
+        } else {
+            h = 1469598103934665603ULL;
+            for (const unsigned char* p = (const unsigned char*)s; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+        }
         uint64_t m = h ^ (h >> 33); m *= 0xff51afd7ed558ccdULL; m ^= m >> 33; m *= 0xc4ceb9fe1a85ec53ULL; m ^= m >> 33;
         *h1 = h; *h2 = m | 1;
     }
+    static long long grav_bloom_made = 0;                        /* filters made so far */
+    /* The bit a hash stands for: its share of the range (a multiply, where a remainder
+       is a slow division). A filter without a secret keeps the remainder it was made with. */
+    static inline uint64_t grav_bloom_bit(uint64_t h, uint64_t nbits, int seeded) {
+    #ifdef __SIZEOF_INT128__
+        if (seeded) return (uint64_t)(((unsigned __int128)h * nbits) >> 64);
+    #else
+        if (seeded) {
+            uint64_t hl = (uint32_t)h, hh = h >> 32, nl = (uint32_t)nbits, nh = nbits >> 32;
+            uint64_t mid = hh * nl + (hl * nl >> 32), low = hl * nh + (uint32_t)mid;
+            return hh * nh + (mid >> 32) + (low >> 32);
+        }
+    #endif
+        return h % nbits;
+    }
     /* Sets the item's k bits; how many were newly set (0: it was probably there already). */
-    static int grav_bloom_add(unsigned char* bits, uint64_t nbits, int k, const char* s) {
-        uint64_t h1, h2; grav_bloom_hashes(s, &h1, &h2);
+    static int grav_bloom_add(unsigned char* bits, uint64_t nbits, int k, uint64_t k0, uint64_t k1, const char* s) {
+        uint64_t h1, h2; grav_bloom_hashes(s, k0, k1, &h1, &h2);
+        int seeded = (k0 | k1) != 0;
         int fresh = 0;
         for (int i = 0; i < k; i++) {
-            uint64_t b = (h1 + (uint64_t)i * h2) % nbits;
+            uint64_t b = grav_bloom_bit(h1 + (uint64_t)i * h2, nbits, seeded);
             unsigned char mask = (unsigned char)(1u << (b & 7));
             unsigned char before = __atomic_fetch_or(&bits[b >> 3], mask, __ATOMIC_RELAXED);
             if (!(before & mask)) fresh++;
         }
         return fresh;
     }
-    static int grav_bloom_has(const unsigned char* bits, uint64_t nbits, int k, const char* s) {
-        uint64_t h1, h2; grav_bloom_hashes(s, &h1, &h2);
+    static int grav_bloom_has(const unsigned char* bits, uint64_t nbits, int k, uint64_t k0, uint64_t k1, const char* s) {
+        uint64_t h1, h2; grav_bloom_hashes(s, k0, k1, &h1, &h2);
+        int seeded = (k0 | k1) != 0;
         for (int i = 0; i < k; i++) {
-            uint64_t b = (h1 + (uint64_t)i * h2) % nbits;
+            uint64_t b = grav_bloom_bit(h1 + (uint64_t)i * h2, nbits, seeded);
             if (!(__atomic_load_n(&bits[b >> 3], __ATOMIC_RELAXED) & (1u << (b & 7)))) return 0;
         }
         return 1;
@@ -61,6 +115,9 @@ namespace std.collections {
         public hashCount: int
         // Items added that set a new bit (about how many distinct items it holds).
         private added: long = 0
+        // The filter's secret (both 0: none, see fromBytes).
+        private seed0: long
+        private seed1: long
         // A filter for about `expectedItems` with at most `falsePositiveRate` (0 to
         // 1) of unseen items answering true: m = -n ln p / (ln 2)^2 bits, k = m/n ln 2.
         constructor(expectedItems: long, falsePositiveRate: double = 0.01) {
@@ -72,6 +129,10 @@ namespace std.collections {
             let k = %{ (int)round((double)self->bitCount / n * log(2.0)) %} as int;
             self.hashCount = k < 1 ? 1 : (k > 30 ? 30 : k);
             self.bits = BloomFilter.alloc(self.bitCount);
+            // (from the process's random secret: no system call per filter)
+            let id = %{ __atomic_add_fetch(&grav_bloom_made, 1, __ATOMIC_RELAXED) %} as long;
+            self.seed0 = keyedHashOf("bloom ${id} a") | 1;
+            self.seed1 = keyedHashOf("bloom ${id} b");
         }
         private static fn alloc(nbits: long) -> byte* {
             let p = %{ (unsigned char*)calloc((size_t)((nbits + 7) / 8), 1) %} as byte*;
@@ -82,14 +143,14 @@ namespace std.collections {
 
         // Adds an item; whether it was new (false when it probably was there).
         fn add(item: string) -> bool {
-            let fresh = %{ grav_bloom_add(self->bits, (uint64_t)self->bitCount, self->hashCount, item) %} as int;
+            let fresh = %{ grav_bloom_add(self->bits, (uint64_t)self->bitCount, self->hashCount, (uint64_t)self->seed0, (uint64_t)self->seed1, item) %} as int;
             if (fresh > 0) { %{ __atomic_add_fetch(&self->added, 1, __ATOMIC_RELAXED); %}; }   // (adds may run on several threads)
             return fresh > 0;
         }
         fn addAll(items: Array<string>) { for (x in items) { self.add(x); } }
         // False: certainly never added. True: probably added.
         fn mightContain(item: string) -> bool {
-            return %{ grav_bloom_has(self->bits, (uint64_t)self->bitCount, self->hashCount, item) %} as bool;
+            return %{ grav_bloom_has(self->bits, (uint64_t)self->bitCount, self->hashCount, (uint64_t)self->seed0, (uint64_t)self->seed1, item) %} as bool;
         }
         // About how many distinct items were added.
         fn approximateCount() -> long { return %{ __atomic_load_n(&self->added, __ATOMIC_RELAXED) %} as long; }
@@ -104,37 +165,52 @@ namespace std.collections {
         // Forgets everything.
         fn clear() { %{ memset(self->bits, 0, (size_t)((self->bitCount + 7) / 8)); %}; self.added = 0; }
 
-        // The filter as bytes (16 bytes of sizes, then its bits): to keep it.
+        // The filter as bytes, to keep it: its sizes (16 bytes), its secret (16
+        // bytes; none for a filter that has none) and its bits.
         fn toBytes() -> Bytes {
             let n = self.byteSize();
-            let out = new Bytes((n + 16) as int);
+            let seeded = (self.seed0 | self.seed1) != 0;
+            let out = new Bytes((n + (seeded ? 32 : 16)) as int);
+            let k = seeded ? self.hashCount | 256 : self.hashCount;               // (256: a secret follows)
             for (shift in [56, 48, 40, 32, 24, 16, 8, 0]) { out.appendByte(((self.bitCount >> shift) & 255) as int); }
-            for (shift in [24, 16, 8, 0]) { out.appendByte((self.hashCount >> shift) & 255); }
+            for (shift in [24, 16, 8, 0]) { out.appendByte((k >> shift) & 255); }
             for (shift in [24, 16, 8, 0]) { out.appendByte(((self.added >> shift) & 255) as int); }
+            if (seeded) {
+                for (seed in [self.seed0, self.seed1]) {
+                    for (shift in [56, 48, 40, 32, 24, 16, 8, 0]) { out.appendByte(((seed >> shift) & 255) as int); }
+                }
+            }
             let p = self.bits;
             %{ memcpy(out->data + out->len, p, (size_t)n); out->len += (int)n; %};
             return out;
         }
-        // A filter from toBytes's bytes; ValueError when they are not one.
+        // A filter from toBytes's bytes; ValueError when they are not one. Bytes
+        // written before filters had a secret load too, as a filter without one.
         static fn fromBytes(b: Bytes) -> BloomFilter {
             if (b.size() < 16) { throw new ValueError("not a BloomFilter: too short"); }
-            let nbits: long = 0;
-            for (i in 0..8) { nbits = (nbits << 8) | (b.get(i) as long); }
-            let k = 0;
-            for (i in 8..12) { k = (k << 8) | b.get(i); }
-            let added: long = 0;
-            for (i in 12..16) { added = (added << 8) | (b.get(i) as long); }
-            if (nbits < 1 || k < 1 || k > 30 || (b.size() - 16) as long != (nbits + 7) / 8) { throw new ValueError("not a BloomFilter: the sizes do not match"); }
+            let nbits = BloomFilter.number(b, 0, 8);
+            let k = BloomFilter.number(b, 8, 12);
+            let head = 16;
+            if ((k & 256) != 0) { k = k - 256; head = 32; }
+            if (nbits < 1 || k < 1 || k > 30 || b.size() < head || (b.size() - head) as long != (nbits + 7) / 8) { throw new ValueError("not a BloomFilter: the sizes do not match"); }
             let f = new BloomFilter(1, 0.5);
-            %{ free(f->bits); %};
+            %{ free(f->bits); f->bits = 0; %};
             f.bitCount = nbits;
-            f.hashCount = k;
-            f.added = added;
+            f.hashCount = k as int;
+            f.added = BloomFilter.number(b, 12, 16);
+            f.seed0 = head == 32 ? BloomFilter.number(b, 16, 24) : 0 as long;
+            f.seed1 = head == 32 ? BloomFilter.number(b, 24, 32) : 0 as long;
             f.bits = BloomFilter.alloc(nbits);
             let p = f.bits;
             let src = b.rawData();
-            %{ memcpy(p, src + 16, (size_t)((nbits + 7) / 8)); %};
+            %{ memcpy(p, src + head, (size_t)((nbits + 7) / 8)); %};
             return f;
+        }
+        // Bytes from..to as one number, the first the highest.
+        private static fn number(b: Bytes, from: int, to: int) -> long {
+            let n: long = 0;
+            for (i in from..to) { n = (n << 8) | (b.get(i) as long); }
+            return n;
         }
     }
 }

@@ -36,6 +36,35 @@ import "http.grav"
 namespace std.net {
 
     %{
+    #include <sys/stat.h>
+    /* For serveDir: what `dir`/`rest` is, looking at each name under `dir` without
+       following links (`rest` has no ".." and no "\\"): 0 nothing there, 1 a file, 2 a
+       folder, 3 a symbolic link on the way (the caller resolves the real path then). */
+    static int grav_serve_kind(const char* dir, const char* rest) {
+        size_t dn = strlen(dir), rn = strlen(rest);
+        char* p = (char*)malloc(dn + rn + 2);
+        if (!p) return 0;
+        memcpy(p, dir, dn);
+        size_t n = dn;
+        struct stat st;
+        int kind = stat(dir, &st) == 0 && S_ISDIR(st.st_mode) ? 2 : 0;
+        size_t i = 0;
+        while (kind == 2 && i < rn) {
+            size_t j = i;
+            while (j < rn && rest[j] != '/') j++;
+            if (j > i && !(j - i == 1 && rest[i] == '.')) {
+                if (n == 0 || p[n - 1] != '/') p[n++] = '/';
+                memcpy(p + n, rest + i, j - i); n += j - i; p[n] = 0;
+                if (lstat(p, &st) != 0) kind = 0;
+                else if (S_ISLNK(st.st_mode)) kind = 3;
+                else if (S_ISDIR(st.st_mode)) kind = 2;
+                else kind = j >= rn ? 1 : 0;          /* (a file with more after it: nothing) */
+            }
+            i = j + 1;
+        }
+        free(p);
+        return kind;
+    }
     #include <strings.h>
     #include <unistd.h>
     #include <sys/resource.h>
@@ -552,6 +581,8 @@ namespace std.net {
         private logLock: Mutex
         private tls: TlsContext
         private slashesAllowed: bool              // allowEncodedSlashes
+        private dotfilesAllowed: bool             // allowDotfiles
+        private linkRoots: Array<string>          // allowLinksInto
         private corsPolicy: Cors
         private notFoundHandler: fn(HttpRequest) -> HttpResponse
         private errorHandler: fn(HttpRequest, string) -> HttpResponse
@@ -630,6 +661,8 @@ namespace std.net {
             self.logLock = new Mutex();
             self.tls = null;
             self.slashesAllowed = false;
+            self.dotfilesAllowed = false;
+            self.linkRoots = new Array<string>();
             self.corsPolicy = null;
             self.notFoundHandler = null;
             self.errorHandler = null;
@@ -705,18 +738,46 @@ namespace std.net {
         public fn corsPolicyOrNull() -> Cors { return self.corsPolicy; }
         // Serves the files under `dir` at URLs starting with `prefix` ("/static" maps
         // /static/css/site.css to dir/css/site.css; a folder serves its index.html).
-        // Paths that try to leave `dir` (with "..") get 404. Files get an ETag, so
-        // repeat visits are answered 304 Not Modified, and Range requests work.
+        // Paths that try to leave `dir` get 404: with "..", and through a symbolic link
+        // that points outside it (a link within it is followed). So does a hidden file or
+        // folder, a name starting with "." (.env, .git/config), unless allowDotfiles(true);
+        // /.well-known/ is served. Files get an ETag, so repeat visits are answered
+        // 304 Not Modified, and Range requests work.
         public fn serveDir(prefix: string, dir: string) -> HttpServer {
             let base = Str.endsWith(prefix, "/") ? prefix : prefix + "/";
+            let rootNow = Path.realPath(dir);                     // (worked out once, if dir is there yet)
             return self.get(base + "*", fn(req: HttpRequest) -> HttpResponse {
                 if (req.hasEncodedSlash()) { return HttpResponse.notFound(); }   // (no file name has a slash)
                 let rest = req.param("*");
-                for (seg in Str.split(rest, "/")) { if (seg == ".." || Str.contains(seg, "\\")) { return HttpResponse.notFound(); } }
+                let first = true;
+                for (seg in Str.split(rest, "/")) {
+                    if (seg == ".." || Str.contains(seg, "\\")) { return HttpResponse.notFound(); }
+                    if (Str.startsWith(seg, ".") && seg != "." && !self.dotfilesAllowed &&
+                            !(first && seg == ".well-known")) { return HttpResponse.notFound(); }
+                    if (seg != "" && seg != ".") { first = false; }
+                }
+                // Each name under dir is looked at without following links; only when one is
+                // a link is the real path worked out, and it must be inside dir's.
                 let path = rest == "" ? dir : Path.combine(dir, rest);
-                if (Dir.exists(path)) { path = Path.combine(path, "index.html"); }
+                let kind = %{ grav_serve_kind(dir, rest) %} as int;
+                if (kind == 2) {
+                    path = Path.combine(path, "index.html");
+                    let withIndex = rest + "/index.html";
+                    kind = %{ grav_serve_kind(dir, withIndex) %} as int;
+                }
+                if (kind == 3) {
+                    let root = rootNow != "" ? rootNow : Path.realPath(dir);
+                    path = Path.realPath(path);
+                    if (!self.linkTargetAllowed(path, root)) { return HttpResponse.notFound(); }
+                    if (Dir.exists(path)) {
+                        path = Path.realPath(Path.combine(path, "index.html"));
+                        if (!self.linkTargetAllowed(path, root)) { return HttpResponse.notFound(); }
+                    }
+                    if (!new File(path).exists() || Dir.exists(path)) { return HttpResponse.notFound(); }
+                    kind = 1;
+                }
+                if (kind != 1) { return HttpResponse.notFound(); }
                 let f = new File(path);
-                if (!f.exists()) { return HttpResponse.notFound(); }
                 let res = HttpResponse.file(path);
                 res.etag("${f.size()}-${f.modified()}");
                 return res;
@@ -733,6 +794,26 @@ namespace std.net {
         // the parameter "a/b" (check it before using it as a file name), and req.path
         // shows it as "%2F". serveDir answers 404 for one.
         public fn allowEncodedSlashes(on: bool) -> HttpServer { self.slashesAllowed = on; return self; }
+        // Whether serveDir serves hidden files and folders, names starting with "." (off
+        // by default: .env, .git and .npmrc stay private); returns this server.
+        public fn allowDotfiles(on: bool) -> HttpServer { self.dotfilesAllowed = on; return self; }
+        // Lets serveDir follow symbolic links whose target is inside `dir` too (it follows
+        // only links that stay inside the served folder otherwise); returns this server.
+        // For Laravel's layout, where public/storage links to storage/app/public:
+        // serveDir("/", "public").allowLinksInto("storage/app/public"). Links to anywhere
+        // else still get 404, and so do hidden names inside `dir`. Call it once per folder.
+        public fn allowLinksInto(dir: string) -> HttpServer { self.linkRoots.push(dir); return self; }
+        // Whether `real` (a resolved path, "" for none) is inside `root` or a folder given
+        // to allowLinksInto (each resolved now, so it may be made after the call).
+        private fn linkTargetAllowed(real: string, root: string) -> bool {
+            if (real == "") { return false; }
+            if (HttpServer.under(real, root)) { return true; }
+            for (d in self.linkRoots) { if (HttpServer.under(real, Path.realPath(d))) { return true; } }
+            return false;
+        }
+        private static fn under(real: string, root: string) -> bool {
+            return root != "" && (real == root || Str.startsWith(real, root == "/" ? "/" : root + "/"));
+        }
         // Print one line per request ("GET /path -> 200 (1.2 ms)").
         public fn logRequests(on: bool) -> HttpServer { self.log = on; return self; }
         // Whether a panic in a handler is answered with a 500 instead of stopping the server (on by default).

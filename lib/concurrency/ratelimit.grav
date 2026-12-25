@@ -1,8 +1,37 @@
 // lib/concurrency/ratelimit.grav — rate limits in memory, thread-safe:
 // TokenBucket (one limit: bursts up to a capacity, refilled steadily),
 // TokenBuckets (one per key) and SlidingWindow (at most n per window per key,
-// counted over a sliding window). The keyed ones keep at most `maxKeys` keys,
-// forgetting the least recently used.
+// counted over a sliding window).
+//
+// The keyed ones are safe with keys that clients choose. They keep at most
+// `maxKeys` keys. When that many are held, a new key takes the place of one that
+// is no longer counted, or else of the one that has used the least of its limit;
+// a key that is limited now (it has no room for one more) is never forgotten
+// before it has room again. When every key held is limited, new keys are refused
+// as if they were limited too, until one of those has room.
+//
+// What a forgotten key had used is remembered, in a table of fixed size (a
+// count-min sketch, `forgottenBytes`: 512 KB unless given), and a key that is not
+// held starts from what the table says instead of from zero. So a flood of keys
+// can use up the room for new clients, but never gives anyone a fresh quota. The
+// table can say too much, never too little: many keys share its counters, so after
+// a flood a new client may start with part of its limit used, or have to wait, for
+// at most two windows (for buckets: at most the time an empty one takes to fill).
+// The default table hardly does that until some 10,000 counted keys were forgotten
+// within a window (1 new client in 200 is affected), does it to 1 in 6 at 33,000
+// and to most at 100,000. They then start with about what one key of the flood had
+// used; once the forgotten keys have used some 80,000 limits' worth or more between
+// them, new clients are refused, as when every key held is limited. Give a limiter
+// with more keys than the default about 5 bytes per key, so that this takes no fewer
+// requests than filling it with limited keys does.
+//
+// Counters are picked by a hash with a secret of this process, so nobody can choose
+// keys that share a certain client's. The memory is taken when the first counted key
+// is forgotten: a limiter that never fills up needs none.
+// `forgottenBytes` 0 turns it off: a forgotten key then has its whole limit again.
+//
+// Make `maxKeys` larger than the number of clients seen in a window, and key by
+// what is costly to have many of (for IPv6, the /64 rather than the whole address).
 //
 //   let api = new SlidingWindow(100, 60000)               // 100 a minute per client
 //   if (!api.hit(clientIp)) { return tooMany(api.retryAfterMs(clientIp)) }
@@ -11,10 +40,11 @@
 //   if (bucket.tryTake()) { send() }
 import "../core/exception.grav"
 import "../core/math.grav"
+import "../collections/array.grav"
+import "../collections/hashmap.grav"
 import "../sys/time.grav"
 import "async.grav"
 import "thread.grav"
-import "shared.grav"
 
 namespace std.concurrency {
 
@@ -93,150 +123,521 @@ namespace std.concurrency {
         }
     }
 
-    // A token bucket per key (a client, a user, an IP address).
+    %{
+    #include <math.h>
+    #include <stdint.h>
+    #include <stdlib.h>
+    #include <string.h>
+    /* One shard of a keyed limiter: each key's counts, and which key to forget for a
+       new one. Keys are in lists by how much of the limit they have used: list 0,
+       nothing (less than one); list i, 2^(i-1) up to 2^i; GRAV_RL_LIMITED, no room
+       for one more. In each list the key used last is first. What a key has used only
+       falls with time, so a key may be in too high a list until it is looked at. */
+    #define GRAV_RL_LIMITED 31
+    typedef struct {
+        long long at;                                /* window: its start (ms); bucket: when refilled (ns) */
+        union { long long current; double tokens; } u;
+        long long previous;                          /* window: the count of the window before */
+        int prev, next, list;
+    } GravRlKey;
+    typedef struct {
+        GravRlKey* e;
+        int n, cap, isBucket;
+        uint32_t used;                               /* bit i: list i has keys */
+        int head[32], tail[32];
+        double capacity, perSecond;                  /* a bucket's */
+        long long limit, window;                     /* a window's */
+        GravRlKey fresh;                             /* what the new key asked about starts from */
+        /* What this shard's forgotten keys had used: GRAV_RL_ROWS rows of `width`
+           counters (none until a counted key is forgotten). See grav_rl_forget. */
+        uint32_t* cells;
+        uint32_t width;
+        long long unit;                              /* window: hits per count, so that 16 bits hold the limit */
+        long long base;                              /* window: start of the current one (ms); bucket: tick 0 (ns) */
+        double tick, perTick;                        /* bucket: a tick's ns (0: never refilled), and its tokens */
+    } GravRl;
+    #define GRAV_RL_ROWS 4
+    static GravRl* grav_rl_new(void) {
+        GravRl* l = (GravRl*)calloc(1, sizeof(GravRl));
+        if (!l) abort();
+        for (int i = 0; i < 32; i++) l->head[i] = l->tail[i] = -1;
+        return l;
+    }
+    static void grav_rl_free(GravRl* l) { if (l) { free(l->cells); free(l->e); free(l); } }
+    static void grav_rl_unlink(GravRl* l, int i) {
+        GravRlKey* k = &l->e[i];
+        if (k->prev >= 0) l->e[k->prev].next = k->next; else l->head[k->list] = k->next;
+        if (k->next >= 0) l->e[k->next].prev = k->prev; else l->tail[k->list] = k->prev;
+        if (l->head[k->list] < 0) l->used &= ~(1u << k->list);
+    }
+    static void grav_rl_link(GravRl* l, int i, int list, int first) {
+        GravRlKey* k = &l->e[i];
+        k->list = list;
+        k->prev = first ? -1 : l->tail[list];
+        k->next = first ? l->head[list] : -1;
+        if (k->prev >= 0) l->e[k->prev].next = i; else l->head[list] = i;
+        if (k->next >= 0) l->e[k->next].prev = i; else l->tail[list] = i;
+        l->used |= 1u << list;
+    }
+    static double grav_rl_window_used(const GravRl* l, const GravRlKey* k, long long now) {
+        double into = now > k->at ? (double)(now - k->at) / (double)l->window : 0.0;
+        return (double)k->previous * (1.0 - into) + (double)k->u.current;
+    }
+    /* Moves the key's counts on to `now` (which may be a little before another
+       thread's: time never goes back for a key); how much of the limit it has used. */
+    static double grav_rl_advance(GravRl* l, GravRlKey* k, long long now) {
+        if (l->isBucket) {
+            if (now > k->at) {
+                double t = k->u.tokens + (double)(now - k->at) * l->perSecond / 1000000000.0;
+                k->u.tokens = t > l->capacity ? l->capacity : t;
+                k->at = now;
+            }
+            return l->capacity - k->u.tokens;
+        }
+        if (now - k->at >= l->window) {
+            long long start = now - now % l->window;
+            k->previous = start - k->at == l->window ? k->u.current : 0;
+            k->u.current = 0;
+            k->at = start;
+        }
+        return grav_rl_window_used(l, k, now);
+    }
+    static int grav_rl_list(const GravRl* l, const GravRlKey* k, double used) {
+        if (l->isBucket ? k->u.tokens < (l->capacity < 1.0 ? l->capacity : 1.0) : used + 1.0 > (double)l->limit) return GRAV_RL_LIMITED;
+        if (!(used >= 1.0)) return 0;
+        uint64_t bits; memcpy(&bits, &used, 8);
+        int i = (int)(bits >> 52) - 1022;            /* floor(log2(used)) + 1 */
+        return i < GRAV_RL_LIMITED ? i : GRAV_RL_LIMITED - 1;
+    }
+    /* The key a new one may replace, or -1 when all are limited. The oldest key of
+       every list is looked at first and moved down if it has recovered; each new key
+       takes one place, so one from each list is enough to keep up. */
+    static int grav_rl_victim(GravRl* l, long long now) {
+        for (uint32_t m = l->used & ~1u; m; ) {
+            int list = 31 - __builtin_clz(m);
+            m &= ~(1u << list);
+            int i = l->tail[list], to = grav_rl_list(l, &l->e[i], grav_rl_advance(l, &l->e[i], now));
+            if (to != list) { grav_rl_unlink(l, i); grav_rl_link(l, i, to, 0); }
+        }
+        uint32_t m = l->used & ~(1u << GRAV_RL_LIMITED);
+        return m ? l->tail[__builtin_ctz(m)] : -1;
+    }
+    /* The counters of forgotten keys. A key has one in each row, picked by its keyed
+       hash; other keys may share it, and it holds the most any of them had used. Each
+       of a key's counters is then at least what that key had used, and the least of
+       them is the estimate: never too low. (The most, not the sum: a key that comes
+       back starts from the estimate, so what it has used when it is forgotten again
+       already includes what is here.) All of a key's counters are in its shard's
+       part, under the shard's lock.
+       Windows: the low 16 bits count the current window and the high 16 the one
+       before, as a key's two counts do; the next window moves them up.
+       Buckets: the tick at which the bucket is full again. That needs no aging: what
+       is still used at a later time is the ticks left until then. */
+    static uint32_t* grav_rl_cell(GravRl* l, uint64_t h, int row) {
+        h += (uint64_t)(row / 2 + 1) * 0x9e3779b97f4a7c15ULL;   /* (splitmix64; two rows from each) */
+        h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL; h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL; h ^= h >> 31;
+        uint32_t half = row & 1 ? (uint32_t)(h >> 32) : (uint32_t)h;
+        return l->cells + (size_t)row * l->width + (size_t)(((uint64_t)half * l->width) >> 32);
+    }
+    static double grav_rl_ticks(const GravRl* l, long long now) {
+        return l->tick > 0 && now > l->base ? (double)(now - l->base) / l->tick : 0.0;
+    }
+    /* Brings the counters up to `now`. */
+    static void grav_rl_age(GravRl* l, long long now) {
+        size_t n = (size_t)l->width * GRAV_RL_ROWS;
+        if (!l->isBucket) {
+            long long start = now - now % l->window;
+            if (start <= l->base) return;
+            if (start - l->base == l->window) for (size_t i = 0; i < n; i++) l->cells[i] <<= 16;
+            else memset(l->cells, 0, n * sizeof(uint32_t));
+            l->base = start;
+            return;
+        }
+        double t = grav_rl_ticks(l, now);
+        if (t < 2147483648.0) return;
+        /* (rarely: tick 0 moves to about now, to keep ticks within 32 bits) */
+        double whole = floor(t);
+        uint32_t by = whole >= 4294967295.0 ? 4294967295u : (uint32_t)whole;
+        for (size_t i = 0; i < n; i++) l->cells[i] = l->cells[i] > by ? l->cells[i] - by : 0;
+        l->base = whole >= 4294967295.0 ? now : l->base + (long long)ceil(whole * l->tick);
+    }
+    static void grav_rl_remember(GravRl* l, long long now) {
+        l->cells = (uint32_t*)calloc((size_t)l->width * GRAV_RL_ROWS, sizeof(uint32_t));
+        if (!l->cells) abort();
+        if (!l->isBucket) { l->unit = (l->limit - 1) / 65535 + 1; l->base = now - now % l->window; return; }
+        l->base = now;
+        double fill = l->perSecond > 0 ? l->capacity / l->perSecond * 1000000000.0 : INFINITY;
+        if (fill < 1e18) {
+            l->tick = fill / 1048576.0 < 1.0 ? 1.0 : fill / 1048576.0;
+            l->perTick = l->perSecond * l->tick / 1000000000.0;
+        } else {
+            /* (never refilled, or not in 30 years; a power of two keeps whole tokens exact) */
+            int e; frexp(l->capacity, &e);
+            l->tick = 0; l->perTick = ldexp(1.0, e - 30);
+        }
+    }
+    /* Entry i is about to be forgotten: notes what it has used. */
+    static void grav_rl_forget(GravRl* l, int i, const char* key, long long now) {
+        GravRlKey* k = &l->e[i];
+        if (!l->width) return;
+        if (k->at > now) now = k->at;
+        if (l->cells) { grav_rl_age(l, now); if (!l->isBucket && l->base > now) now = l->base; }
+        double used = grav_rl_advance(l, k, now);
+        if (l->isBucket ? !(used > 0) : k->u.current <= 0 && k->previous <= 0) return;
+        if (!l->cells) grav_rl_remember(l, now);
+        uint32_t lo, hi = 0;
+        if (l->isBucket) {
+            if (used > l->capacity) used = l->capacity;
+            double full = ceil(grav_rl_ticks(l, k->at) + used / l->perTick);
+            lo = full >= 4294967295.0 ? 4294967295u : (uint32_t)full;
+        } else {
+            lo = k->u.current > 0 ? (uint32_t)((k->u.current - 1) / l->unit + 1) : 0;
+            hi = k->previous > 0 ? (uint32_t)((k->previous - 1) / l->unit + 1) : 0;
+        }
+        uint64_t h = (uint64_t)grav_hash_keyed(key);
+        for (int r = 0; r < GRAV_RL_ROWS; r++) {
+            uint32_t* c = grav_rl_cell(l, h, r);
+            if (l->isBucket) { if (*c < lo) *c = lo; continue; }
+            uint32_t a = *c & 65535, b = *c >> 16;
+            *c = (b < hi ? hi : b) << 16 | (a < lo ? lo : a);
+        }
+    }
+    /* Sets l->fresh to what a key that is not held starts from; whether that is
+       anything but an unused limit. */
+    static int grav_rl_fresh(GravRl* l, const char* key, long long now) {
+        GravRlKey* f = &l->fresh;
+        f->previous = 0;
+        if (l->isBucket) { f->at = now; f->u.tokens = l->capacity; }
+        else { f->at = now - now % l->window; f->u.current = 0; }
+        if (!l->cells) return 0;
+        grav_rl_age(l, now);
+        uint64_t h = (uint64_t)grav_hash_keyed(key);
+        uint32_t lo = 4294967295u, hi = 65535;
+        for (int r = 0; r < GRAV_RL_ROWS; r++) {
+            uint32_t c = *grav_rl_cell(l, h, r), a = l->isBucket ? c : c & 65535;
+            if (a < lo) lo = a;
+            if (c >> 16 < hi) hi = c >> 16;
+        }
+        if (l->isBucket) {
+            if (now < l->base) f->at = now = l->base;   /* (the time the estimate is for) */
+            double used = ((double)lo - floor(grav_rl_ticks(l, now))) * l->perTick;
+            if (!(used > 0)) return 0;
+            f->u.tokens = used >= l->capacity ? 0.0 : l->capacity - used;
+            return 1;
+        }
+        f->at = l->base;                             /* (never before `now`'s window) */
+        f->u.current = lo > l->limit / l->unit ? l->limit : (long long)lo * l->unit;
+        f->previous = hi > l->limit / l->unit ? l->limit : (long long)hi * l->unit;
+        return lo || hi;
+    }
+    /* Whether n more fit in what l->fresh has left. */
+    static int grav_rl_fits(GravRl* l, double n, long long now) {
+        double used = grav_rl_advance(l, &l->fresh, now);
+        return l->isBucket ? l->fresh.u.tokens >= n : used + n <= (double)l->limit;
+    }
+    /* Entry i as a new key's, starting from l->fresh (i == n: one more entry). */
+    static void grav_rl_start(GravRl* l, int i) {
+        if (i < l->n) grav_rl_unlink(l, i);
+        else {
+            if (l->n == l->cap) {
+                l->cap = l->cap ? l->cap * 2 : 8;
+                l->e = (GravRlKey*)realloc(l->e, sizeof(GravRlKey) * (size_t)l->cap);
+                if (!l->e) abort();
+            }
+            l->n++;
+        }
+        l->e[i] = l->fresh;
+        grav_rl_link(l, i, 0, 1);                    /* (the hit that follows moves it to its list) */
+    }
+    /* Forgets entry i; the last entry takes its place. */
+    static void grav_rl_drop(GravRl* l, int i) {
+        grav_rl_unlink(l, i);
+        int last = --l->n;
+        if (i == last) return;
+        GravRlKey* k = &l->e[i];
+        *k = l->e[last];
+        if (k->prev >= 0) l->e[k->prev].next = i; else l->head[k->list] = i;
+        if (k->next >= 0) l->e[k->next].prev = i; else l->tail[k->list] = i;
+    }
+    /* Takes n of entry i's limit if they fit; whether they did. */
+    static int grav_rl_take_window(GravRl* l, int i, long long n, long long now) {
+        GravRlKey* k = &l->e[i];
+        double used = grav_rl_advance(l, k, now);
+        int ok = used + (double)n <= (double)l->limit;
+        if (ok) { k->u.current += n; used += (double)n; }
+        int list = grav_rl_list(l, k, used);
+        if (list != k->list || (ok && l->head[list] != i)) { grav_rl_unlink(l, i); grav_rl_link(l, i, list, 1); }
+        return ok;
+    }
+    static int grav_rl_take_bucket(GravRl* l, int i, double n, long long now) {
+        GravRlKey* k = &l->e[i];
+        double used = grav_rl_advance(l, k, now);
+        int ok = k->u.tokens >= n;
+        if (ok) { k->u.tokens -= n; used = l->capacity - k->u.tokens; }
+        int list = grav_rl_list(l, k, used);
+        if (list != k->list || (ok && l->head[list] != i)) { grav_rl_unlink(l, i); grav_rl_link(l, i, list, 1); }
+        return ok;
+    }
+    /* Entry i, or for -1 l->fresh. */
+    static GravRlKey* grav_rl_at(GravRl* l, int i) { return i < 0 ? &l->fresh : &l->e[i]; }
+    static double grav_rl_tokens(GravRl* l, int i, long long now) { GravRlKey* k = grav_rl_at(l, i); grav_rl_advance(l, k, now); return k->u.tokens; }
+    /* Milliseconds until entry i has n tokens (0: now; -1: never). */
+    static long long grav_rl_wait_bucket(GravRl* l, int i, double n, long long now) {
+        double t = grav_rl_tokens(l, i, now);
+        if (n > l->capacity) return -1;
+        if (t >= n) return 0;
+        return l->perSecond <= 0 ? -1 : (long long)ceil((n - t) / l->perSecond * 1000.0);
+    }
+    static long long grav_rl_left_window(GravRl* l, int i, long long now) {
+        double left = (double)l->limit - grav_rl_advance(l, grav_rl_at(l, i), now);
+        return left <= 0 ? 0 : (long long)floor(left);
+    }
+    /* Milliseconds until entry i has room for one more hit (0: now): later in this
+       fixed window (as the previous window's share falls), or partway into the next
+       one (where this window's count becomes the previous one's). */
+    static long long grav_rl_wait_window(GravRl* l, int i, long long now) {
+        GravRlKey* k = grav_rl_at(l, i);
+        if (grav_rl_advance(l, k, now) + 1.0 <= (double)l->limit) return 0;
+        double w = (double)l->window, room = (double)(l->limit - k->u.current - 1);
+        long long next = k->at + l->window, at = next;
+        if (room >= 0 && k->previous > 0) {
+            at = k->at + (long long)ceil((1.0 - room / (double)k->previous) * w);
+            if (at < next) return at > now ? at - now : 1;
+            at = next;
+        }
+        if (k->u.current > 0) {
+            double into = 1.0 - (double)(l->limit - 1) / (double)k->u.current;
+            if (into > 0) at = next + (long long)ceil(into * w);
+        }
+        return at > now ? at - now : 1;
+    }
+    %}
+
+    // One shard of a keyed limiter: its keys, and their counts in C (GravRl). Not
+    // thread-safe on its own: the limiter holds its lock.
+    class LimiterShard {
+        private index: HashMap<string, int> = new HashMap<string, int>()
+        private ks: Array<string> = new Array<string>()
+        private capacity: int
+        // The counts (a GravRl).
+        public counts: byte*
+        // Room for `capacity` keys, and `forgottenBytes` for what forgotten ones had used.
+        constructor(capacity: int, forgottenBytes: int) {
+            self.capacity = capacity;
+            self.counts = %{ (unsigned char*)grav_rl_new() %} as byte*;
+            %{ ((GravRl*)self->counts)->width = forgottenBytes <= 0 ? 0 : forgottenBytes < 32 ? 1 : (uint32_t)forgottenBytes / (GRAV_RL_ROWS * sizeof(uint32_t)); %};
+        }
+        destructor() { %{ grav_rl_free((GravRl*)self->counts); self->counts = 0; %}; }
+        // Token buckets of `capacity`, refilled at `perSecond`.
+        fn buckets(capacity: double, perSecond: double) {
+            %{ GravRl* grav_l = (GravRl*)self->counts; grav_l->isBucket = 1; grav_l->capacity = capacity; grav_l->perSecond = perSecond; %};
+        }
+        // Windows of `windowMs` with at most `limit` hits.
+        fn windows(limit: long, windowMs: long) {
+            %{ GravRl* grav_l = (GravRl*)self->counts; grav_l->limit = limit; grav_l->window = windowMs; %};
+        }
+        // The key's place, or -1.
+        fn find(key: string) -> int { return self.index.getOr(key, -1); }
+        // A place for a new key that wants `n` of its limit, starting from what is
+        // remembered of it. -1 when that leaves no room for n (it takes no place then)
+        // or every key held is limited.
+        fn claim(key: string, n: double, now: long) -> int {
+            if (%{ grav_rl_fresh((GravRl*)self->counts, key, now) && !grav_rl_fits((GravRl*)self->counts, n, now) %} as bool) { return -1; }
+            return self.place(key, now);
+        }
+        // A place for a new key, in place of another's when full; -1 when every key held is limited.
+        private fn place(key: string, now: long) -> int {
+            let i = self.ks.size();
+            if (i < self.capacity) { self.ks.push(key); }
+            else {
+                i = %{ grav_rl_victim((GravRl*)self->counts, now) %} as int;
+                if (i < 0) { return -1; }
+                let old = self.ks[i];
+                %{ grav_rl_forget((GravRl*)self->counts, i, old, now); %};
+                self.index.remove(old);
+                self.ks.set(i, key);
+            }
+            %{ grav_rl_start((GravRl*)self->counts, i); %};
+            self.index.put(key, i);
+            return i;
+        }
+        // Readies what a key that is not held would start from: place -1 in the counts.
+        fn recall(key: string, now: long) { %{ grav_rl_fresh((GravRl*)self->counts, key, now); %}; }
+        // -1 when a new key would get a place now; else the limited key held longest.
+        fn blocker(now: long) -> int {
+            if (self.ks.size() < self.capacity) { return -1; }
+            return %{ ({ GravRl* grav_l = (GravRl*)self->counts; grav_rl_victim(grav_l, now) >= 0 ? -1 : grav_l->tail[GRAV_RL_LIMITED]; }) %} as int;
+        }
+        // Forgets a key and what it had used. Counters it may share with others cannot
+        // be lowered, so when it has any it is held, with nothing used, instead.
+        fn remove(key: string, now: long) {
+            let i = self.find(key);
+            if (%{ grav_rl_fresh((GravRl*)self->counts, key, now) %} as bool) {
+                %{ GravRl* grav_l = (GravRl*)self->counts; grav_l->fresh.previous = 0;
+                   if (grav_l->isBucket) grav_l->fresh.u.tokens = grav_l->capacity; else grav_l->fresh.u.current = 0; %};
+                if (i < 0) { self.place(key, now); } else { %{ grav_rl_start((GravRl*)self->counts, i); %}; }
+                return;
+            }
+            if (i < 0) { return; }
+            %{ grav_rl_drop((GravRl*)self->counts, i); %};
+            self.index.remove(key);
+            let last = self.ks.size() - 1;
+            if (i != last) {
+                // (the last key moves into i's place)
+                self.ks.set(i, self.ks[last]);
+                self.index.put(self.ks[i], i);
+            }
+            self.ks.pop();
+        }
+        // The shards of a limiter for `maxKeys` keys.
+        static fn make(maxKeys: int, forgottenBytes: int) -> Array<LimiterShard> {
+            let n = LimiterShard.count(maxKeys);
+            if (forgottenBytes < 0) { throw new ValueError("forgottenBytes is 0 (off) or more"); }
+            let out = new Array<LimiterShard>();
+            // (at least one byte each, so that a tiny table is not off)
+            let each = forgottenBytes == 0 ? 0 : (forgottenBytes - 1) / n + 1;
+            for (i in 0..n) { out.push(new LimiterShard((maxKeys - 1) / n + 1, each)); }
+            return out;
+        }
+        // How many shards `maxKeys` are split into: a small limiter has one, so that
+        // it holds exactly that many keys.
+        static fn count(maxKeys: int) -> int {
+            if (maxKeys < 1) { throw new ValueError("a keyed limiter keeps at least one key"); }
+            return maxKeys >= 1024 ? 16 : 1;
+        }
+        // Which of `n` shards a key is in: by a hash with a secret of this process, so
+        // clients cannot choose keys that all fall into one.
+        static fn of(key: string, n: int) -> int { return n == 1 ? 0 : (keyedHashOf(key) & 15) as int; }
+    }
+
+    // A token bucket per key (a client, a user, an IP address), for at most
+    // `maxKeys` keys at once. A key is limited while it has less than one token;
+    // limited keys are never forgotten, and when all `maxKeys` are limited new keys
+    // are refused. What a forgotten key had taken is remembered in `forgottenBytes`
+    // of memory, until its bucket would be full again (see the top of this file; 0: off).
     class TokenBuckets {
         public capacity: double
         public perSecond: double
-        private shards: Array<LruShard<string, BucketState>> = new Array<LruShard<string, BucketState>>()
+        private shards: Array<LimiterShard>
         private locks: Array<Mutex> = new Array<Mutex>()
-        constructor(capacity: double, perSecond: double, maxKeys: int = 100000) {
+        constructor(capacity: double, perSecond: double, maxKeys: int = 100000, forgottenBytes: int = 524288) {
             if (capacity <= 0) { throw new ValueError("a token bucket holds more than 0 tokens"); }
             self.capacity = capacity;
             self.perSecond = perSecond;
-            for (i in 0..16) { self.shards.push(new LruShard<string, BucketState>((maxKeys + 15) / 16)); self.locks.push(new Mutex()); }
-        }
-        private fn shard(key: string) -> int { let h = hashOf(key); return ((h ^ (h >> 17)) & 15) as int; }
-        // (under the shard's lock) the key's bucket, refilled to now
-        private fn bucket(s: int, key: string, now: long) -> BucketState {
-            let sh = self.shards[s];
-            let b = sh.getOr(key, 0, null);
-            if (b == null) {
-                b = new BucketState(self.capacity, now);
-                sh.put(key, b, 0);
-            }
-            b.refill(self.capacity, self.perSecond, now);
-            return b;
+            self.shards = LimiterShard.make(maxKeys, forgottenBytes);
+            for (sh in self.shards) { sh.buckets(capacity, perSecond); self.locks.push(new Mutex()); }
         }
         // Takes `n` of the key's tokens if they are there; whether it did.
         fn tryTake(key: string, n: double = 1.0) -> bool {
-            let s = self.shard(key);
+            let s = LimiterShard.of(key, self.shards.size());
+            let now = Time.monotonicNs();
             self.locks[s].lock();
-            let b = self.bucket(s, key, Time.monotonicNs());
-            let ok = b.tokens >= n;
-            if (ok) { b.tokens = b.tokens - n; }
+            let sh = self.shards[s];
+            let i = sh.find(key);
+            if (i < 0 && n <= self.capacity) { i = sh.claim(key, n, now); }
+            let ok = i >= 0 && %{ grav_rl_take_bucket((GravRl*)sh->counts, i, n, now) %} as bool;
             self.locks[s].unlock();
             return ok;
         }
+        // The key's tokens now (0 for a new key while there is no room for one).
         fn available(key: string) -> double {
-            let s = self.shard(key);
+            let s = LimiterShard.of(key, self.shards.size());
+            let now = Time.monotonicNs();
             self.locks[s].lock();
-            let t = self.bucket(s, key, Time.monotonicNs()).tokens;
+            let sh = self.shards[s];
+            let i = sh.find(key);
+            if (i < 0) { sh.recall(key, now); }
+            let t = i < 0 && sh.blocker(now) >= 0 ? 0.0 : %{ grav_rl_tokens((GravRl*)sh->counts, i, now) %} as double;
             self.locks[s].unlock();
             return t;
         }
-        // Milliseconds until the key has `n` tokens (0: now; -1: never).
+        // Milliseconds until the key has `n` tokens (0: now; -1: never). For a new key
+        // while there is no room for one: until there may be.
         fn waitMs(key: string, n: double = 1.0) -> long {
-            let s = self.shard(key);
+            if (n > self.capacity) { return -1; }
+            let s = LimiterShard.of(key, self.shards.size());
+            let now = Time.monotonicNs();
             self.locks[s].lock();
-            let w = self.bucket(s, key, Time.monotonicNs()).waitMs(n, self.capacity, self.perSecond);
+            let sh = self.shards[s];
+            let i = sh.find(key);
+            if (i < 0) { sh.recall(key, now); }
+            let w = %{ grav_rl_wait_bucket((GravRl*)sh->counts, i, n, now) %} as long;
+            if (i < 0 && w >= 0) {
+                i = sh.blocker(now);
+                if (i >= 0) {
+                    let place = %{ grav_rl_wait_bucket((GravRl*)sh->counts, i, self->capacity < 1.0 ? self->capacity : 1.0, now) %} as long;
+                    if (place < 0 || place > w) { w = place; }
+                }
+            }
             self.locks[s].unlock();
             return w;
         }
         // Forgets a key (its bucket is full again).
-        fn reset(key: string) { let s = self.shard(key); self.locks[s].lock(); self.shards[s].remove(key); self.locks[s].unlock(); }
-    }
-
-    // One key's counts for SlidingWindow: the current fixed window and the one before.
-    class WindowCount {
-        public start: long
-        public current: long = 0
-        public previous: long = 0
-        constructor(start: long) { self.start = start; }
+        fn reset(key: string) { let s = LimiterShard.of(key, self.shards.size()); self.locks[s].lock(); self.shards[s].remove(key, Time.monotonicNs()); self.locks[s].unlock(); }
     }
 
     // At most `limit` hits per `windowMs` per key, over a sliding window: the
     // previous fixed window counts in proportion to how much of it the sliding
-    // window still covers (two numbers per key, not a log of every hit).
+    // window still covers (two numbers per key, not a log of every hit). For at
+    // most `maxKeys` keys at once: a key at its limit is never forgotten before it
+    // has room again (at most two windows), and when all `maxKeys` are at their
+    // limit new keys are refused. What a forgotten key had used is remembered in
+    // `forgottenBytes` of memory, for as long as it counts (see the top of this file; 0: off).
     class SlidingWindow {
         public limit: long
         public windowMs: long
-        private shards: Array<LruShard<string, WindowCount>> = new Array<LruShard<string, WindowCount>>()
+        private shards: Array<LimiterShard>
         private locks: Array<Mutex> = new Array<Mutex>()
-        constructor(limit: long, windowMs: long, maxKeys: int = 100000) {
+        constructor(limit: long, windowMs: long, maxKeys: int = 100000, forgottenBytes: int = 524288) {
             if (limit < 1 || windowMs < 1) { throw new ValueError("a SlidingWindow needs a limit and a window of at least 1"); }
             self.limit = limit;
             self.windowMs = windowMs;
-            for (i in 0..16) { self.shards.push(new LruShard<string, WindowCount>((maxKeys + 15) / 16)); self.locks.push(new Mutex()); }
-        }
-        private fn shard(key: string) -> int { let h = hashOf(key); return ((h ^ (h >> 17)) & 15) as int; }
-        // (under the shard's lock) the key's counts, moved on to the window holding `now`
-        private fn counts(s: int, key: string, now: long) -> WindowCount {
-            let sh = self.shards[s];
-            let start = now - now % self.windowMs;
-            let c = sh.getOr(key, 0, null);
-            if (c == null) {
-                c = new WindowCount(start);
-                sh.put(key, c, 0);
-                return c;
-            }
-            if (start != c.start) {
-                c.previous = start - c.start == self.windowMs ? c.current : 0 as long;
-                c.current = 0;
-                c.start = start;
-            }
-            return c;
-        }
-        private fn used(c: WindowCount, now: long) -> double {
-            let into = ((now - c.start) as double) / (self.windowMs as double);
-            return (c.previous as double) * (1.0 - into) + (c.current as double);
+            self.shards = LimiterShard.make(maxKeys, forgottenBytes);
+            for (sh in self.shards) { sh.windows(limit, windowMs); self.locks.push(new Mutex()); }
         }
         // Counts `n` hits for `key` if they fit; whether they did.
         fn hit(key: string, n: long = 1) -> bool {
-            let s = self.shard(key);
+            let s = LimiterShard.of(key, self.shards.size());
             let now = Time.monotonicMs();
             self.locks[s].lock();
-            let c = self.counts(s, key, now);
-            let ok = self.used(c, now) + n as double <= self.limit as double;
-            if (ok) { c.current += n; }
+            let sh = self.shards[s];
+            let i = sh.find(key);
+            if (i < 0 && n <= self.limit) { i = sh.claim(key, n as double, now); }
+            let ok = i >= 0 && %{ grav_rl_take_window((GravRl*)sh->counts, i, n, now) %} as bool;
             self.locks[s].unlock();
             return ok;
         }
-        // Hits the key has left in the sliding window now.
+        // Hits the key has left in the sliding window now (0 for a new key while there
+        // is no room for one).
         fn remaining(key: string) -> long {
-            let s = self.shard(key);
+            let s = LimiterShard.of(key, self.shards.size());
             let now = Time.monotonicMs();
             self.locks[s].lock();
-            let left = self.limit as double - self.used(self.counts(s, key, now), now);
+            let sh = self.shards[s];
+            let i = sh.find(key);
+            if (i < 0) { sh.recall(key, now); }
+            let left = i < 0 && sh.blocker(now) >= 0 ? 0 as long : %{ grav_rl_left_window((GravRl*)sh->counts, i, now) %} as long;
             self.locks[s].unlock();
-            return left <= 0 ? 0 as long : Math.floor(left) as long;
+            return left;
         }
-        // Milliseconds until one more hit fits (0: now).
+        // Milliseconds until one more hit fits (0: now). For a new key while there is
+        // no room for one: until there may be.
         fn retryAfterMs(key: string) -> long {
-            let s = self.shard(key);
+            let s = LimiterShard.of(key, self.shards.size());
             let now = Time.monotonicMs();
             self.locks[s].lock();
-            let c = self.counts(s, key, now);
-            let wait: long = 0;
-            if (self.used(c, now) + 1.0 > self.limit as double) { wait = self.earliest(c, now) - now; }
+            let sh = self.shards[s];
+            let i = sh.find(key);
+            if (i < 0) { sh.recall(key, now); }
+            let wait = %{ grav_rl_wait_window((GravRl*)sh->counts, i, now) %} as long;
+            if (i < 0) {
+                i = sh.blocker(now);
+                if (i >= 0) { wait = Math.max(wait, %{ grav_rl_wait_window((GravRl*)sh->counts, i, now) %} as long); }
+            }
             self.locks[s].unlock();
             return wait;
         }
-        // The first moment one more hit fits: later in this fixed window (as the
-        // previous window's share falls), or partway into the next one (where
-        // this window's count becomes the previous one's).
-        private fn earliest(c: WindowCount, now: long) -> long {
-            let w = self.windowMs as double;
-            let room = (self.limit - c.current - 1) as double;
-            if (room >= 0 && c.previous > 0) {
-                let at = c.start + (Math.ceil((1.0 - room / (c.previous as double)) * w) as long);
-                if (at < c.start + self.windowMs) { return at > now ? at : now + 1; }
-            }
-            let next = c.start + self.windowMs;
-            if (c.current == 0) { return next; }
-            let into = 1.0 - ((self.limit - 1) as double) / (c.current as double);
-            let at = next + (into > 0 ? (Math.ceil(into * w) as long) : 0 as long);
-            return at > now ? at : now + 1;
-        }
-        fn reset(key: string) { let s = self.shard(key); self.locks[s].lock(); self.shards[s].remove(key); self.locks[s].unlock(); }
+        // Forgets a key (all its hits are left again).
+        fn reset(key: string) { let s = LimiterShard.of(key, self.shards.size()); self.locks[s].lock(); self.shards[s].remove(key, Time.monotonicMs()); self.locks[s].unlock(); }
     }
 }

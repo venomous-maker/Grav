@@ -1,0 +1,21 @@
+running 19 tests
+  ok    SlidingWindow: a flood of other keys does not reset a key (issue #136)
+  ok    SlidingWindow: when every key held is limited, new ones are refused until one recovers
+  ok    SlidingWindow: keys that share a hashOf shard do not share a limiter's shard
+  ok    TokenBuckets: a flood does not refill a bucket, and limited ones are kept
+  ok    limiters: random hits and resets agree with one counter per key
+  ok    SlidingWindow: a key one short of its limit gets no fresh quota from a flood
+  ok    TokenBuckets: a nearly empty bucket is not refilled by a flood
+  ok    limiters: honest new keys during a flood
+  ok    SlidingWindow: a reset key has its whole limit, also when it was forgotten
+  ok    limiters: refused forgotten keys wait, take no place, and recover
+  ok    limiters: a shard that forgets keys never grants more than one that does not
+  ok    SlidingWindow: limits over 65535 are remembered too
+  ok    limiters: threads flooding a full limiter share what is remembered
+  ok    Cron: an expression no date satisfies is not valid (issue #137)
+  ok    Cron: rare and impossible times are found, or not, at once
+  ok    Cron: local times around a change of the clocks
+  ok    Cron: next and previous agree with isDue, minute by minute
+  ok    BloomFilter: crafted items do not make another one test as seen (issue #140)
+  ok    BloomFilter: each has its own secret, saved with it; older saved filters still load
+result: 19 passed, 0 failed

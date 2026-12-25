@@ -1,0 +1,166 @@
+// A copy that kept no permissions, a colour that was markup, and a folder served with
+// its hidden files and its links out (issues #135, #138 and #139).
+import "std"
+import "std/net"
+
+test "File.copyTo keeps the source's permission bits (issue #135)" {
+    let dir = Dir.temp() + "/grav-copy-" + Hash.randomToken(6)
+    Dir.create(dir)
+    let old = OS.umask(0o022)
+    let key = new File(dir + "/signing.key")
+    assert(key.write("secret", 0o600))
+    assert(key.copyTo(dir + "/backup.key"))
+    assertEq(new File(dir + "/backup.key").mode(), 0o600)
+    assertEq(new File(dir + "/backup.key").read(), "secret")
+    // over an existing file with looser bits too
+    let loose = new File(dir + "/loose.key")
+    assert(loose.write("old", 0o644))
+    assert(key.copyTo(dir + "/loose.key"))
+    assertEq(loose.mode(), 0o600)
+    assertEq(loose.read(), "secret")
+    // setuid is not carried; a larger file is copied whole
+    let big = new File(dir + "/big.bin")
+    assert(big.write(Str.repeat("0123456789", 50000), 0o755))
+    assert(big.setMode(0o4755))
+    assert(big.copyTo(dir + "/big2.bin"))
+    assertEq(new File(dir + "/big2.bin").mode(), 0o755)
+    assertEq(new File(dir + "/big2.bin").size(), 500000 as long)
+    assertEq(new File(dir + "/missing").copyTo(dir + "/x"), false)
+    assertEq(new File(dir).copyTo(dir + "/y"), false)
+    OS.umask(old)
+    Dir.removeAll(dir)
+}
+
+test "QrCode.svg takes CSS colours only (issue #138)" {
+    let q = QrCode.encode("https://x.example")
+    let ok = q.svg(4, "#1a2b3c", "rgb(255, 255, 240)")
+    assert(Str.contains(ok, "fill=\"#1a2b3c\""))
+    assert(Str.contains(ok, "fill=\"rgb(255, 255, 240)\""))
+    assert(Str.contains(q.svg(2, "navy", ""), "fill=\"navy\""))
+    for (bad in ["#000\"/><script>alert(1)</script><path fill=\"", "red' onload='x", "a<b", "x&y", "url(javascript:x);"]) {
+        let threw = false
+        try { q.svg(4, bad, "#fff") } catch (e: ValueError) { threw = true }
+        assert(threw, bad)
+        threw = false
+        try { q.svg(4, "#000", bad) } catch (e: ValueError) { threw = true }
+        assert(threw, bad)
+    }
+}
+
+test "serveDir serves no hidden files and no links that leave its folder (issue #139)" {
+    let root = Dir.temp() + "/grav-site-" + Hash.randomToken(6)
+    Dir.create(root + "/site/css")
+    Dir.create(root + "/site/.git")
+    Dir.create(root + "/site/.well-known")
+    Dir.create(root + "/outside")
+    new File(root + "/site/index.html").write("home")
+    new File(root + "/site/css/a.css").write("body{}")
+    new File(root + "/site/.env").write("TOP-SECRET=1")
+    new File(root + "/site/.git/config").write("[core]")
+    new File(root + "/site/.well-known/security.txt").write("Contact: x")
+    new File(root + "/outside/secret.txt").write("outside-secret")
+    let out = root + "/site/link.txt"
+    assert(Path.symlink("../outside/secret.txt", out))
+    let outDir = root + "/site/data"
+    assert(Path.symlink("../outside", outDir))
+    let inLink = root + "/site/style.css"
+    assert(Path.symlink("css/a.css", inLink))
+    let s = new HttpServer()
+    s.serveDir("/static", root + "/site")
+    s.start(0)
+    let get = fn(p: string) -> string {
+        let r = HttpClient.fetch(s.baseUrl() + p)
+        return "${r.status} ${r.status == 200 ? r.body() : ""}"
+    }
+    assertEq(get("/static/"), "200 home")
+    assertEq(get("/static/css/a.css"), "200 body{}")
+    assertEq(get("/static/style.css"), "200 body{}")           // a link inside the folder
+    assertEq(get("/static/.well-known/security.txt"), "200 Contact: x")
+    for (p in ["/static/.env", "/static/./.env", "/static/.git/config", "/static/css/.hidden",
+               "/static/link.txt", "/static/data/secret.txt", "/static/%2e%2e/outside/secret.txt"]) {
+        assertEq(get(p), "404 ")
+    }
+    s.allowDotfiles(true)
+    assertEq(get("/static/.env"), "200 TOP-SECRET=1")
+    assertEq(get("/static/link.txt"), "404 ")                 // links out stay refused
+    s.stop()
+    Dir.removeAll(root)
+}
+
+test "serveDir follows links into a folder given to allowLinksInto (Laravel's public/storage)" {
+    let root = Dir.temp() + "/grav-laravel-" + Hash.randomToken(6)
+    Dir.create(root + "/public")
+    Dir.create(root + "/storage/app/public/avatars")
+    Dir.create(root + "/storage/app/private")
+    new File(root + "/public/index.html").write("home")
+    new File(root + "/storage/app/public/avatars/42.png").write("png-bytes")
+    new File(root + "/storage/app/public/.hidden").write("no")
+    new File(root + "/storage/app/private/invoice.pdf").write("private")
+    new File(root + "/.env").write("APP_KEY=x")
+    let link = root + "/public/storage"
+    assert(Path.symlink("../storage/app/public", link))
+    let bad = root + "/public/env.txt"
+    assert(Path.symlink("../.env", bad))
+    let up = root + "/storage/app/public/up"
+    assert(Path.symlink("../private", up))
+    let s = new HttpServer()
+    s.serveDir("/", root + "/public")
+    s.start(0)
+    let get = fn(p: string) -> string {
+        let r = HttpClient.fetch(s.baseUrl() + p)
+        return "${r.status} ${r.status == 200 ? r.body() : ""}"
+    }
+    assertEq(get("/storage/avatars/42.png"), "404 ")         // not allowed yet
+    s.allowLinksInto(root + "/storage/app/public")
+    assertEq(get("/storage/avatars/42.png"), "200 png-bytes")
+    assertEq(get("/index.html"), "200 home")
+    for (p in ["/env.txt", "/storage/.hidden", "/storage/up/invoice.pdf", "/storage/avatars",
+               "/storage/../.env", "/storage/avatars/missing.png"]) {
+        assertEq(get(p), "404 ")
+    }
+    s.stop()
+    Dir.removeAll(root)
+}
+
+test "Path.symlink, Path.readLink and OS.umask" {
+    let dir = Dir.temp() + "/grav-links-" + Hash.randomToken(6)
+    Dir.create(dir + "/storage/app/public")
+    new File(dir + "/storage/app/public/a.txt").write("a")
+    Dir.create(dir + "/public")
+    assert(Path.symlink("../storage/app/public", dir + "/public/storage"))
+    assert(Dir.isLink(dir + "/public/storage"))
+    assertEq(Path.readLink(dir + "/public/storage"), "../storage/app/public")
+    assertEq(new File(dir + "/public/storage/a.txt").read(), "a")
+    assertEq(Path.symlink("elsewhere", dir + "/public/storage"), false)   // not replaced
+    assertEq(Path.readLink(dir + "/public"), "")
+    assertEq(Path.readLink(dir + "/missing"), "")
+    let old = OS.umask(0o077)
+    new File(dir + "/private.txt").write("p")
+    assertEq(new File(dir + "/private.txt").mode(), 0o600)
+    assertEq(OS.umask(old), 0o077)
+    let threw = false
+    try { OS.umask(0o1000) } catch (e: ValueError) { threw = true }
+    assert(threw)
+    Dir.removeAll(dir)
+}
+
+test "LruCache and ConcurrentMap shards can't be aimed at from outside" {
+    // 200 keys that all went to one shard of 16 before (the shard was hashOf's bits):
+    // a cache of 1,024 (64 a shard) forgot most of them. Now they spread out.
+    let aimed = new Array<string>()
+    let i = 0
+    while (aimed.size() < 200) {
+        let k = "user-" + str(i)
+        let h = hashOf(k)
+        if (((h ^ (h >> 17)) & 15) == 0) { aimed.push(k) }
+        i += 1
+    }
+    let cache = new LruCache<string, int>(1024)
+    for (k in aimed) { cache.put(k, 1) }
+    let kept = 0
+    for (k in aimed) { if (cache.getOr(k, 0) == 1) { kept += 1 } }
+    assertEq(kept, 200)
+    let m = new ConcurrentMap<string, int>()
+    for (k in aimed) { m.put(k, 1) }
+    assertEq(m.size(), 200)
+}

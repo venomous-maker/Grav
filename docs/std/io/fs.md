@@ -188,7 +188,7 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn writeBinary(data: binary, mode: int) -> bool` — writeBinary, with the file's permission bits set to `mode` first (as write).
 - `fn appendBinary(data: binary) -> bool` — Adds raw bytes at the end of the file; whether it worked.
 - `fn delete() -> bool` — Deletes the file; whether it worked.
-- `fn copyTo(dest: string) -> bool` — Byte-for-byte copy (works for binary files).
+- `fn copyTo(dest: string) -> bool` — Byte-for-byte copy (works for binary files); whether it worked. The copy gets this file's permission bits before any data goes in, so a copy of a 0600 file is 0600 too, also over an existing file with looser ones.
 - `fn moveTo(dest: string) -> bool` — Renames or moves the file to `dest`; whether it worked.
 
 ### class Dir

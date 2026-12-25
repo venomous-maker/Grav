@@ -117,7 +117,7 @@ test "File.readIfOwned checks and reads one open file (issue #117)" {
     assertEq(f.readIfOwned(), "{\"t\": 1}")
     // a link is never followed, even to a file of this user
     let link = dir + "/link.json"
-    %{ symlink("token.json", link); %};
+    Path.symlink("token.json", link)
     assertEq(new File(link).readIfOwned(), null)
     // a folder is not a regular file
     assertEq(new File(dir).readIfOwned(), null)

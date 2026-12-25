@@ -37,8 +37,10 @@ test "previous, isDue, never, and bad expressions" {
     assert(Cron.parse("*/5 * * * *").isDue(at(2024, 1, 1, 10, 25, 30), true))
     assert(!Cron.parse("*/5 * * * *").isDue(at(2024, 1, 1, 10, 26), true))
     let msg = ""
-    try { Cron.parse("0 0 30 2 *").next(at(2024, 1, 1, 0, 0), true) } catch (e: StateError) { msg = e.message() }
-    assertEq(msg, "'0 0 30 2 *' is never due")
+    try { Cron.parse("0 0 30 2 *") } catch (e: ValueError) { msg = e.message() }
+    assertEq(msg, "'0 0 30 2 *' is never due: no month it names has such a day")
+    assert(!Cron.isValid("0 0 31 4 *"))
+    assert(Cron.isValid("0 0 30 2 MON"))          // (either day field fires)
     for (bad in ["* * * *", "60 * * * *", "* 24 * * *", "* * 0 * *", "* * * 13 *", "* * * * 8", "5-1 * * * *", "*/0 * * * *", "* * * * MON#6", "x * * * *"]) {
         assert(!Cron.isValid(bad), bad)
     }

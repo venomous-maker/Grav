@@ -40,8 +40,12 @@ true
   items were added, and `currentFalsePositiveRate()` the rate now, from how full
   it is.
 - **Threads** may add at once (each bit is set with an atomic OR).
+- **Items clients choose** are safe: each filter hashes with a random secret of its
+  own (SipHash-1-3), so nobody can work out items that make another test as seen.
 - `toBytes()` and `BloomFilter.fromBytes(...)` keep a filter in a cache, a file
-  or a database column.
+  or a database column. The bytes hold the secret: keep them private. Bytes saved
+  by Grav before 1.24 load as a filter without a secret; rebuild it if clients
+  choose its items.
 
 ## API
 
@@ -55,7 +59,7 @@ true
 
 **Static members**
 
-- `static fn fromBytes(b: Bytes) -> BloomFilter` — A filter from toBytes's bytes; ValueError when they are not one.
+- `static fn fromBytes(b: Bytes) -> BloomFilter` — A filter from toBytes's bytes; ValueError when they are not one. Bytes written before filters had a secret load too, as a filter without one.
 
 **Fields**
 
@@ -71,6 +75,6 @@ true
 - `fn currentFalsePositiveRate() -> double` — The false positive rate now, from how full the bits are.
 - `fn byteSize() -> long` — The memory its bits take, in bytes.
 - `fn clear()` — Forgets everything.
-- `fn toBytes() -> Bytes` — The filter as bytes (16 bytes of sizes, then its bits): to keep it.
+- `fn toBytes() -> Bytes` — The filter as bytes, to keep it: its sizes (16 bytes), its secret (16 bytes; none for a filter that has none) and its bits.
 
 <!-- api:end -->

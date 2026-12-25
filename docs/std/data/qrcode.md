@@ -56,7 +56,9 @@ PNG 132 px wide
   The modules match other conforming encoders bit for bit, tested against
   python-qrcode.
 - **Drawing**: `svg(border, dark, light)` gives one path with a rectangle per run of dark modules,
-  which scales to any size. `image(scale, border)` and `png(scale, border)` draw
+  which scales to any size. The colours must be CSS colours (`"#1a2b3c"`, `"navy"`,
+  `"rgb(0, 0, 80)"`); anything else, such as a quote or `<`, throws `ValueError`, so a
+  colour a user picked cannot add markup. `image(scale, border)` and `png(scale, border)` draw
   `scale` pixels per module. `text(border, invert)` uses half blocks, two module rows
   per line. `get(x, y)` reads a single module.
 - Keep the 4-module quiet zone (the default border) when the code will be printed or
@@ -102,7 +104,7 @@ A QR code: a square of dark and light modules.
 **Methods**
 
 - `fn get(x: int, y: int) -> bool` — Whether the module at (x, y) is dark (outside the code: false).
-- `fn svg(border: int = 4, dark: string = "#000", light: string = "#fff") -> string` — An SVG of the code with a `border` of light modules (4 is what the standard asks), one path for all dark modules; it scales to any size.
+- `fn svg(border: int = 4, dark: string = "#000", light: string = "#fff") -> string` — An SVG of the code with a `border` of light modules (4 is what the standard asks), one path for all dark modules; it scales to any size. `dark` and `light` are CSS colours ("#1a2b3c", "navy", "rgb(0, 0, 80)"; light "" for none): anything else, a quote or a "<" say, throws ValueError, so a colour a user picked cannot add markup.
 - `fn image(scale: int = 8, border: int = 4) -> Image` — The code as a grey Image, `scale` pixels a module, with a `border`.
 - `fn png(scale: int = 8, border: int = 4) -> Bytes` — The code as a PNG.
 - `fn text(border: int = 2, invert: bool = false) -> string` — The code drawn with block characters, two module rows a line (dark on a light terminal: `invert` for a dark one).

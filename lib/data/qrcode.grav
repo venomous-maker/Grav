@@ -20,6 +20,7 @@ namespace std.data {
     %{
     #include <stdlib.h>
     #include <string.h>
+    #include <ctype.h>
     #include <stdio.h>
 
     // error correction codewords per block, and blocks, by level (L, M, Q, H) and version
@@ -383,8 +384,12 @@ namespace std.data {
             return self.m[y * self.size + x] != 0;
         }
         // An SVG of the code with a `border` of light modules (4 is what the standard asks),
-        // one path for all dark modules; it scales to any size.
+        // one path for all dark modules; it scales to any size. `dark` and `light` are CSS
+        // colours ("#1a2b3c", "navy", "rgb(0, 0, 80)"; light "" for none): anything else, a
+        // quote or a "<" say, throws ValueError, so a colour a user picked cannot add markup.
         fn svg(border: int = 4, dark: string = "#000", light: string = "#fff") -> string {
+            QrCode.checkColour(dark, "dark");
+            QrCode.checkColour(light, "light");
             let full = self.size + border * 2;
             let s = self.size;
             let path = %{ grav_qr_svg_path(self->m, s, border) %} as string;
@@ -393,6 +398,16 @@ namespace std.data {
             if (light != "") { sb.append("<rect width=\"100%\" height=\"100%\" fill=\"").append(light).append("\"/>"); }
             sb.append("<path fill=\"").append(dark).append("\" d=\"").append(path).append("\"/></svg>");
             return sb.toString();
+        }
+        // A CSS colour's characters only: letters, digits, "#", "(", ")", ",", ".", "%",
+        // "/", "-", "+" and spaces, at most 64 of them.
+        private static fn checkColour(c: string, which: string) {
+            if (%{ ({ const unsigned char* grav_p = (const unsigned char*)c; size_t grav_n = 0; int grav_bad = 0;
+                    for (; *grav_p && !grav_bad; grav_p++, grav_n++)
+                        grav_bad = !(isalnum(*grav_p) || strchr("#(),.%/-+ ", *grav_p));
+                    grav_bad || grav_n > 64; }) %} as bool) {
+                throw new ValueError("QrCode.svg: the ${which} colour is not a CSS colour");
+            }
         }
         // The code as a grey Image, `scale` pixels a module, with a `border`.
         fn image(scale: int = 8, border: int = 4) -> Image {

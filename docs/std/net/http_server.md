@@ -72,7 +72,12 @@ https://app.example
   `/admin%2Fsecret` is not `/admin/secret`. Such a parameter may be `../x`: check
   it before making a file path of it. In `req.path` the slash stays `%2F`; `*`
   gives the decoded segments joined with `/`; `serveDir` answers 404.
-- `serveDir("/static", "public")` serves a folder, with ETags and ranges.
+- `serveDir("/static", "public")` serves a folder, with ETags and ranges. Hidden
+  files and folders (`.env`, `.git/`) get 404 unless `allowDotfiles(true)`, though
+  `/.well-known/` is served; a symbolic link is followed only when it points inside
+  the folder, or inside one given to `allowLinksInto`. For Laravel's layout, where
+  `public/storage` links to `storage/app/public`:
+  `serveDir("/", "public").allowLinksInto("storage/app/public")`.
 - `upgrade(path, handler)` hands the connection over for other protocols
   ([`WebSocket.route`](websocket.md) uses it).
 
@@ -320,9 +325,11 @@ An HTTP/1.1 server with a router.
 - `fn onError(h: fn(HttpRequest, string) -> HttpResponse) -> HttpServer` — Builds the response when a handler throws (gets the error's description).
 - `fn cors(policy: Cors) -> HttpServer` — Applies a CORS policy to every route; returns this server.
 - `fn corsPolicyOrNull() -> Cors` — The policy set with cors(), or null.
-- `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` (with "..") get 404. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
+- `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` get 404: with "..", and through a symbolic link that points outside it (a link within it is followed). So does a hidden file or folder, a name starting with "." (.env, .git/config), unless allowDotfiles(true); /.well-known/ is served. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
 - `fn compress(on: bool) -> HttpServer` — Compresses text, JSON and other compressible responses of 1 KiB or more for clients that accept it (Accept-Encoding: zstd, br or gzip; see encodings); returns this server.
 - `fn allowEncodedSlashes(on: bool) -> HttpServer` — Whether a path may hold an encoded slash or backslash (%2F, %5C); returns this server. Off (the default), such a request is answered 400. On, the path is split on its real slashes and each segment decoded afterwards: an encoded slash is part of its segment, so "/files/a%2Fb" matches "/files/:name" with the parameter "a/b" (check it before using it as a file name), and req.path shows it as "%2F". serveDir answers 404 for one.
+- `fn allowDotfiles(on: bool) -> HttpServer` — Whether serveDir serves hidden files and folders, names starting with "." (off by default: .env, .git and .npmrc stay private); returns this server.
+- `fn allowLinksInto(dir: string) -> HttpServer` — Lets serveDir follow symbolic links whose target is inside `dir` too (it follows only links that stay inside the served folder otherwise); returns this server. For Laravel's layout, where public/storage links to storage/app/public: serveDir("/", "public").allowLinksInto("storage/app/public"). Links to anywhere else still get 404, and so do hidden names inside `dir`. Call it once per folder.
 - `fn logRequests(on: bool) -> HttpServer` — Print one line per request ("GET /path -> 200 (1.2 ms)").
 - `fn withPanicRecovery(on: bool) -> HttpServer` — Whether a panic in a handler is answered with a 500 instead of stopping the server (on by default).
 - `fn listen(host: string, port: int)` — Serve on host:port, blocking until stop().

@@ -19,6 +19,13 @@ namespace std.io {
         if (!realpath(p, buf)) return "";
         char* out = grav_str_alloc(strlen(buf) + 1); strcpy(out, buf); return out;
     }
+    #include <unistd.h>
+    static const char* grav_path_read_link(const char* p) {
+        char buf[PATH_MAX];
+        ssize_t n = readlink(p, buf, sizeof buf - 1);
+        if (n < 0) return "";
+        char* out = grav_str_alloc((size_t)n + 1); memcpy(out, buf, (size_t)n); out[n] = 0; return out;
+    }
     %}
 
     class Path {
@@ -98,6 +105,14 @@ namespace std.io {
         // The absolute path with every symbolic link, "." and ".." resolved
         // ("/etc/localtime" -> "/usr/share/zoneinfo/Africa/Nairobi"); "" when it does not exist.
         static fn realPath(path: string) -> string { return %{ grav_path_real(path) %} as string; }
+        // Makes `link` a symbolic link to `target` (like ln -s target link); whether it
+        // worked. A relative `target` is read from the link's folder, not the working one:
+        // Path.symlink("../storage/app/public", "public/storage"). An existing `link` is
+        // not replaced.
+        static fn symlink(target: string, link: string) -> bool { return %{ symlink(target, link) == 0 %} as bool; }
+        // Where the symbolic link `path` points, as it was written ("../storage/app/public",
+        // not resolved); "" when `path` is not a link.
+        static fn readLink(path: string) -> string { return %{ grav_path_read_link(path) %} as string; }
         // Whether `name` matches a glob pattern: * any text, ? one character, [abc] one of
         // the listed characters: Path.matches("app.grav", "*.grav").
         static fn matches(name: string, pattern: string) -> bool {

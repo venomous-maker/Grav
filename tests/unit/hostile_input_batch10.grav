@@ -110,7 +110,7 @@ test "Csv output does not run as a spreadsheet formula (issue #131)" {
 test "a Unix socket is only this user's, whatever the umask (issue #132)" {
     let dir = Dir.temp() + "/grav-sock-" + Hash.randomToken(6)
     Dir.create(dir)
-    let old = %{ umask(0) %} as int                       // the root and container default
+    let old = OS.umask(0)                       // the root and container default
     let path = dir + "/a.sock"
     let l = UnixSocket.listen(path)
     assertEq(new File(path).mode(), 0o600)
@@ -118,7 +118,7 @@ test "a Unix socket is only this user's, whatever the umask (issue #132)" {
     let shared = UnixSocket.listen(dir + "/b.sock", 0o660)
     assertEq(new File(dir + "/b.sock").mode(), 0o660)
     shared.close()
-    %{ umask((mode_t)old); %};
+    OS.umask(old)
     Dir.removeAll(dir)
 }
 
@@ -132,14 +132,14 @@ test "Dir.removeAll never follows a link, given or swapped in (issue #134)" {
     Dir.create(base + "/t/a/b")
     new File(base + "/t/a/b/f").write("1")
     let link = base + "/t/link"
-    %{ symlink("../keep", link); %};
+    Path.symlink("../keep", link)
     let dangling = base + "/t/dangling"
-    %{ symlink("/nonexistent-grav", dangling); %};
+    Path.symlink("/nonexistent-grav", dangling)
     assert(Dir.removeAll(base + "/t"))
     assertEq(Dir.exists(base + "/t"), false)
     assert(new File(base + "/keep/precious").exists())
     let top = base + "/top"
-    %{ symlink("keep", top); %};
+    Path.symlink("keep", top)
     assert(Dir.removeAll(top))                          // the link, not what it points to
     assert(new File(base + "/keep/precious").exists())
     assertEq(Dir.removeAll(base + "/missing"), false)
@@ -151,7 +151,7 @@ test "Dir.removeAll never follows a link, given or swapped in (issue #134)" {
         Dir.create(base + "/t/a")
         for (i in 0..5) { new File(base + "/t/a/f${i}").write("1") }
         let b = base + "/t/b"
-        %{ symlink("../keep", b); %};
+        Path.symlink("../keep", b)
         let ta = base + "/t/a"
         let stop = new AtomicInt(0)
         let flipper = Thread.spawn(fn() {

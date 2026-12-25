@@ -46,9 +46,22 @@ true false true
   still covered, so a key cannot double its limit at a window's edge, and only two
   numbers are kept per key. `hit(key, n)`, `remaining(key)`, `retryAfterMs(key)`
   (for a Retry-After header), `reset(key)`.
-- **Keys** (`TokenBuckets`, `SlidingWindow`) are kept in 16 shards, each with its
-  own lock, up to `maxKeys` (100,000 by default) in all, forgetting the least
-  recently used, so a flood of new clients cannot grow memory without bound.
+- **Keys** (`TokenBuckets`, `SlidingWindow`) are kept in shards (one below 1,024
+  keys, else 16; picked with the per-process secret hash), each with its own lock,
+  up to `maxKeys` (100,000 by default) in all, so a flood of new clients cannot
+  grow memory without bound. A flood can't reset anyone's limit either: a key that
+  is limited is never forgotten before it has room again. When full, a new key
+  takes the place of one no longer counted, else of the one that has used least of
+  its limit; when every key held is limited, new keys are refused as limited.
+- **Forgotten keys** don't get a fresh quota: what a forgotten key had used goes
+  into a table of fixed size (`forgottenBytes`, the last constructor argument:
+  512 KB by default, 0 for none, taken only once a key with a count is forgotten),
+  and a key that is not held starts from it. Counters are shared, so after a big
+  flood some honest new clients start a little lower (after 33,000 forgotten keys
+  in a window, 16% of them, losing about what one flooding key had used; none
+  refused), for at most two windows; the secret hash means nobody can aim it at a
+  chosen user. With much more than the default `maxKeys`, give about 5 bytes per key.
+  `reset(key)` keeps such a key held, with nothing used.
 - **Speed.** About 90 ns for one `TokenBucket`, 300 ns for a keyed check.
 - For limits shared by several servers, use the cache-backed `RateLimiter` of
   grav-cache.
@@ -96,13 +109,46 @@ action takes one (or n). Starts full.
 - `fn available() -> double` — The tokens there now.
 - `fn waitMs(n: double = 1.0) -> long` — Milliseconds until `n` tokens are there (0: now; -1: never).
 
-### class TokenBuckets
+### class LimiterShard
 
-A token bucket per key (a client, a user, an IP address).
+One shard of a keyed limiter: its keys, and their counts in C (GravRl). Not
+thread-safe on its own: the limiter holds its lock.
 
 **Constructors**
 
-- `new TokenBuckets(capacity: double, perSecond: double, maxKeys: int = 100000)`
+- `new LimiterShard(capacity: int, forgottenBytes: int)` — Room for `capacity` keys, and `forgottenBytes` for what forgotten ones had used.
+
+**Static members**
+
+- `static fn make(maxKeys: int, forgottenBytes: int) -> Array<LimiterShard>` — The shards of a limiter for `maxKeys` keys.
+- `static fn count(maxKeys: int) -> int` — How many shards `maxKeys` are split into: a small limiter has one, so that it holds exactly that many keys.
+- `static fn of(key: string, n: int) -> int` — Which of `n` shards a key is in: by a hash with a secret of this process, so clients cannot choose keys that all fall into one.
+
+**Fields**
+
+- `counts: byte*` — The counts (a GravRl).
+
+**Methods**
+
+- `fn buckets(capacity: double, perSecond: double)` — Token buckets of `capacity`, refilled at `perSecond`.
+- `fn windows(limit: long, windowMs: long)` — Windows of `windowMs` with at most `limit` hits.
+- `fn find(key: string) -> int` — The key's place, or -1.
+- `fn claim(key: string, n: double, now: long) -> int` — A place for a new key that wants `n` of its limit, starting from what is remembered of it. -1 when that leaves no room for n (it takes no place then) or every key held is limited.
+- `fn recall(key: string, now: long)` — Readies what a key that is not held would start from: place -1 in the counts.
+- `fn blocker(now: long) -> int` — -1 when a new key would get a place now; else the limited key held longest.
+- `fn remove(key: string, now: long)` — Forgets a key and what it had used. Counters it may share with others cannot be lowered, so when it has any it is held, with nothing used, instead.
+
+### class TokenBuckets
+
+A token bucket per key (a client, a user, an IP address), for at most
+`maxKeys` keys at once. A key is limited while it has less than one token;
+limited keys are never forgotten, and when all `maxKeys` are limited new keys
+are refused. What a forgotten key had taken is remembered in `forgottenBytes`
+of memory, until its bucket would be full again (see the top of this file; 0: off).
+
+**Constructors**
+
+- `new TokenBuckets(capacity: double, perSecond: double, maxKeys: int = 100000, forgottenBytes: int = 524288)`
 
 **Fields**
 
@@ -112,33 +158,23 @@ A token bucket per key (a client, a user, an IP address).
 **Methods**
 
 - `fn tryTake(key: string, n: double = 1.0) -> bool` — Takes `n` of the key's tokens if they are there; whether it did.
-- `fn available(key: string) -> double`
-- `fn waitMs(key: string, n: double = 1.0) -> long` — Milliseconds until the key has `n` tokens (0: now; -1: never).
+- `fn available(key: string) -> double` — The key's tokens now (0 for a new key while there is no room for one).
+- `fn waitMs(key: string, n: double = 1.0) -> long` — Milliseconds until the key has `n` tokens (0: now; -1: never). For a new key while there is no room for one: until there may be.
 - `fn reset(key: string)` — Forgets a key (its bucket is full again).
-
-### class WindowCount
-
-One key's counts for SlidingWindow: the current fixed window and the one before.
-
-**Constructors**
-
-- `new WindowCount(start: long)`
-
-**Fields**
-
-- `start: long`
-- `current: long = 0`
-- `previous: long = 0`
 
 ### class SlidingWindow
 
 At most `limit` hits per `windowMs` per key, over a sliding window: the
 previous fixed window counts in proportion to how much of it the sliding
-window still covers (two numbers per key, not a log of every hit).
+window still covers (two numbers per key, not a log of every hit). For at
+most `maxKeys` keys at once: a key at its limit is never forgotten before it
+has room again (at most two windows), and when all `maxKeys` are at their
+limit new keys are refused. What a forgotten key had used is remembered in
+`forgottenBytes` of memory, for as long as it counts (see the top of this file; 0: off).
 
 **Constructors**
 
-- `new SlidingWindow(limit: long, windowMs: long, maxKeys: int = 100000)`
+- `new SlidingWindow(limit: long, windowMs: long, maxKeys: int = 100000, forgottenBytes: int = 524288)`
 
 **Fields**
 
@@ -148,8 +184,8 @@ window still covers (two numbers per key, not a log of every hit).
 **Methods**
 
 - `fn hit(key: string, n: long = 1) -> bool` — Counts `n` hits for `key` if they fit; whether they did.
-- `fn remaining(key: string) -> long` — Hits the key has left in the sliding window now.
-- `fn retryAfterMs(key: string) -> long` — Milliseconds until one more hit fits (0: now).
-- `fn reset(key: string)`
+- `fn remaining(key: string) -> long` — Hits the key has left in the sliding window now (0 for a new key while there is no room for one).
+- `fn retryAfterMs(key: string) -> long` — Milliseconds until one more hit fits (0: now). For a new key while there is no room for one: until there may be.
+- `fn reset(key: string)` — Forgets a key (all its hits are left again).
 
 <!-- api:end -->

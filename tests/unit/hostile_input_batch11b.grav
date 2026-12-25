@@ -1,0 +1,386 @@
+// Keys, schedules and items a client picks: a flood of keys that tries to make a
+// rate limiter forget someone's count, cron expressions no date satisfies, and
+// Bloom filter items chosen to make another one test as seen (issues #136, #137
+// and #140).
+import "std"
+
+%{
+#include <stdlib.h>
+#include <time.h>
+#include <stdint.h>
+/* A Bloom filter's bit i for an item, as filters without a secret choose it. */
+static long long plain_bit(const char* s, int i, long long nbits) {
+    uint64_t h = 1469598103934665603ULL;
+    for (const unsigned char* p = (const unsigned char*)s; *p; p++) { h ^= *p; h *= 1099511628211ULL; }
+    uint64_t m = h ^ (h >> 33); m *= 0xff51afd7ed558ccdULL; m ^= m >> 33; m *= 0xc4ceb9fe1a85ec53ULL; m ^= m >> 33;
+    return (long long)((h + (uint64_t)i * (m | 1)) % (uint64_t)nbits);
+}
+%}
+
+fn zone(name: string) { %{ setenv("TZ", name, 1); tzset(); %}; }
+
+test "SlidingWindow: a flood of other keys does not reset a key (issue #136)" {
+    let w = new SlidingWindow(5, 3600000, 2000)
+    for (i in 0..5) { assert(w.hit("alice")) }
+    for (i in 0..4) { assert(w.hit("bob")) }                          // one short of the limit
+    assert(!w.hit("alice"))
+    for (i in 0..20000) { w.hit("flood${i}") }
+    assert(!w.hit("alice"))
+    assertEq(w.remaining("alice"), 0 as long)
+    assert(w.remaining("bob") <= 2, "${w.remaining("bob")}")          // (keys that used less went first)
+    assert(w.retryAfterMs("alice") > 0)
+    assert(w.hit("someone new"))                                      // new keys still have room
+}
+
+test "SlidingWindow: when every key held is limited, new ones are refused until one recovers" {
+    let w = new SlidingWindow(2, 3600000, 50)
+    for (i in 0..50) { assert(w.hit("k${i}", 2)) }
+    for (i in 0..500) { assert(!w.hit("new${i}")) }
+    assertEq(w.remaining("new"), 0 as long)
+    assert(w.retryAfterMs("new") > 0)
+    for (i in 0..50) { assert(!w.hit("k${i}")) }                      // none was forgotten
+    w.reset("k7")
+    assertEq(w.retryAfterMs("new"), 0 as long)
+    assertEq(w.remaining("new"), 2 as long)
+    assert(w.hit("new", 2))
+    assert(!w.hit("k7"))
+    for (i in 0..50) { if (i != 7) { assert(!w.hit("k${i}")) } }
+
+    let short = new SlidingWindow(1, 40, 20)
+    for (i in 0..20) { short.hit("k${i}") }
+    Thread.sleepMs(100)                                               // two windows: all of them recovered
+    for (i in 0..20) { assert(short.hit("later${i}") || short.retryAfterMs("later${i}") > 0) }
+    assertEq(new SlidingWindow(3, 1000, 1).remaining("x"), 3 as long)
+    let msg = ""
+    try { new SlidingWindow(3, 1000, 0) } catch (e: ValueError) { msg = e.message() }
+    assertEq(msg, "a keyed limiter keeps at least one key")
+}
+
+test "SlidingWindow: keys that share a hashOf shard do not share a limiter's shard" {
+    let w = new SlidingWindow(1, 3600000, 1600)                       // 16 shards of 100
+    let refused = 0
+    let found = 0
+    let i = 0
+    while (found < 300) {
+        let k = "k${i}"
+        let h = hashOf(k)
+        if (((h ^ (h >> 17)) & 15) == 3) { found += 1; if (!w.hit(k)) { refused += 1 } }
+        i += 1
+    }
+    assertEq(refused, 0)
+}
+
+test "TokenBuckets: a flood does not refill a bucket, and limited ones are kept" {
+    let b = new TokenBuckets(3, 0.0001, 100)
+    for (i in 0..3) { assert(b.tryTake("alice")) }
+    for (i in 0..5000) { b.tryTake("flood${i}") }
+    assert(!b.tryTake("alice"))
+    assert(b.available("alice") < 1.0)
+    assert(b.tryTake("someone new"))
+    let full = new TokenBuckets(1, 0.0001, 10)
+    for (i in 0..10) { assert(full.tryTake("k${i}")) }
+    assert(!full.tryTake("new"))
+    assertEq(full.available("new"), 0.0)
+    assert(full.waitMs("new") > 1000)
+    assertEq(full.waitMs("new", 2), -1 as long)
+    for (i in 0..10) { assert(!full.tryTake("k${i}")) }
+    full.reset("k3")
+    assert(full.tryTake("new"))
+    let quick = new TokenBuckets(1, 100, 10)                          // a token every 10 ms
+    for (i in 0..10) { quick.tryTake("k${i}") }
+    Thread.sleepMs(30)
+    for (i in 0..10) { assert(quick.tryTake("later${i}") || quick.waitMs("later${i}") > 0) }
+}
+
+test "limiters: random hits and resets agree with one counter per key" {
+    Random.seed(11)
+    let w = new SlidingWindow(4, 3600000, 64)
+    let left = new HashMap<string, long>()
+    for (i in 0..20000) {
+        let k = "k${Random.nextInt(0, 60)}"                              // (fewer keys than room: none is forgotten)
+        if (Random.nextInt(0, 10) == 0) { w.reset(k); left.put(k, 4); continue }
+        let n = Random.nextInt(1, 4) as long
+        let have = left.getOr(k, 4)
+        let ok = w.hit(k, n)
+        assert(ok || have < n, "${k} refused ${n} of ${have}")
+        if (ok) { left.put(k, have - n) }
+    }
+}
+
+// Forgotten keys (a follow-up to issue #136): what they had used is remembered.
+
+test "SlidingWindow: a key one short of its limit gets no fresh quota from a flood" {
+    let attack = fn(w: SlidingWindow) -> int {                        // how many of 50 victims got one
+        for (v in 0..50) { assert(w.hit("victim${v}", 15)) }          // one short of 16
+        for (i in 0..12000) { w.hit("flood${i}", 8) }                 // half the limit each, 6 times maxKeys
+        let fresh = 0
+        for (v in 0..50) {
+            assert(w.remaining("victim${v}") == 16 || w.remaining("victim${v}") <= 1)
+            w.hit("victim${v}")
+            if (w.hit("victim${v}")) { fresh += 1 }
+        }
+        return fresh
+    }
+    assertEq(attack(new SlidingWindow(16, 3600000, 2000)), 0)
+    assertEq(attack(new SlidingWindow(16, 3600000, 500)), 0)          // (one shard)
+    assertEq(attack(new SlidingWindow(16, 3600000, 2000, 1)), 0)      // (a table far too small counts too much, never too little)
+    assertEq(attack(new SlidingWindow(16, 3600000, 2000, 0)), 50)     // turned off
+    let msg = ""
+    try { new SlidingWindow(16, 1000, 10, -1) } catch (e: ValueError) { msg = e.message() }
+    assertEq(msg, "forgottenBytes is 0 (off) or more")
+}
+
+test "TokenBuckets: a nearly empty bucket is not refilled by a flood" {
+    let attack = fn(b: TokenBuckets) -> int {
+        for (v in 0..50) { assert(b.tryTake("victim${v}", 15)) }
+        for (i in 0..12000) { b.tryTake("flood${i}", 8) }
+        let fresh = 0
+        for (v in 0..50) { b.tryTake("victim${v}"); if (b.tryTake("victim${v}")) { fresh += 1 } }
+        return fresh
+    }
+    assertEq(attack(new TokenBuckets(16, 0.0001, 2000)), 0)
+    assertEq(attack(new TokenBuckets(16, 0, 2000)), 0)                // never refilled
+    assertEq(attack(new TokenBuckets(16, 0.0001, 2000, 0)), 50)
+    let b = new TokenBuckets(3, 0, 1)
+    assert(b.tryTake("a"))
+    assert(b.tryTake("b"))                                            // forgets a
+    assertEq(b.available("a"), 2.0)                                   // (whole tokens stay whole)
+    assert(b.tryTake("a", 2) && !b.tryTake("a"))
+}
+
+test "limiters: honest new keys during a flood" {
+    let w = new SlidingWindow(16, 3600000, 2000)
+    let b = new TokenBuckets(16, 0.0001, 2000)
+    for (i in 0..12000) { w.hit("flood${i}", 8); b.tryTake("flood${i}", 8) }   // 10,000 are forgotten
+    let less = 0
+    for (i in 0..4000) {
+        let k = "honest${i}"
+        if (w.remaining(k) < 16) { less += 1 }
+        if (b.available(k) < 16.0) { less += 1 }
+        assert(w.hit(k) && b.tryTake(k))                              // none is refused
+    }
+    assert(less < 200, "${less} of 8000")                             // (0.5% to 1% expected)
+}
+
+test "SlidingWindow: a reset key has its whole limit, also when it was forgotten" {
+    let w = new SlidingWindow(16, 3600000, 20)
+    w.hit("a", 15)
+    for (i in 0..100) { w.hit("flood${i}", 8) }
+    assertEq(w.remaining("a"), 1 as long)                             // (not held)
+    w.reset("a")
+    assertEq(w.remaining("a"), 16 as long)
+    assert(w.hit("a", 15))
+    w.reset("a")                                                      // (held)
+    assertEq(w.remaining("a"), 16 as long)
+    let b = new TokenBuckets(16, 0, 20)
+    b.tryTake("a", 15)
+    for (i in 0..100) { b.tryTake("flood${i}", 8) }
+    assertEq(b.available("a"), 1.0)
+    b.reset("a")
+    assertEq(b.available("a"), 16.0)
+}
+
+test "limiters: refused forgotten keys wait, take no place, and recover" {
+    let w = new SlidingWindow(2, 300, 1)
+    assert(w.hit("a"))
+    assert(w.hit("b"))                                                // forgets a
+    assert(!w.hit("a", 2))
+    assertEq(w.remaining("b"), 1 as long)                             // (b was not forgotten for it)
+    Thread.sleepMs(650)
+    assertEq(w.remaining("a"), 2 as long)
+    assertEq(w.retryAfterMs("a"), 0 as long)
+    let b = new TokenBuckets(2, 20, 1)                                // full again in 100 ms
+    assert(b.tryTake("a"))
+    assert(b.tryTake("b"))
+    assert(b.waitMs("a", 2) > 0 || b.available("a") == 2.0)
+    Thread.sleepMs(150)
+    assertEq(b.available("a"), 2.0)
+}
+
+// Whatever a shard for 20 keys grants to 200, over simulated time (clocks a little
+// apart, as threads' are; pauses; hours), one that forgets nobody grants as well.
+fn neverTooMuch(bucket: bool, period: long, rate: double, bytes: int) -> int {
+    let small = new LimiterShard(20, bytes)
+    let all = new LimiterShard(1000, 0)
+    if (bucket) { small.buckets(16, rate); all.buckets(16.0001, rate) } else { small.windows(16, period); all.windows(16, period) }
+    let now: long = 1000000000000
+    let wrong = 0
+    for (step in 0..60000) {
+        let r = Random.nextInt(0, 2000)
+        now += r == 0 ? period * 5000 : r < 5 ? period * 2 : Random.nextInt(0, (period / 200) as int + 1) as long
+        let at = now - Random.nextInt(0, (period / 100) as int + 1)
+        let k = "k${Random.nextInt(0, 200)}"
+        let n = Random.nextInt(1, 9)
+        let i = small.find(k)
+        if (i < 0) { i = small.claim(k, n as double, at) }
+        if (i < 0) { continue }
+        let ok = bucket ? %{ grav_rl_take_bucket((GravRl*)small->counts, i, n, at) %} as bool : %{ grav_rl_take_window((GravRl*)small->counts, i, n, at) %} as bool
+        if (!ok) { continue }
+        at = %{ ({ long long t = ((GravRl*)small->counts)->e[i].at; t > at ? t : at; }) %} as long   // (time never goes back for a key)
+        let j = all.find(k)
+        if (j < 0) { j = all.claim(k, n as double, at) }
+        let fits = bucket ? %{ grav_rl_take_bucket((GravRl*)all->counts, j, n, at) %} as bool : %{ grav_rl_take_window((GravRl*)all->counts, j, n, at) %} as bool
+        if (!fits) { wrong += 1 }
+    }
+    return wrong
+}
+
+test "limiters: a shard that forgets keys never grants more than one that does not" {
+    Random.seed(136)
+    for (bytes in [524288, 1024, 1]) {
+        assertEq(neverTooMuch(false, 1000, 0, bytes), 0)
+        assertEq(neverTooMuch(true, 1000000000, 16, bytes), 0)        // full again in a second
+        assertEq(neverTooMuch(true, 1000000, 16000, bytes), 0)        // in a millisecond (tick 0 moves often)
+    }
+    assert(neverTooMuch(false, 1000, 0, 0) > 100)                     // (turned off, it does)
+    assert(neverTooMuch(true, 1000000000, 16, 0) > 100)
+}
+
+test "SlidingWindow: limits over 65535 are remembered too" {
+    let w = new SlidingWindow(1000000, 3600000, 1)
+    assert(w.hit("a", 999000))
+    assert(w.hit("b", 999000))
+    assert(w.remaining("a") <= 1000 && w.remaining("a") > 980, "${w.remaining("a")}")
+    let most = new SlidingWindow(9223372036854775807, 3600000, 1)
+    assert(most.hit("a", 4611686018427387904))
+    assert(most.hit("b", 4611686018427387904))
+    assert(most.remaining("a") > 0 && most.remaining("a") <= 4611686018427387904)
+}
+
+test "limiters: threads flooding a full limiter share what is remembered" {
+    let w = new SlidingWindow(16, 3600000, 1100)
+    let b = new TokenBuckets(16, 0, 1100)
+    let hits = new AtomicLong(0)
+    let taken = new AtomicLong(0)
+    let wg = new WaitGroup()
+    for (t in 0..4) {
+        wg.add(1)
+        Thread.spawn(fn() {
+            for (i in 0..4000) {
+                w.hit("flood${t} ${i}", 8); b.tryTake("flood${t} ${i}", 8)
+                if (i % 100 == 0) { if (w.hit("victim", 3)) { hits.add(3) }; if (b.tryTake("victim", 3)) { taken.add(3) } }
+            }
+            wg.done()
+        })
+    }
+    wg.wait()
+    assertEq(hits.get(), 15 as long)
+    assertEq(taken.get(), 15 as long)
+}
+
+test "Cron: an expression no date satisfies is not valid (issue #137)" {
+    for (never in ["0 0 30 2 *", "0 0 31 2 *", "0 0 31 4 *", "0 0 31 2,4,6,9,11 *", "0 0 30,31 FEB *", "0 0 30-31 2 ?", "*/5 * * 31 4,6 *", "0 0 31 2-2 *"]) {
+        assert(!Cron.isValid(never), never)
+        let msg = ""
+        try { Cron.parse(never) } catch (e: ValueError) { msg = e.message() }
+        assertEq(msg, "'" + never + "' is never due: no month it names has such a day")
+    }
+    // February 29, a day some month has, L and LW, and either day field when both are restricted
+    for (fine in ["0 0 29 2 *", "0 0 31 2,3 *", "0 0 30 4 *", "0 0 1,31 2 *", "0 0 L 2 *", "0 0 LW 2 *", "0 0 30 2 MON", "0 0 31 4 5L", "0 0 31 * *", "0 0 * 2 1#5"]) {
+        assert(Cron.isValid(fine), fine)
+    }
+    assertEq(Cron.parse("0 0 30 2 MON").nextUnix(DateTime.ofUtc(2024, 1, 1, 0, 0, 0).unix(), true), DateTime.ofUtc(2024, 2, 5, 0, 0, 0).unix())
+    assertEq(Cron.parse("7/4294967296 * * * *").nextUnix(0, true), 420 as long)
+}
+
+test "Cron: rare and impossible times are found, or not, at once" {
+    let start = Time.monotonicMs()
+    let from = DateTime.ofUtc(2024, 3, 1, 0, 0, 0)
+    assertEq(Cron.parse("0 0 29 2 *").next(from, true).isoUtc(), "2028-02-29T00:00:00Z")
+    assertEq(Cron.parse("0 0 29 2 *").next(DateTime.ofUtc(2096, 3, 1, 0, 0, 0), true).isoUtc(), "2104-02-29T00:00:00Z")
+    assertEq(Cron.parse("0 0 * 2 1#5").next(from, true).isoUtc(), "2044-02-29T00:00:00Z")
+    assertEq(Cron.parse("59 59 23 29 2 *").previous(from, true).isoUtc(), "2024-02-29T23:59:59Z")
+    assertEq(Cron.parse("0 0 * 2 1#5").previous(from, true).isoUtc(), "2016-02-29T00:00:00Z")
+    // 2:30 on the second Sunday of March: New York's clocks skip it, every year
+    zone("America/New_York")
+    for (i in 0..5) {
+        let msg = ""
+        try { Cron.parse("30 2 * 3 0#2").next(from) } catch (e: StateError) { msg = e.message() }
+        assertEq(msg, "'30 2 * 3 0#2' is never due")
+    }
+    let t = Time.monotonicMs() - start
+    assert(t < 1000, "${t} ms")
+}
+
+test "Cron: local times around a change of the clocks" {
+    zone("America/New_York")
+    let show = fn(expr: string, from: string, forward: bool) -> string {
+        let c = Cron.parse(expr)
+        let t = DateTime.parse(from)
+        let out = ""
+        for (i in 0..3) { t = forward ? c.next(t) : c.previous(t); out += (i > 0 ? " " : "") + t.isoUtc()[5..16] }
+        return out
+    }
+    // forward on 2024-03-10 at 07:00Z (2:00 becomes 3:00), back on 2024-11-03 at 06:00Z (2:00 becomes 1:00)
+    assertEq(show("30 2 * * *", "2024-03-09T12:00:00Z", true), "03-11T06:30 03-12T06:30 03-13T06:30")
+    assertEq(show("30 2 * * *", "2024-03-11T12:00:00Z", false), "03-11T06:30 03-09T07:30 03-08T07:30")
+    assertEq(show("*/30 * * * *", "2024-03-10T06:15:00Z", true), "03-10T06:30 03-10T07:00 03-10T07:30")
+    assertEq(show("30 1 * * *", "2024-11-02T12:00:00Z", true), "11-03T05:30 11-04T06:30 11-05T06:30")
+    assertEq(show("30 1 * * *", "2024-11-03T12:00:00Z", false), "11-03T06:30 11-02T05:30 11-01T05:30")
+    assertEq(show("0 0 * * *", "2024-11-03T12:00:00Z", false), "11-03T04:00 11-02T04:00 11-01T04:00")
+    assertEq(show("50-57 * * * *", "2024-11-03T06:40:00Z", true), "11-03T06:50 11-03T06:51 11-03T06:52")   // (never back in time)
+    assertEq(show("* * * * *", "2024-11-03T05:59:00Z", true), "11-03T06:00 11-03T06:01 11-03T06:02")
+    zone("UTC")
+}
+
+test "Cron: next and previous agree with isDue, minute by minute" {
+    let from = DateTime.ofUtc(2024, 2, 27, 22, 7, 30).unix()
+    for (e in ["*/7 */5 * * *", "3,58 0,23 29,L * *", "0 12 LW * 4L", "15 6 1-3 3 5#1", "* * 28 2 *", "59 23 * * WED,FRI"]) {
+        let c = Cron.parse(e)
+        let want: long = -1
+        let t = from - from % 60 + 60
+        while (t < from + 864000) { if (c.isDueUnix(t, true)) { want = t; break }; t += 60 }
+        if (want > 0) { assertEq(c.nextUnix(from, true), want) } else { assert(c.nextUnix(from, true) >= from + 864000, e) }
+        if (want > 0) { assertEq(c.previous(DateTime.fromUnix(want + 1), true).unix(), want) }
+    }
+}
+
+test "BloomFilter: crafted items do not make another one test as seen (issue #140)" {
+    let craft = fn(target: string, nbits: long, k: int) -> Array<string> {
+        let need = new HashSet<long>()
+        for (i in 0..k) { need.add(%{ plain_bit(target, i, nbits) %} as long) }
+        let out = new Array<string>()
+        let n = 0
+        while (!need.isEmpty()) {
+            let id = "id${n}"
+            let hit = false
+            for (i in 0..k) { let b = %{ plain_bit(id, i, nbits) %} as long; if (need.contains(b)) { need.remove(b); hit = true } }
+            if (hit) { out.push(id) }
+            n += 1
+        }
+        return out
+    }
+    let f = new BloomFilter(1000, 0.001)
+    let items = craft("invite:victim", f.bitCount, f.hashCount)
+    assert(items.size() <= f.hashCount)
+    f.addAll(items)
+    assert(!f.mightContain("invite:victim"))
+    for (x in items) { assert(f.mightContain(x)) }
+}
+
+test "BloomFilter: each has its own secret, saved with it; older saved filters still load" {
+    let a = new BloomFilter(100, 0.01)
+    let b = new BloomFilter(100, 0.01)
+    for (i in 0..50) { a.add("item${i}"); b.add("item${i}") }
+    let bytes = a.toBytes()
+    assertEq(bytes.size() as long, a.byteSize() + 32)
+    assert(bytes.slice(16, 32).toHex() != b.toBytes().slice(16, 32).toHex())
+    assert(bytes.slice(32, bytes.size()).toHex() != b.toBytes().slice(32, bytes.size()).toHex())
+    let back = BloomFilter.fromBytes(bytes)
+    for (i in 0..50) { assert(back.mightContain("item${i}")) }
+    assertEq(back.approximateCount(), a.approximateCount())
+    assertEq(back.toBytes().toHex(), bytes.toHex())
+    for (cut in [0, 15, 16, 31, 32, bytes.size() - 1]) {
+        let msg = ""
+        try { BloomFilter.fromBytes(bytes.slice(0, cut)) } catch (e: ValueError) { msg = e.message() }
+        assert(Str.startsWith(msg, "not a BloomFilter"), "${cut}")
+    }
+    // written by Grav 1.24.0-beta.2: ada, grace, "a longer item than eight bytes" and é
+    let hex = "0000000000000060000000070000000412080482640810b269910881"
+    let old = BloomFilter.fromBytes(Bytes.fromHex(hex))
+    for (x in ["ada", "grace", "a longer item than eight bytes", "é"]) { assert(old.mightContain(x), x) }
+    assert(!old.mightContain("alan"))
+    assertEq(old.approximateCount(), 4 as long)
+    assertEq(old.toBytes().toHex(), hex)                             // (and is saved as it was)
+    assert(old.add("new") && old.mightContain("new"))
+}

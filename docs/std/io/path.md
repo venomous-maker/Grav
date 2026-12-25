@@ -2,8 +2,11 @@
 
 `import "std/io"` (included in `import "std"`) · namespace `std.io`
 
-String functions for file paths separated by `/`. They only work on the text:
-nothing here touches the file system.
+String functions for file paths separated by `/`. They only work on the text,
+except three that look at the file system: `realPath` (links resolved),
+`symlink(target, link)` (makes a link, like `ln -s`) and `readLink` (where a link
+points). Laravel's `storage:link` is `Path.symlink("../storage/app/public",
+"public/storage")`; see `HttpServer.allowLinksInto` for serving it.
 
 ```grav
 import "std"
@@ -55,6 +58,8 @@ a/b/c.txt
 - `static fn combine(a: string, b: string, c: string) -> string` — `a`, `b` and `c` joined with "/".
 - `static fn normalize(path: string) -> string` — Resolves "." and ".." and repeated slashes: "a/./b/../c//d" -> "a/c/d".
 - `static fn realPath(path: string) -> string` — The absolute path with every symbolic link, "." and ".." resolved ("/etc/localtime" -> "/usr/share/zoneinfo/Africa/Nairobi"); "" when it does not exist.
+- `static fn symlink(target: string, link: string) -> bool` — Makes `link` a symbolic link to `target` (like ln -s target link); whether it worked. A relative `target` is read from the link's folder, not the working one: Path.symlink("../storage/app/public", "public/storage"). An existing `link` is not replaced.
+- `static fn readLink(path: string) -> string` — Where the symbolic link `path` points, as it was written ("../storage/app/public", not resolved); "" when `path` is not a link.
 - `static fn matches(name: string, pattern: string) -> bool` — Whether `name` matches a glob pattern: * any text, ? one character, [abc] one of the listed characters: Path.matches("app.grav", "*.grav").
 
 <!-- api:end -->

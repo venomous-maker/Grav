@@ -193,10 +193,36 @@ namespace std.io {
         tv[0].tv_sec = tv[1].tv_sec = (time_t)t; tv[0].tv_usec = tv[1].tv_usec = 0;
         return utimes(path, tv) == 0;
     }
+    /* Copies `src` to `dst` in pieces (not the whole file in memory). `dst` gets the
+       source's permission bits (setuid, setgid and sticky dropped) before any byte of it
+       is written, also when it existed with others, as cp, shutil.copy and Rust's
+       fs::copy do: a 0600 key stays 0600. */
     static int grav_file_copy(const char* src, const char* dst) {
-        GravBytes b = grav_file_read_bytes(src);
-        int ok = b.data != 0 && grav_file_write_bytes(dst, b.data, b.len, "wb", -1);
-        free(b.data);
+        int in = open(src, O_RDONLY | O_CLOEXEC);
+        if (in < 0) return 0;
+        struct stat st;
+        if (fstat(in, &st) != 0 || S_ISDIR(st.st_mode)) { close(in); return 0; }
+        mode_t bits = st.st_mode & 0777;
+        int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, bits);
+        if (out < 0) { close(in); return 0; }
+        if (fchmod(out, bits) != 0) { close(in); close(out); return 0; }
+        int ok = 1;
+        char* buf = (char*)malloc(1 << 17);
+        if (!buf) ok = 0;
+        while (ok) {
+            ssize_t r = read(in, buf, 1 << 17);
+            if (r < 0) { if (errno == EINTR) continue; ok = 0; break; }
+            if (r == 0) break;
+            ssize_t done = 0;
+            while (done < r) {
+                ssize_t w = write(out, buf + done, (size_t)(r - done));
+                if (w < 0) { if (errno == EINTR) continue; ok = 0; break; }
+                done += w;
+            }
+        }
+        free(buf);
+        close(in);
+        if (close(out) != 0) ok = 0;
         return ok;
     }
     /* The next entry name of an open directory (heap copy), or 0 at the end. */
@@ -349,7 +375,9 @@ namespace std.io {
 
         // Deletes the file; whether it worked.
         public fn delete() -> bool { return %{ remove(self->path) == 0 %} as bool; }
-        // Byte-for-byte copy (works for binary files).
+        // Byte-for-byte copy (works for binary files); whether it worked. The copy gets
+        // this file's permission bits before any data goes in, so a copy of a 0600 file
+        // is 0600 too, also over an existing file with looser ones.
         public fn copyTo(dest: string) -> bool {
             return %{ grav_file_copy(self->path, dest) %} as bool;
         }

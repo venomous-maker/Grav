@@ -19,7 +19,17 @@ import "../collections/hashmap.grav"
 import "../sys/time.grav"
 import "async.grav"
 
+
 namespace std.concurrency {
+    %{
+    /* A shard from a key's (cached) hash and the per-process secret: keys that land in
+       one shard can't be worked out without the secret, short of keys whose whole hash
+       is equal (31 bits for a string: about 2^31 tries each; never for numbers). A
+       keyed hash of the whole key cost 17-26% on a map's put and get. */
+    static inline long long grav_shard_mix(long long h) {   /* (the constructors made grav_hk) */
+        return grav_hash_u64((unsigned long long)h ^ grav_hk[0]);
+    }
+    %}
 
     %{
     #include <pthread.h>
@@ -107,9 +117,12 @@ namespace std.concurrency {
         private maps: Array<HashMap<K, V>> = new Array<HashMap<K, V>>()
         private locks: Array<Mutex> = new Array<Mutex>()
         constructor() {
+            %{ pthread_once(&grav_hk_once, grav_hk_init); %};
             for (i in 0..16) { self.maps.push(new HashMap<K, V>()); self.locks.push(new Mutex()); }
         }
-        private fn shard(key: K) -> int { let h = hashOf(key); return ((h ^ (h >> 17)) & 15) as int; }
+        // (the per-process secret hash: nobody outside can choose keys that all land in
+        // one shard and so make every thread wait for one lock)
+        private fn shard(key: K) -> int { let h = hashOf(key); return (%{ grav_shard_mix(h) %} as long & 15) as int; }
         fn get(key: K) -> V {
             let s = self.shard(key);
             self.locks[s].lock();
@@ -331,14 +344,17 @@ namespace std.concurrency {
             if (capacity < 1) { throw new ValueError("an LruCache holds at least one entry"); }
             self.capacity = capacity;
             self.ttlMs = ttlMs;
+            %{ pthread_once(&grav_hk_once, grav_hk_init); %};
             let n = capacity >= 1024 ? 16 : 1;
             self.mask = n - 1;
             for (i in 0..n) { self.shards.push(new LruShard<K, V>((capacity + n - 1) / n)); self.locks.push(new Mutex()); }
         }
         private fn shard(key: K) -> int {
             if (self.mask == 0) { return 0; }
+            // (the per-process secret hash: nobody outside can choose keys that all land
+            // in one shard, which would evict the others' entries early)
             let h = hashOf(key);
-            return ((h ^ (h >> 17)) & self.mask) as int;
+            return (%{ grav_shard_mix(h) %} as long & self.mask) as int;
         }
         private fn now() -> long { return self.ttlMs > 0 || self.timed.get() ? Time.monotonicMs() : 0; }
         // The value for `key` (now the most recently used), or `fallback`.

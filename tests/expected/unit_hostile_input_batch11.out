@@ -1,0 +1,8 @@
+running 6 tests
+  ok    File.copyTo keeps the source's permission bits (issue #135)
+  ok    QrCode.svg takes CSS colours only (issue #138)
+  ok    serveDir serves no hidden files and no links that leave its folder (issue #139)
+  ok    serveDir follows links into a folder given to allowLinksInto (Laravel's public/storage)
+  ok    Path.symlink, Path.readLink and OS.umask
+  ok    LruCache and ConcurrentMap shards can't be aimed at from outside
+result: 6 passed, 0 failed

@@ -37,6 +37,17 @@ Packages state the compiler versions they need in `grav.toml`
   `HttpServer.maxUpgrades` (1024), `maxUpgradesPerAddress` (off) and
   `activeUpgrades()`; `GrpcServer.idleTimeoutMs` (60 s), `sendTimeoutMs` (10 s),
   `maxStalledPerConnection` (2) and `maxConnectionsPerAddress` (off) (see Security).
+- `SlidingWindow` and `TokenBuckets` take `forgottenBytes` (last argument, 512 KB by
+  default, 0 for none): the table that remembers what forgotten keys had used,
+  taken only once a key with a count is forgotten (see Security).
+- `HttpServer.allowDotfiles(true)`: `serveDir` serves names starting with `.`
+  (see Security).
+- `HttpServer.allowLinksInto(dir)`: `serveDir` follows symbolic links into `dir` too,
+  for Laravel's layout: `serveDir("/", "public").allowLinksInto("storage/app/public")`
+  serves `public/storage`, the link `storage:link` makes.
+- `Path.symlink(target, link)` and `Path.readLink(path)` make and read symbolic links,
+  and `OS.umask(mask)` sets the umask and returns the old one, so neither needs
+  inline C.
 
 ### Changed
 
@@ -74,6 +85,20 @@ Packages state the compiler versions they need in `grav.toml`
 - `Locale.of` keeps at most 256 tags; spellings of one tag (`en_us`, `EN-US`) share it.
 - `Channel` capacity is at most 2^30. A capacity whose memory cannot be had throws
   `ValueError` (`Array`, `reserve`, `Deque`, `Channel`) instead of ending the process.
+- `serveDir` answers 404 for hidden files and folders and for links that point
+  out of its folder; `QrCode.svg` throws `ValueError` for a colour that is not CSS.
+- `Cron.parse` throws `ValueError` for an expression that can never fire, where
+  `next` threw `StateError`. In local time, `previous` and `next` no longer stick
+  or go backwards around the clocks going back, and times before 1970 work.
+- Rate limiters: `maxKeys` below 1 is a `ValueError`; below 1024 keys it is exact;
+  `remaining`, `retryAfterMs`, `available` and `waitMs` no longer store the key they
+  are asked about; the internal class `WindowCount` is gone. A key that is not held
+  may start with part of its limit used (from `forgottenBytes`' table): after a
+  flood of 33,000 counted keys about 16% of new clients start a little lower, none
+  refused; the table can only over-count, and nobody outside can aim it at a chosen
+  user. `reset` of such a key keeps it held, with nothing used.
+- `BloomFilter.toBytes` is 16 bytes longer, and an older Grav cannot read it; two
+  filters with the same items have different bytes.
 
 ### Security
 
@@ -160,6 +185,45 @@ Fixes to reports by @Steiner-254:
   the call is reset and its worker freed. At most 2 answers of one connection wait
   at once, and half the workers in all: more are reset at once, and a connection
   with 8 answers reset this way is closed, so the other half always serve (#133).
+- `File.copyTo` made the copy with the umask's bits, so a copy of a 0600 key was
+  0644. The copy now gets the source's permission bits (setuid, setgid and sticky
+  dropped) before any data goes in, also over an existing file, and is copied in
+  128 KB pieces rather than read whole (#135).
+- `QrCode.svg` wrote its colours into attributes unescaped, so a colour a user chose
+  could add markup and script. A colour may now hold only CSS colour characters
+  (letters, digits, `#(),.%/-+` and spaces, at most 64); others throw `ValueError` (#138).
+- `serveDir` served hidden files (`.env`, `.git/config`) and followed symbolic links
+  out of its folder. A name starting with `.` now gets 404 unless
+  `allowDotfiles(true)` (`/.well-known/` is served), and a link is followed only when
+  its target is inside the folder or one given to `allowLinksInto` (#139).
+- `SlidingWindow` and `TokenBuckets` kept keys in an LRU that a flood of new keys
+  emptied, so an attacker reset another user's limit (a login limit of 5 a minute
+  became about 200), and they picked shards with the unkeyed `hashOf`. Shards now
+  come from `keyedHashOf`; a key that is limited is never forgotten before it has
+  room again; when full, a new key takes the place of one no longer counted, else
+  of the one that has used least of its limit; when every key held is limited, new
+  keys are refused as limited. A thread that waited for the lock across a window's
+  end could also wipe a key's count. A flood of 200,000 keys costs 474 ns a hit
+  instead of 757, and a million keys 127 MB instead of 157. A key still under its
+  limit can be forgotten when the limiter is full, but what it had used is kept in
+  a count-min sketch of fixed size picked with the secret hash, and a key that
+  comes back starts from that: at the default size, 1,000 victims one short of a
+  limit of 100 got a fresh quota from a flood of 210,000 keys before, and none do
+  now (#136).
+- `Cron.parse` accepted expressions that never fire (`0 0 30 2 *`), and `next` then
+  spent 1.4 s of CPU, under the C library's time-zone lock, before saying so.
+  `parse` and `isValid` now reject a day of month no selected month has (unless the
+  day of week is restricted too, which fires on its own), and the search works on
+  calendar fields a month at a time: the slowest case left, a time the clocks skip
+  every year, takes 4 ms; ordinary expressions are 5 to 100 times faster (#137).
+- `BloomFilter` hashed with fixed functions, so seven crafted items made a chosen
+  value test as seen. Each filter now has a random 128-bit secret and hashes with
+  SipHash-1-3 under it; `toBytes` keeps the secret (keep the bytes private), and
+  bytes saved before load as a filter without one (#140).
+- `LruCache` and `ConcurrentMap` picked shards from the keys' plain hash, so keys
+  aimed at one shard evicted a cache's entries 16 times sooner (200 such keys left
+  64 of them in a cache of 1,024) or queued every thread on one lock. Shards now mix
+  in the per-process secret; puts and gets cost the same.
 
 ## 1.23.0 (2026-12-24)
 

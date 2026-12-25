@@ -40,12 +40,14 @@ false
 - **Both day fields restricted** (`0 0 1,15 * MON`): either one matching is
   enough, as in Vixie cron.
 - **`next(from)`** is strictly after `from`; **`previous(from)`** strictly before;
-  `nextTimes(from, n)` gives several. An expression that can never match
-  (`0 0 30 2 *`) is a `StateError` there; a malformed one is a `ValueError` from
-  `parse` (`isValid` says which).
+  `nextTimes(from, n)` gives several. A malformed expression, or one no date can
+  match (`0 0 30 2 *`, `0 0 31 4 *`), is a `ValueError` from `parse` (`isValid`
+  says which). `next` throws `StateError` only for a local time the clocks skip
+  every time it would come (`30 2 * 3 0#2` in New York), after a few milliseconds.
 - **Speed.** The search runs in C, skipping whole months, days and hours that
-  cannot match: about 1.5 µs per `next`, however rare the times are. Checked
-  against a brute-force search on 400 random expressions.
+  cannot match, on calendar fields (the time zone is read once or twice per call):
+  about 0.2 µs per `next` in local time, 0.3 µs for `0 0 29 2 *`. Checked against
+  the old search on 1,500 random expressions in several time zones.
 
 ## API
 
@@ -59,8 +61,8 @@ false
 
 **Static members**
 
-- `static fn parse(expression: string) -> Cron` — The expression, or a ValueError saying what is wrong with it.
-- `static fn isValid(expression: string) -> bool`
+- `static fn parse(expression: string) -> Cron` — The expression, or a ValueError saying what is wrong with it (also when no date can satisfy it: February 30, or the 31st of a 30-day month).
+- `static fn isValid(expression: string) -> bool` — Whether `expression` parses.
 
 **Fields**
 
@@ -71,7 +73,7 @@ false
 
 - `fn isDue(t: DateTime, utc: bool = false) -> bool` — Whether it is due at `t` (to the minute; to the second with a seconds field).
 - `fn isDueUnix(unix: long, utc: bool = false) -> bool`
-- `fn next(from: DateTime, utc: bool = false) -> DateTime` — The first time after `from` when it is due (StateError if never).
+- `fn next(from: DateTime, utc: bool = false) -> DateTime` — The first time after `from` when it is due (StateError if never: the clocks always skip it).
 - `fn previous(from: DateTime, utc: bool = false) -> DateTime` — The last time before `from` when it was due.
 - `fn nextUnix(from: long, utc: bool = false) -> long`
 - `fn nextTimes(from: DateTime, n: int, utc: bool = false) -> Array<DateTime>` — The next `n` times after `from`.
