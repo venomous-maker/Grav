@@ -2,6 +2,7 @@
 # Cuts a release of the Grav compiler or of a Grav package:
 #
 #   tools/release.sh 1.7.0                     the compiler (this checkout)
+#   tools/release.sh 1.8.0-beta.1              a pre-release of it
 #   tools/release.sh 0.2.0 ../grav-orbit       a package's checkout
 #
 # It checks the checkout (on main, clean, up to date, the version newer than the
@@ -9,6 +10,11 @@
 # section becomes it), sets GRAV_VERSION for the compiler, runs the tests,
 # commits "release: vX.Y.Z", tags it with the changelog section, and, after you
 # confirm, pushes the branch and the tag and creates the GitHub release.
+#
+# A pre-release (X.Y.Z-beta.N or X.Y.Z-rc.N) is marked one on GitHub, so
+# install.sh's "latest" and packages' newest tag pass it by; "--ref beta" picks
+# it. Its notes are the Unreleased section, which it leaves in place to become
+# X.Y.Z's.
 set -euo pipefail
 
 VERSION="" DIR="" DRY=0 TEST=1 YES=0
@@ -16,7 +22,7 @@ usage() {
     cat <<'EOF'
 usage: tools/release.sh <version> [checkout] [options]
 
-  <version>    X.Y.Z (no leading v)
+  <version>    X.Y.Z, or X.Y.Z-beta.N / X.Y.Z-rc.N for a pre-release (no leading v)
   [checkout]   the repository to release (default: the current directory)
   --dry-run    check, test and show what would happen; change nothing
   --no-test    skip the tests
@@ -35,8 +41,18 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ -n "$VERSION" ] || { usage; exit 2; }
-[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "release: the version must be X.Y.Z, not '$VERSION'" >&2; exit 2; }
+[[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$ ]] ||
+    { echo "release: the version must be X.Y.Z or X.Y.Z-beta.N / X.Y.Z-rc.N, not '$VERSION'" >&2; exit 2; }
 TAG="v$VERSION"
+PRE=0; [[ "$VERSION" == *-* ]] && PRE=1
+# version_key X.Y.Z[-beta.N|-rc.N]: sorts as the versions do (beta < rc < release)
+version_key() {
+    local v="${1#v}" base n=0 kind=2
+    base="${v%%-*}"
+    case "$v" in *-beta.*) kind=0 n="${v##*.}" ;; *-rc.*) kind=1 n="${v##*.}" ;; esac
+    IFS=. read -r a b c <<<"$base"
+    printf '%09d%09d%09d%d%09d' "$a" "$b" "$c" "$kind" "$n"
+}
 cd "${DIR:-.}"
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
@@ -57,10 +73,13 @@ branch="$(git symbolic-ref -q --short HEAD || true)"
 git fetch -q --tags origin
 [ "$(git rev-list --count HEAD..origin/main)" = 0 ] || die "main is behind origin/main; pull first"
 git rev-parse -q --verify "refs/tags/$TAG" >/dev/null && die "$TAG already exists"
-last="$(git tag -l 'v*' --sort=-v:refname | head -1)"
+last="" lastKey=""
+for t in $(git tag -l 'v*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$' || true); do
+    k="$(version_key "$t")"
+    if [ -z "$lastKey" ] || [[ "$k" > "$lastKey" ]]; then last="$t" lastKey="$k"; fi
+done
 if [ -n "$last" ]; then
-    [ "$(printf '%s\n%s\n' "${last#v}" "$VERSION" | sort -V | tail -1)" = "$VERSION" ] && [ "${last#v}" != "$VERSION" ] ||
-        die "$TAG is not newer than the last release, $last"
+    [[ "$(version_key "$VERSION")" > "$lastKey" ]] || die "$TAG is not newer than the last release, $last"
     ok "last release $last, $(git rev-list --count "$last..HEAD") commits since"
 else
     ok "first release"
@@ -76,7 +95,15 @@ section() {   # the body of "## <title>..." up to the next "## "
     awk -v want="$1" 'index($0, "## " want) == 1 {on=1; next} on && /^## / {exit} on {print}' CHANGELOG.md
 }
 notes="$(section "$VERSION")"
-if [ -z "$(tr -d '[:space:]' <<<"$notes")" ]; then
+if [ "$PRE" = 1 ] && [ -z "$(tr -d '[:space:]' <<<"$notes")" ]; then
+    # A pre-release shows what is coming: Unreleased stays, for the release.
+    notes="$(section "Unreleased")"
+    [ -n "$(tr -d '[:space:]' <<<"$notes")" ] || die "CHANGELOG.md has nothing under '## Unreleased' for $VERSION"
+    notes="Pre-release of ${VERSION%%-*}: try it with install.sh --ref $TAG (or --ref beta to follow pre-releases).
+
+$(sed -e '/./,$!d' <<<"$notes")"
+    ok "the notes are the Unreleased section (kept for ${VERSION%%-*})"
+elif [ -z "$(tr -d '[:space:]' <<<"$notes")" ]; then
     notes="$(section "Unreleased")"
     [ -n "$(tr -d '[:space:]' <<<"$notes")" ] || die "CHANGELOG.md has no '## $VERSION' section and nothing under '## Unreleased'"
     if [ "$DRY" = 0 ]; then
@@ -144,8 +171,13 @@ ok "pushed main and $TAG"
 if ! git remote get-url origin | grep -q 'github\.com'; then
     echo "  origin is not on GitHub: no GitHub release created"
 elif command -v gh >/dev/null 2>&1; then
-    gh release create "$TAG" --title "$NAME $TAG" --notes "$notes" >/dev/null
-    ok "created the GitHub release"
+    if [ "$PRE" = 1 ]; then
+        gh release create "$TAG" --title "$NAME $TAG" --notes "$notes" --prerelease >/dev/null
+        ok "created the GitHub pre-release"
+    else
+        gh release create "$TAG" --title "$NAME $TAG" --notes "$notes" --latest >/dev/null
+        ok "created the GitHub release"
+    fi
 else
     echo "  gh is not installed: create the release from the tag on GitHub"
 fi

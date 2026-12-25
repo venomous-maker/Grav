@@ -19,8 +19,17 @@ Packages state the compiler versions they need in `grav.toml`
 - `HttpServer.allowEncodedSlashes(true)`: a path may hold `%2F`/`%5C`, as data inside
   its segment (see Security). `HttpRequest.hasEncodedSlash()` says whether it did.
 
+- **Pre-releases.** `tools/release.sh 1.24.0-beta.1` (or `-rc.N`) cuts a pre-release:
+  tagged, marked a pre-release on GitHub, with the Unreleased section as notes and
+  left in place for the release. `install.sh --ref beta` and
+  `grav self-update --ref beta` follow pre-releases as well as releases; see
+  [Versions and releases](docs/tools/releasing.md#pre-releases-betas).
+
 ### Changed
 
+- `latest` (install.sh, `grav self-update`) and a package dependency without a
+  version pick the newest `vX.Y.Z` tag only, never a pre-release, which a plain
+  version sort had put after its release.
 - `grav fmt` breaks long lines more cleanly: a call chain one link per line
   (`.setAmount(100)` under its receiver), at the loosest operator first (a `?:`
   before its `?` and `:`, `a && b || c` at the `||`), at any binary operator but

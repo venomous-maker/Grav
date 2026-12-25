@@ -109,7 +109,17 @@ std::vector<long> versionParts(const std::string &tag) {
     return parts;
 }
 
-// The newest release tag of a repository ("" when it has none).
+// A tag with nothing after its numbers: v1.2.0, not v1.2.0-beta.1 (a pre-release).
+static bool stableTag(const std::string &tag) {
+    size_t i = (tag.size() > 1 && (tag[0] == 'v' || tag[0] == 'V')) ? 1 : 0;
+    if (i >= tag.size()) return false;
+    for (; i < tag.size(); ++i)
+        if (!std::isdigit(static_cast<unsigned char>(tag[i])) && tag[i] != '.') return false;
+    return true;
+}
+
+// The newest release tag of a repository ("" when it has none); pre-releases
+// (v1.2.0-beta.1) are only picked when asked for by name.
 std::string newestTag(const std::string &url) {
     std::string out;
     if (capture("git ls-remote --tags --refs " + shellQuote(url), out) != 0) return "";
@@ -122,7 +132,7 @@ std::string newestTag(const std::string &url) {
         if (p == std::string::npos) continue;
         std::string tag = line.substr(p + 10);
         auto v = versionParts(tag);
-        if (v.empty()) continue;
+        if (v.empty() || !stableTag(tag)) continue;
         if (best.empty() || v > bestV) { best = tag; bestV = v; }
     }
     return best;

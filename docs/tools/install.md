@@ -71,7 +71,7 @@ Options:
 | `-y`, `--yes` | takes every default and asks nothing (for scripts and CI) |
 | `--prefix DIR` | installs under `DIR` |
 | `--src DIR` | builds the checkout in `DIR` (cloned there if missing) |
-| `--ref REF` | what to build and follow: `latest` (the newest release tag), a tag, or a branch; default `latest` when cloning, the checked-out branch for your own checkout |
+| `--ref REF` | what to build and follow: `latest` (the newest release, `vX.Y.Z`), `beta` (the newest release or [pre-release](releasing.md#pre-releases-betas)), a tag, or a branch; default `latest` when cloning, the checked-out branch for your own checkout |
 | `--repo URL` | clones from another repository |
 | `--packages DIR` | sets the package cache |
 | `--jobs N` | parallel build jobs (default: CPU cores) |
@@ -108,12 +108,14 @@ release has none), sets `GRAV_PACKAGES`, installs the optional libraries
 grav self-update               # move to the newest release, if there is one
 grav self-update --check       # only say whether an update is available
 grav self-update --force       # rebuild even when nothing changed
+grav self-update --ref beta    # follow pre-releases (betas) too
 grav self-update --ref main    # follow every commit on main from now on
 grav self-update --ref v1.7.0  # stay on one release
 ```
 
 An install `install.sh` cloned follows **releases** (`latest`: the newest
-`v*` tag). One built from your own checkout follows that checkout's branch,
+`vX.Y.Z` tag, never a pre-release such as `v1.8.0-beta.1`; `beta` follows
+those as well, and moves on to the release when it comes out). One built from your own checkout follows that checkout's branch,
 fast-forward only: a checkout with uncommitted changes or commits of its own
 is left alone and reported. Either way it runs the new `install.sh` and lists
 the commits it brought in, with the old and new versions.

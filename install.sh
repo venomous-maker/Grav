@@ -33,9 +33,11 @@ usage: install.sh [options]
   --src DIR         the source checkout to build (default: the checkout this
                     script is in, else PREFIX/share/grav/src, cloned)
   --repo URL        where to clone from (default: the GitHub repository)
-  --ref REF         what to build and follow: "latest" (the newest release
-                    tag, v*), a tag, or a branch (default: latest when
-                    cloning; the checked-out branch for your own checkout)
+  --ref REF         what to build and follow: "latest" (the newest release,
+                    vX.Y.Z), "beta" (the newest release or pre-release,
+                    vX.Y.Z-beta.N and -rc.N included), a tag, or a branch
+                    (default: latest when cloning; the checked-out branch
+                    for your own checkout)
   --packages DIR    the package cache, GRAV_PACKAGES (default: ~/.local/grav/packages)
   --jobs N          parallel build jobs (default: CPU cores)
   --binary          install the release's prebuilt grav (the default outside a
@@ -282,7 +284,7 @@ if [ "$BINARY" = 1 ]; then
     [ -n "$ASSET_ARCH" ] || die "there is no prebuilt grav for $ARCH: run without --binary to build it"
     WANT_BINARY=1
 elif [ -z "$BINARY" ] && [ "$UPDATE" = 0 ] && [ "$in_checkout" = 0 ] && [ -z "$SRC" ] && [ -n "$ASSET_ARCH" ]; then
-    case "${REF:-latest}" in latest|v*) WANT_BINARY=1 ;; esac
+    case "${REF:-latest}" in latest|beta|v*) WANT_BINARY=1 ;; esac
 fi
 
 [ "$DEPS_ONLY" = 1 ] || [ "$WANT_BINARY" = 1 ] || check_build_tools
@@ -391,8 +393,31 @@ releases_url() {   # (GRAV_RELEASES_URL: a mirror of the releases, same layout)
     r="${r#https://github.com/}"; r="${r#git@github.com:}"
     echo "https://github.com/$r/releases"
 }
-latest_tag() {   # the newest release's tag ("" when there is none)
+latest_tag() {   # the newest release's tag ("" when there is none; GitHub's latest is never a pre-release)
     { curl -fsSLI -o /dev/null -w '%{url_effective}' "$(releases_url)/latest" 2>/dev/null || true; } | sed -n 's#.*/releases/tag/##p'
+}
+# pick_tag latest|beta < tag names: the newest vX.Y.Z; for beta, the newest of
+# those and vX.Y.Z-beta.N / -rc.N (a beta before its rc, an rc before the release).
+pick_tag() {
+    awk -v beta="$([ "$1" = beta ] && echo 1 || echo 0)" '
+        match($0, /^v[0-9]+\.[0-9]+\.[0-9]+(-(beta|rc)\.[0-9]+)?$/) {
+            split(substr($0, 2), p, /[.-]/)
+            kind = 2; n = 0
+            if (p[4] == "beta") { kind = 0; n = p[5] } else if (p[4] == "rc") { kind = 1; n = p[5] }
+            if (kind < 2 && !beta) next
+            key = sprintf("%09d%09d%09d%d%09d", p[1], p[2], p[3], kind, n)
+            if (key > best) { best = key; tag = $0 }
+        }
+        END { if (tag != "") print tag }'
+}
+beta_tag() {   # the newest release or pre-release ("" when there is none)
+    if command -v git >/dev/null 2>&1; then
+        git ls-remote --tags --refs "$REPO" 'v*' 2>/dev/null | sed 's#.*refs/tags/##' | pick_tag beta
+    else   # (no git: ask GitHub's API)
+        local r="${REPO%.git}"; r="${r#https://github.com/}"; r="${r#git@github.com:}"
+        curl -fsSL "https://api.github.com/repos/$r/releases?per_page=30" 2>/dev/null |
+            sed -n 's/.*"tag_name": *"\([^"]*\)".*/\1/p' | pick_tag beta
+    fi
 }
 BIN_TAG=""
 fetch_binary() {   # fetch_binary TAG: unpacks it into $tmp/stage, or returns 1
@@ -417,6 +442,7 @@ FROM_BINARY=0
 if [ "$WANT_BINARY" = 1 ]; then
     tag="$REF"
     [ "$tag" != latest ] || tag="$(latest_tag)"
+    [ "$tag" != beta ] || tag="$(beta_tag)"
     if [ "$UPDATE" = 1 ]; then
         step "Checking for updates"
         [ -n "$tag" ] || die "no release found at $(releases_url)"
@@ -452,13 +478,13 @@ fi
 
 # ── source ─────────────────────────────────────────────────────────────────────
 # What an update moves to: sets new (a commit), TARGET_NAME and TARGET_IS_TAG.
-# "latest" is the newest v* tag (main while there are none); a tag is that
-# tag; anything else is a branch.
+# "latest" is the newest vX.Y.Z tag (main while there are none), "beta" the
+# newest with pre-releases too; a tag is that tag; anything else is a branch.
 resolve_target() {
     TARGET_IS_TAG=0
     git -C "$SRC" fetch -q --tags --force origin
-    if [ "$REF" = latest ]; then
-        TARGET_NAME="$(git -C "$SRC" tag -l 'v*' --sort=-v:refname | head -1)"
+    if [ "$REF" = latest ] || [ "$REF" = beta ]; then
+        TARGET_NAME="$(git -C "$SRC" tag -l 'v*' | pick_tag "$REF")"
         if [ -n "$TARGET_NAME" ]; then TARGET_IS_TAG=1; new="$(git -C "$SRC" rev-parse "$TARGET_NAME^{commit}")"; return; fi
         REF_BRANCH=main
     elif git -C "$SRC" rev-parse -q --verify "refs/tags/$REF" >/dev/null; then

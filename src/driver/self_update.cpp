@@ -34,10 +34,11 @@ std::map<std::string, std::string> readRecord(const fs::path &file) {
 }
 
 int usage() {
-    std::cerr << "usage: grav self-update [--check] [--force] [--ref <branch|tag>]\n"
+    std::cerr << "usage: grav self-update [--check] [--force] [--ref <latest|beta|tag|branch>]\n"
                  "  --check   only say whether an update is available\n"
                  "  --force   rebuild and reinstall even when nothing changed\n"
-                 "  --ref     follow from now on: latest (the newest release), a tag, or a branch\n";
+                 "  --ref     follow from now on: latest (the newest release), beta (pre-releases\n"
+                 "            too: vX.Y.Z-beta.N, -rc.N), a tag, or a branch\n";
     return 2;
 }
 

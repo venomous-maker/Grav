@@ -17,6 +17,32 @@ Versions follow [semantic versioning](https://semver.org/), `MAJOR.MINOR.PATCH`:
 `grav env` prints the compiler's version (`GRAV_VERSION`, set in
 `CMakeLists.txt`). A package's version is its tag.
 
+## Pre-releases (betas)
+
+Before a release with much in it, a **pre-release** lets people try it first:
+`X.Y.Z-beta.N` while it may still change, then `X.Y.Z-rc.N` (a release
+candidate) when it should not. They sort before the release:
+`1.8.0-beta.1 < 1.8.0-beta.2 < 1.8.0-rc.1 < 1.8.0`.
+
+```bash
+tools/release.sh 1.8.0-beta.1    # cut one (as for a release, below)
+```
+
+It is tagged `v1.8.0-beta.1` and marked a pre-release on GitHub, with the
+changelog's Unreleased section as its notes. That section stays: it becomes
+1.8.0's when the release is cut. Nothing moves to a pre-release unasked:
+
+| Who | Gets |
+|-----|------|
+| `install.sh`, `grav self-update` (following `latest`) | releases only |
+| `install.sh --ref beta`, `grav self-update --ref beta` | the newest release or pre-release, so the release once it is out |
+| `install.sh --ref v1.8.0-beta.1` | that one |
+| a package dependency without a version | the newest release tag only |
+| `grav.toml`'s `version = "v1.8.0-beta.1"` | that one, by name |
+
+A pre-release counts as its version for a `grav = ">=1.8.0"` requirement, so
+packages can be tried against it before the release.
+
 ## Which compiler a package needs
 
 A project or package says which compiler versions it builds with in its
@@ -132,6 +158,7 @@ tag. `--ref` changes what an install follows:
 
 ```bash
 grav self-update --ref latest    # the newest release (the default for a cloned install)
+grav self-update --ref beta      # the newest release or pre-release
 grav self-update --ref main      # every commit on main
 grav self-update --ref v1.7.0    # stay on one release
 ```
