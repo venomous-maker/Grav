@@ -21,6 +21,15 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Changed
 
+- `grav fmt` breaks long lines more cleanly: a call chain one link per line
+  (`.setAmount(100)` under its receiver), at the loosest operator first (a `?:`
+  before its `?` and `:`, `a && b || c` at the `||`), at any binary operator but
+  `*`, `&`, `<`, `>`, and never after a bracket whose first argument would not fit
+  on the next line anyway. A chain's links are indented from the line the chain
+  starts on, a wrapped `if`/`while`/`for` condition two levels, and a map literal
+  starting a continuation line keeps its spacing. Only whitespace changes, as
+  before. A new page, [Formatting and line length](docs/tools/formatting.md),
+  gives the rules with examples.
 - The HTTP server answers 400 to a method that is not all capital letters (`get`,
   `Delete`, `M-SEARCH`), and to a path with `%2F` or `%5C` unless
   `allowEncodedSlashes(true)`. `req.method` is the method as sent.

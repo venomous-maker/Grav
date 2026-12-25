@@ -85,7 +85,8 @@ dependencies, so they offer the same features.
   (A compiler older than `--types` still gives diagnostics, without the
   compiler's types.)
 - **Formatting** with `grav fmt`: indentation, spacing, and lines over 100
-  columns broken (see [`grav fmt`](../reference/cli.md#fmt)).
+  columns broken, call chains one link per line (see
+  [Formatting and line length](formatting.md)).
 
 ## Apogee view templates
 

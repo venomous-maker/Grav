@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <cstring>
 #include <iostream>
 #include <sstream>
 #include <vector>
@@ -30,6 +31,7 @@ namespace {
 struct Open {
     char ch;
     int lineLevel; // indent level of the line that opened it
+    bool header = false; // the `(` of an `if`, `while`, `for`, `switch` or `match`
 };
 
 struct Scanner {
@@ -49,6 +51,20 @@ struct Scanner {
         int level = openLevel;
         std::string code;
         size_t i = 0, n = line.size();
+        // (a control statement's own `(`: its continuation lines go two levels in,
+        // so a wrapped condition does not line up with the body)
+        bool header = false;
+        {
+            size_t s = line.find_first_not_of(" \t");
+            if (s != std::string::npos && line.compare(s, 2, "} ") == 0) s = line.find_first_not_of(" \t", s + 1);
+            if (s != std::string::npos && line.compare(s, 5, "else ") == 0) s = line.find_first_not_of(" \t", s + 4);
+            for (const char *w : {"if", "while", "for", "switch", "match"}) {
+                size_t wl = std::strlen(w);
+                if (s != std::string::npos && line.compare(s, wl, w) == 0 && s + wl < n &&
+                    (line[s + wl] == ' ' || line[s + wl] == '('))
+                    header = true;
+            }
+        }
         while (i < n) {
             char c = line[i];
             if (inBlockComment) {
@@ -81,7 +97,10 @@ struct Scanner {
                 code += ' ';
                 continue;
             }
-            if (c == '{' || c == '(' || c == '[') stack.push_back({c, level});
+            if (c == '{' || c == '(' || c == '[') {
+                stack.push_back({c, level, header && c == '('});
+                header = false;
+            }
             else if (isCloser(c) && !stack.empty()) {
                 if (stack.back().lineLevel < level) level = stack.back().lineLevel; // closed an earlier line's bracket
                 stack.pop_back();
@@ -156,6 +175,7 @@ std::string indentGrav(const std::string &src) {
     Scanner sc;
     std::string out;
     bool prevBlank = true, continuation = false;
+    int chainHead = 0; // the level of the last line not starting with `.`
     std::vector<long> cases; // bracket depths of case bodies begun by a bare `case ...:` line (nested switches)
     for (const std::string &raw : lines) {
         std::string line = rtrim(raw);
@@ -175,7 +195,7 @@ std::string indentGrav(const std::string &src) {
         std::string body = line.substr(first);
         // The level: the innermost open bracket's line + 1, or that bracket's own
         // line level when this line starts by closing it.
-        int level = sc.stack.empty() ? 0 : sc.stack.back().lineLevel + 1;
+        int level = sc.stack.empty() ? 0 : sc.stack.back().lineLevel + (sc.stack.back().header ? 2 : 1);
         size_t k = 0;
         std::vector<Open> probe = sc.stack;
         while (k < body.size() && Scanner::isCloser(body[k]) && !probe.empty()) {
@@ -199,12 +219,18 @@ std::string indentGrav(const std::string &src) {
         bool inParens = !sc.stack.empty() && sc.stack.back().ch != '{';
         bool bumped = (continuation || chain) && k == 0 && !inParens;
         if (bumped) level += 1;
-        // Brackets opened on a continuation line belong to the statement's level.
-        std::string code = sc.scan(body, bumped ? level - 1 : level);
+        // A chain's `.` line: one level in from the line the chain starts on, also
+        // when that line is itself a continuation (an argument on a line of its own).
+        bool dot = body.size() > 1 && body[0] == '.' && body[1] != '.';
+        if (dot && k == 0 && chainHead + 1 > level) { level = chainHead + 1; bumped = true; }
+        // Brackets opened on a continuation line belong to the statement's level; on
+        // a chain's `.` line, to that line's (its arguments go one level further in).
+        std::string code = sc.scan(body, bumped && !dot ? level - 1 : level);
         // A continuation line set further in (lined up under an open bracket) stays there.
         size_t indent = static_cast<size_t>(level) * 4;
         if ((inParens || bumped) && k == 0 && first > indent) indent = first;
         out += std::string(indent, ' ') + body + "\n";
+        if (!dot) chainHead = static_cast<int>(indent / 4);
         continuation = endsWithContinuation(code);
         if (label && !rtrim(code).empty() && rtrim(code).back() == ':') {
             cases.push_back(static_cast<long>(sc.stack.size()));

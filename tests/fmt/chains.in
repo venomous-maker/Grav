@@ -1,0 +1,13 @@
+// Long lines with call chains, ternaries, mixed operators and long strings.
+fn configure() -> Mpesa {
+    let m: Mpesa = new Mpesa(consumerKey: "key", consumerSecret: "secret").setStoreFile("tests/tokens/").clearTokenCache().setBusinessCode("174379")
+    m.getConfig().setResultUrl("https://shop.test/result").setQueueTimeoutUrl("https://shop.test/timeout")
+    let short = m.stk().setAmount(100).push()
+    Fetch.fake(pattern: "*oauth*", Fetch.sequence().push({"access_token": "tok-1", "expires_in": "3599"}, 200).push({"access_token": "tok-2"}, 200))
+    let name = user?.profile()?.displayName()?.trim() ?? config.defaultDisplayNameForAnonymousVisitors() ?? "anonymous visitor"
+    let label = count > 1000 ? Format.compact(count) + " items in the basket" : Format.integer(count) + " item(s) in the basket"
+    if (request.isAuthenticated() && request.user().hasRole("admin") || request.header("X-Debug-Token") == debugToken && debugEnabled) { return m }
+    while (queue.isEmpty() == false && worker.isRunning() && deadline.remainingMs() > 0 && attempts < maximumAttempts) { attempts += 1 }
+    assertEq(sent(names: "BusinessShortCode TransactionType Amount PartyA PartyB PhoneNumber CallBackURL AccountReference TransactionDesc"), "/mpesa/stkpush/v1/processrequest 174379")
+    return users.filter(fn(u: User) => u.active).map(fn(u: User) => u.email).sorted(fn(a: string, b: string) => Str.compare(a, b)).join(", ")
+}

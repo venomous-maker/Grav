@@ -13,11 +13,13 @@ fn describe(name: string, n: int) -> string {
         "nobody at all, which is the fallback when the name is missing" ??
         "and another fallback here"
     if (ok && n > 3 && message.length > 20 && Str.contains(message, "lazy") &&
-        Str.contains(message, "brown")) {
+            Str.contains(message, "brown")) {
         return message
     }
-    let r = Result.Ok::<int, string>(n).andThen(
-        fn(v: int) => v > 3 ? Result.Ok::<int, string>(v) : Result.Err::<int, string>("small"))
+    let r = Result.Ok::<int, string>(n)
+        .andThen(fn(v: int) => v > 3
+            ? Result.Ok::<int, string>(v)
+            : Result.Err::<int, string>("small"))
     arena {
         let parts = someFunctionWithALongName("first argument string here",
             "second argument string", 12345, n, "tail end")

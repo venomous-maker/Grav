@@ -228,6 +228,15 @@ std::vector<Role> roles(const std::vector<Tok> &t) {
         }
         if (t[i].k != K::Punct) continue;
         const std::string &x = t[i].text;
+        if (!p && x == "{") {                // first on its line: a value when the last line ended in `(`, `,`, `[`
+            size_t q = i;
+            while (q > 0 && (t[q - 1].k == K::Newline || t[q - 1].k == K::Comment)) --q;
+            if (q > 0 && (is(&t[q - 1], "(") || is(&t[q - 1], ",") || is(&t[q - 1], "["))) {
+                r[i] = Role::Literal;
+                ternaries.push_back(0);
+                continue;
+            }
+        }
         if (!p && (x == "-" || x == "+" || x == "*" || x == "&")) { // first on its line: maybe the last line's operand's
             r[i] = Role::Keep;
             continue;
@@ -386,24 +395,40 @@ bool declBody(const std::vector<Tok> &t, const std::vector<Role> &r, const std::
     return false;
 }
 
-// One line too long for `width`: where to break it (the index of the token the
-// break goes after), or npos. The places, best first: after a `;` between
-// statements; else, at the outermost bracket depth that has any: after a binary
-// `+`, `&&`, `||` or `??` outside brackets;
-// inside brackets after a `,` (else after such an operator); after the opening
-// bracket itself when nothing inside fits. The last place that keeps the
-// first part within the width wins; when none does, the first place.
-size_t wrapPoint(const std::vector<Tok> &t, const std::vector<Role> &r, size_t from, size_t to, int width) {
-    // kind: 0 operator, 1 comma, 2 bracket; a bracket's `close` is the column its
-    // closing one ends at (past the line: not closed on it)
-    struct Place { size_t at; int depth; int end; int kind; int close = 1 << 30; };
+// One line too long for `width`: where to break it (the indexes of the tokens a
+// break goes after; empty for none). The places, best first:
+//   - after a `;` between statements written on one line;
+//   - after the `{` of a block written on the line (its `}` then gets a line);
+//   - at the outermost bracket depth that has any place:
+//       outside brackets, the loosest operator there is: a `?:` (before its `?`
+//       and its `:`, both), then `??`, `||`, `&&`, `|`, `^`, `==`/`!=`/`<=`/`>=`,
+//       `+`/`-`, `/`/`%` (after the operator);
+//       else a call chain, before each `.` of its second and later calls, all of
+//       them (`new Mpesa(k).setA(1).setB(2)` puts `.setA(1)` and `.setB(2)` on
+//       lines of their own);
+//       inside brackets, after a `,`; else an operator, then a chain, as above;
+//   - after an opening bracket when nothing inside fits, unless its first part is
+//     too long to fit on the next line either (a long string): breaking there
+//     would only move the problem one line down.
+// For one break, the last place that keeps the first part within the width wins
+// (when none does, the first place).
+std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role> &r, size_t from, size_t to,
+                               int width) {
+    // kind: 0 operator (`prec` its level), 1 comma, 2 bracket, 3 statement, 4 chain,
+    // 5 ternary; `close`: the column a bracket's closing one ends at (past the line:
+    // not closed on it); `first`: the width of a bracket's first part
+    struct Place { size_t at; int depth; int end; int kind; int prec = 0; int close = 1 << 30; int first = 0; };
     std::vector<Place> places;
     std::vector<char> open;
     std::vector<long> openPlace; // per open bracket: its place (-1: none)
-    int col = 0;
+    std::vector<int> col(to - from + 1, 0); // the column each token ends at
+    int c = 0;
+    for (size_t i = from; i < to; ++i) { c += static_cast<int>(t[i].ws.size() + t[i].text.size()); col[i - from] = c; }
+    auto endAt = [&](size_t i) { return col[i - from]; };
+    auto startAt = [&](size_t i) { return endAt(i) - static_cast<int>(t[i].text.size()); };
+    const int indent = static_cast<int>(t[from].ws.size());
     size_t genericEnd = 0; // inside type arguments `<...>` up to here: no place
     for (size_t i = from; i < to; ++i) {
-        col += static_cast<int>(t[i].ws.size() + t[i].text.size());
         if (t[i].k != K::Punct) continue;
         if (i < genericEnd) continue;
         if (t[i].text == "<" && opensGeneric(t, i)) {
@@ -413,10 +438,25 @@ size_t wrapPoint(const std::vector<Tok> &t, const std::vector<Role> &r, size_t f
         const std::string &x = t[i].text;
         int depth = static_cast<int>(open.size());
         bool inBlock = !open.empty() && open.back() == '{';
-        if ((x == "+" || x == "&&" || x == "||" || x == "??") && r[i] == Role::Binary && !inBlock)
-            places.push_back({i, depth, col, 0});
+        int col = endAt(i);
+        // (a statement goes on past a trailing operator, so each binary one is a place,
+        // by its precedence; not `<`, `>`, `<<`, `>>`, which type arguments share, nor
+        // `*` and `&`, which at a line's end read as a pointer type, `int*`)
+        static const std::vector<std::pair<std::string, int>> levels = {
+            {"??", 2}, {"||", 3}, {"&&", 4}, {"|", 5}, {"^", 6}, {"==", 8}, {"!=", 8},
+            {"<=", 8}, {">=", 8}, {"+", 10}, {"-", 10}, {"/", 11}, {"%", 11}};
+        int prec = 0;
+        if (r[i] == Role::Binary && !inBlock)
+            for (const auto &l : levels) if (l.first == x) prec = l.second;
+        if (prec > 0)
+            places.push_back({i, depth, col, 0, prec});
+        else if ((r[i] == Role::Ternary || r[i] == Role::TernaryColon) && !inBlock && i > from)
+            places.push_back({i - 1, depth, endAt(i - 1), 5, 1});            // (before the `?` or `:`)
+        else if ((x == "." || x == "?.") && !inBlock && i > from && i + 2 < to && t[i + 1].k == K::Word &&
+                 is(&t[i + 2], "(") && (is(&t[i - 1], ")") || is(&t[i - 1], "]")))
+            places.push_back({i - 1, depth, endAt(i - 1), 4});               // (before a chain's `.`)
         else if (x == "," && depth > 0 && !inBlock) places.push_back({i, depth, col, 1});
-        else if (x == ";" && depth == 0) places.push_back({i, 0, col, 3}); // statements on one line
+        else if (x == ";" && depth == 0) places.push_back({i, 0, col, 3});  // statements on one line
         if (x == "(" || x == "[") {
             bool empty = i + 1 < to && t[i + 1].k == K::Punct && (t[i + 1].text == ")" || t[i + 1].text == "]");
             openPlace.push_back(empty || i + 1 >= to ? -1 : static_cast<long>(places.size()));
@@ -429,10 +469,28 @@ size_t wrapPoint(const std::vector<Tok> &t, const std::vector<Role> &r, size_t f
             openPlace.pop_back();
         }
     }
+    // A bracket's first part: up to its first `,` at its own depth, or its close.
+    for (auto &p : places) {
+        if (p.kind != 2) continue;
+        int depth = 0;
+        size_t k = p.at + 1, end = to;
+        for (; k < to; ++k) {
+            if (t[k].k != K::Punct) continue;
+            const std::string &x = t[k].text;
+            if (x == "(" || x == "[" || x == "{") ++depth;
+            else if (x == ")" || x == "]" || x == "}") { if (depth-- == 0) { end = k; break; } }
+            else if (x == "," && depth == 0) { end = k + 1; break; }
+        }
+        if (end > p.at + 1) p.first = endAt(end - 1) - startAt(p.at + 1);
+    }
     // (the last token is never a place: nothing would follow the break; nor a
-    // bracket that closes within the width: breaking there would not help)
+    // bracket that closes within the width: breaking there would not help; nor one
+    // whose first part could not fit on the next line either)
     while (!places.empty() && places.back().at + 1 >= to) places.pop_back();
-    places.erase(std::remove_if(places.begin(), places.end(), [&](const Place &p) { return p.kind == 2 && p.close <= width; }),
+    places.erase(std::remove_if(places.begin(), places.end(),
+                                [&](const Place &p) {
+                                    return p.kind == 2 && (p.close <= width || indent + 4 + p.first > width);
+                                }),
                  places.end());
     // A block written on the line (`try { ... }`, `if (c) { ... }`, a lambda's
     // body): opened out after its `{` (the layout then puts its `}` on a line
@@ -455,29 +513,54 @@ size_t wrapPoint(const std::vector<Tok> &t, const std::vector<Role> &r, size_t f
                 if (depth < pickDepth || (depth == pickDepth && o < pick)) { pick = o; pickDepth = depth; }
             }
         }
-        if (pick != std::string::npos) return pick;
+        if (pick != std::string::npos) return {pick};
     }
-    if (places.empty()) return std::string::npos;
-    int best = 1 << 30;
-    for (const auto &p : places) best = std::min(best, p.depth);
-    // at that depth: statements first (`a; b`); operators outside brackets;
-    // commas inside them, else operators
-    std::vector<Place> at;
-    for (const auto &p : places) if (p.kind == 3) at.push_back(p);
-    if (!at.empty()) {
+    if (places.empty()) return {};
+    auto lastFitting = [&](const std::vector<Place> &at) -> std::vector<size_t> {
         size_t pick = std::string::npos;
         for (const auto &p : at) if (p.end <= width) pick = p.at;
-        return pick == std::string::npos ? at.front().at : pick;
+        return {pick == std::string::npos ? at.front().at : pick};
+    };
+    std::vector<Place> at;
+    for (const auto &p : places) if (p.kind == 3) at.push_back(p);
+    if (!at.empty()) return lastFitting(at);
+    int best = 1 << 30;
+    for (const auto &p : places) best = std::min(best, p.depth);
+    auto ofKind = [&](int kind) {
+        std::vector<Place> v;
+        for (const auto &p : places) if (p.depth == best && p.kind == kind) v.push_back(p);
+        return v;
+    };
+    auto operators = [&]() -> std::vector<size_t> {
+        std::vector<Place> ternary = ofKind(5), ops = ofKind(0);
+        if (!ternary.empty()) {                                        // the loosest: its `?` and `:` both
+            std::vector<size_t> v;
+            for (const auto &p : ternary) v.push_back(p.at);
+            return v;
+        }
+        if (ops.empty()) return {};
+        int loosest = 1 << 30;
+        for (const auto &p : ops) loosest = std::min(loosest, p.prec);
+        std::vector<Place> v;
+        for (const auto &p : ops) if (p.prec == loosest) v.push_back(p);
+        return lastFitting(v);
+    };
+    auto chain = [&]() -> std::vector<size_t> {
+        std::vector<size_t> v;
+        for (const auto &p : ofKind(4)) v.push_back(p.at);
+        return v;
+    };
+    // (inside brackets, the commas first; then, as outside, the loosest operator
+    // before a chain, which binds tighter than any operator)
+    if (best > 0) {
+        std::vector<Place> commas = ofKind(1);
+        if (!commas.empty()) return lastFitting(commas);
     }
-    bool hasComma = false;
-    for (const auto &p : places) if (p.depth == best && p.kind == 1) hasComma = true;
-    for (const auto &p : places)
-        if (p.depth == best && (best == 0 ? p.kind == 0 : (hasComma ? p.kind != 0 : true))) at.push_back(p);
-    if (at.empty()) return std::string::npos;
-    size_t pick = std::string::npos;
-    for (const auto &p : at)
-        if (p.end <= width) pick = p.at;
-    return pick == std::string::npos ? at.front().at : pick;
+    std::vector<size_t> pick = operators();
+    if (pick.empty()) pick = chain();
+    if (!pick.empty()) return pick;
+    std::vector<Place> brackets = ofKind(2);
+    return brackets.empty() ? std::vector<size_t>{} : lastFitting(brackets);
 }
 
 } // namespace
@@ -503,11 +586,12 @@ std::string wrapLongLines(const std::string &src, int width, bool &changed) {
         // line (a declaration's doc, an `allow(...)`, why a `catch` is empty),
         // and a break would part it from what it explains.
         if (end > i + 1 && t[end - 1].k == K::Comment && t[end - 1].text.rfind("//", 0) == 0) skip = true;
-        size_t at = skip ? std::string::npos : wrapPoint(t, r, i, end, width);
+        std::vector<size_t> at = skip ? std::vector<size_t>{} : wrapPoints(t, r, i, end, width);
+        std::set<size_t> breaks(at.begin(), at.end());
         for (size_t k = i; k < end; ++k) {
-            out += (k == i || k != at + 1) ? t[k].ws : "";
+            out += (k == i || !breaks.count(k - 1)) ? t[k].ws : "";
             out += t[k].text;
-            if (k == at) { out += "\n"; changed = true; }
+            if (breaks.count(k)) { out += "\n"; changed = true; }
         }
         if (end < t.size()) out += "\n";
         i = end + 1;

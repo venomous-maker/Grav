@@ -293,7 +293,7 @@ function pageList() {
       if (!seen.has(`std/${c}/${f}`)) add(`std/${c}/${f}`, "Standard library", c);
     }
   }
-  for (const t of ["install", "editors", "mcp", "releasing"]) add(`tools/${t}.md`, "Tools");
+  for (const t of ["install", "editors", "formatting", "mcp", "releasing"]) add(`tools/${t}.md`, "Tools");
   return pages;
 }
 

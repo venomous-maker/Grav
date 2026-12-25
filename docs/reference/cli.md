@@ -209,11 +209,16 @@ dependency's folder) without fetching anything.
 - **Line width**: a line longer than 100 columns (`--width N` to change it,
   `--width 0` to never break) is broken and the rest indented one level more:
   between statements written `a; b` on one line; else at the outermost bracket
-  depth that has a place: after `+`, `&&`, `||` or `??` outside brackets, after
-  a `,` inside them, or after the opening bracket when nothing inside fits. It
-  breaks as late as still fits, again until every line fits or has no place
-  left. Type arguments (`Result.Err::<int, string>`), strings, comments,
-  imports and inline C are never broken, so a long string stays long.
+  depth that has a place: after a `,` inside brackets; at the loosest operator
+  (a `?:` before its `?` and `:`, then `??`, `||`, `&&`, comparisons, `+`/`-`...),
+  so `a && b || c` breaks at the `||`; else before each `.` of a call chain, one
+  link per line; or after the opening bracket when nothing inside fits and its
+  first argument would fit on the next line. A chain's links go one level in from
+  the line it starts on, and a wrapped `if`/`while`/`for` condition two levels, so
+  it does not line up with the body. It breaks again until every line fits or has
+  no place left. Type arguments (`Result.Err::<int, string>`), strings, comments,
+  imports and inline C are never broken, so a long string stays long. The rules,
+  with examples: [Formatting and line length](../tools/formatting.md).
 - **A line ending in a comment** keeps its shape: its `{ ... }` blocks are not
   spread and it is not broken however long, since the comment is about that
   line (a declaration's doc, an `// allow(...)` for a lint on it, why a
