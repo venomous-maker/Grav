@@ -236,10 +236,12 @@ function handle(msg) {
     case "textDocument/formatting": {
       const file = uriToPath(params.textDocument.uri);
       const text = ws.text(file) || "";
-      const out = ws.format(text);
-      if (out == null || out === text) return reply(id, []);
-      const lines = idx.splitLines(text);
-      return reply(id, [{ range: { start: { line: 0, character: 0 }, end: { line: lines.length, character: 0 } }, newText: out }]);
+      // (in the background: other requests are answered while it runs)
+      return ws.format(text, (out) => {
+        if (out == null || out === text) return reply(id, []);
+        const lines = idx.splitLines(text);
+        reply(id, [{ range: { start: { line: 0, character: 0 }, end: { line: lines.length, character: 0 } }, newText: out }]);
+      });
     }
     default: if (id !== undefined) reply(id, null);
   }

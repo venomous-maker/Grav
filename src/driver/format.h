@@ -9,7 +9,12 @@ namespace grav {
 
 // The width `grav fmt` wraps long lines at, unless told otherwise.
 constexpr int kFormatWidth = 100;
-std::string formatGrav(const std::string &source, int width = kFormatWidth);
+// The formatted text. It changes only whitespace, line breaks and `;`s: when the
+// result would differ in any other token (a bug), the source is returned as it
+// is and `refused` (when given) is set.
+std::string formatGrav(const std::string &source, int width = kFormatWidth, bool *refused = nullptr);
+// Whether two texts have the same tokens, line breaks and `;`s aside.
+bool sameTokens(const std::string &before, const std::string &after);
 // One round of wrapping: each line longer than `width` (and not a comment,
 // import or inline C) broken once, at its best place; `changed` says whether
 // any was. formatGrav re-indents and repeats until nothing changes.

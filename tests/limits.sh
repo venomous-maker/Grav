@@ -50,4 +50,19 @@ gen generic8 'print("import \"std\"\nfn main() { let a = new " + "Array<"*8 + "i
 runs generic8 0
 gen generic600 'print("import \"std\"\nfn main() { let a = new " + "Array<"*600 + "int" + ">"*600 + "()\n print(a.size()) }")'
 refused generic600 'levels deep (at most 32)'
+# formats NAME: `grav fmt -` ends within 20 s and 2 GB (issue #142: nesting cost the
+# square of the line, a minute for 96 KB). (Not that the result formats to itself:
+# wrapping stops after 16 rounds, which such a line outlasts.)
+formats() {
+  ( ulimit -v 2000000; timeout 20 "$GRAV" fmt - <"$T/$1.grav" >"$T/$1.out" 2>"$T/out" ) || fail "$1: grav fmt did not finish"
+  n=$((n+1))
+}
+gen fmtcalls 'print("fn main() {\n    let x = " + "f("*32000 + "1" + ")"*32000 + "\n}")'
+formats fmtcalls
+gen fmtbraces 'print("fn main() {\n    let x = " + "{"*32000 + "}"*32000 + "\n}")'
+formats fmtbraces
+gen fmtlambdas 'print("fn main() {\n    let x = " + "fn() { a; "*32000 + "}"*32000 + "\n}")'
+formats fmtlambdas
+gen fmtgenerics 'print("fn main() {\n    let x = " + "a<"*32000 + "b" + ">"*32000 + "\n}")'
+formats fmtgenerics
 echo "limits: $n ok"

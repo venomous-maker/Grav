@@ -292,6 +292,10 @@ if [ $UPDATE = 0 ] && [ -x tests/packages.sh ]; then
 fi
 
 # The compiler on input built to exhaust it: a diagnostic, never a crash or a hang.
+if [ $UPDATE = 0 ] && [ -x tests/fmt_files.sh ]; then
+  if bash tests/fmt_files.sh >"$TMP/fmtfiles.out" 2>&1; then tail -1 "$TMP/fmtfiles.out"
+  else cat "$TMP/fmtfiles.out"; fail=$((fail+1)); fi
+fi
 if [ $UPDATE = 0 ] && [ -x tests/limits.sh ]; then
   if bash tests/limits.sh >"$TMP/limits.out" 2>&1; then tail -1 "$TMP/limits.out"
   else cat "$TMP/limits.out"; fail=$((fail+1)); fi

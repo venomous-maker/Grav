@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cctype>
 #include <set>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -125,9 +126,9 @@ std::vector<Tok> lex(const std::string &src) {
             push(K::Word, s, i);
         } else {
             size_t len = 1;
-            for (const char *p : puncts) {
-                std::string ps = p;
-                if (src.compare(i, ps.size(), ps) == 0) { len = ps.size(); break; }
+            for (const char *p : puncts) {              // (compared in place: no string per try)
+                size_t pl = p[1] == 0 ? 1 : p[2] == 0 ? 2 : 3;
+                if (p[0] == c && i + pl <= n && std::memcmp(src.data() + i, p, pl) == 0) { len = pl; break; }
             }
             i += len;
             push(K::Punct, s, i);
@@ -180,7 +181,10 @@ enum class Role { Plain, Prefix, Postfix, Binary, Nullable, Ternary, TernaryColo
 // lies between looks like types; npos otherwise.
 size_t genericClose(const std::vector<Tok> &t, size_t i) {
     int depth = 0;
-    for (size_t k = i; k < t.size(); ++k) {
+    // (no type argument list is 2,000 tokens long: past that it is comparisons, and
+    // the scan from every `<` of `a<a<a<...` would cost the square of the line)
+    size_t stop = std::min(t.size(), i + 2000);
+    for (size_t k = i; k < stop; ++k) {
         const Tok &x = t[k];
         if (x.k == K::Word || x.k == K::Num) continue;
         if (x.k != K::Punct) return std::string::npos;
@@ -295,7 +299,7 @@ std::vector<Role> roles(const std::vector<Tok> &t) {
 }
 
 // The whitespace between a and b (both on one line): "", " ", or a's original.
-std::string gap(const Tok &a, Role ra, const Tok &b, Role rb) {
+std::string gapRule(const Tok &a, Role ra, const Tok &b, Role rb) {
     const std::string &orig = b.ws;
     auto P = [](const Tok &t, const char *s) { return t.k == K::Punct && t.text == s; };
     if (b.k == K::Comment) return orig.empty() ? " " : orig;
@@ -332,6 +336,30 @@ std::string gap(const Tok &a, Role ra, const Tok &b, Role rb) {
     if (rb == Role::Prefix) return " ";
     if (a.k != K::Punct && b.k != K::Punct) return " ";
     return orig.empty() ? "" : " ";
+}
+
+// Whether `a` and `b` written with nothing between would read as other tokens:
+// `-` `-` as `--` (a negation becoming a decrement), `+` `+`, `/` `/` (a comment),
+// `<` `=`, a word and a word, a number and a `.`. Only pairs whose touching
+// characters could join are lexed again, so the cost is small.
+bool wouldJoin(const Tok &a, const Tok &b) {
+    if (a.text.empty() || b.text.empty()) return false;
+    if (a.k == K::Comment || a.k == K::Newline || b.k == K::Newline) return false;
+    char x = a.text.back(), y = b.text.front();
+    static const std::string ops = "+-*/%<>=!&|^.?:~@#";
+    bool joinable = (ops.find(x) != std::string::npos && ops.find(y) != std::string::npos) ||
+                    (identPart(x) && identPart(y)) || (a.k == K::Num && (y == '.' || identPart(y))) ||
+                    (identPart(x) && (y == '"' || y == '\''));    // (`r` then a string: a raw string)
+    if (!joinable) return false;
+    std::vector<Tok> two = lex(a.text + b.text);
+    return two.size() != 2 || two[0].text != a.text || two[1].text != b.text;
+}
+
+// The spacing between two tokens: by the rules above, but never none where that
+// would make other tokens of them.
+std::string gap(const Tok &a, Role ra, const Tok &b, Role rb) {
+    std::string g = gapRule(a, ra, b, rb);
+    return g.empty() && wouldJoin(a, b) ? " " : g;
 }
 
 // Indexes of each bracket's partner (or npos).
@@ -470,18 +498,29 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         }
     }
     // A bracket's first part: up to its first `,` at its own depth, or its close.
-    for (auto &p : places) {
-        if (p.kind != 2) continue;
-        int depth = 0;
-        size_t k = p.at + 1, end = to;
-        for (; k < to; ++k) {
+    // (one pass with a stack of the open brackets, each with where its first part
+    // ends once known: a scan from each bracket would cost the square of the
+    // nesting, a minute for one 96 KB line of `f(f(f(...)))`)
+    {
+        std::vector<size_t> firstEnd(to - from, to);   // per opening bracket token
+        std::vector<size_t> stack;
+        for (size_t k = from; k < to; ++k) {
             if (t[k].k != K::Punct) continue;
             const std::string &x = t[k].text;
-            if (x == "(" || x == "[" || x == "{") ++depth;
-            else if (x == ")" || x == "]" || x == "}") { if (depth-- == 0) { end = k; break; } }
-            else if (x == "," && depth == 0) { end = k + 1; break; }
+            if (x == "(" || x == "[" || x == "{") stack.push_back(k);
+            else if (x == ")" || x == "]" || x == "}") {
+                if (stack.empty()) continue;
+                if (firstEnd[stack.back() - from] == to) firstEnd[stack.back() - from] = k;
+                stack.pop_back();
+            } else if (x == "," && !stack.empty() && firstEnd[stack.back() - from] == to) {
+                firstEnd[stack.back() - from] = k + 1;
+            }
         }
-        if (end > p.at + 1) p.first = endAt(end - 1) - startAt(p.at + 1);
+        for (auto &p : places) {
+            if (p.kind != 2) continue;
+            size_t end = firstEnd[p.at - from];
+            if (end > p.at + 1) p.first = endAt(end - 1) - startAt(p.at + 1);
+        }
     }
     // (the last token is never a place: nothing would follow the break; nor a
     // bracket that closes within the width: breaking there would not help; nor one
@@ -607,10 +646,13 @@ std::string layoutGrav(const std::string &src) {
         if (r[i] == Role::Literal && m[i] != std::string::npos) r[m[i]] = Role::Literal;
     // Where to break lines: before token i (breakBefore), and `;`s to drop.
     std::vector<bool> breakBefore(t.size() + 1, false), drop(t.size(), false);
+    // (a count of line breaks before each token, so that "a break among (from, to)"
+    // costs nothing however far apart they are)
+    std::vector<size_t> breaksBefore(t.size() + 1, 0);
+    for (size_t k = 0; k < t.size(); ++k)
+        breaksBefore[k + 1] = breaksBefore[k] + (t[k].k == K::Newline || spansLines(t[k]) ? 1 : 0);
     auto lineHasBreak = [&](size_t from, size_t to) { // a line break among (from, to)
-        for (size_t k = from + 1; k < to; ++k)
-            if (t[k].k == K::Newline || spansLines(t[k])) return true;
-        return false;
+        return to > from + 1 && breaksBefore[to] > breaksBefore[from + 1];
     };
     // A `{ ... }` on one line spreads over lines when it holds a `;` between
     // statements, or a block that does (worked out innermost first); `{ a; }` stays.
@@ -627,26 +669,50 @@ std::string layoutGrav(const std::string &src) {
         i = e + 1;
     }
     {
+        // What each open bracket holds, gathered as it goes (one pass, innermost
+        // first): whether a `;` stands at its own depth before the last token, and
+        // whether a block inside it, at any depth, is spread.
+        struct Open { size_t at; int semis = 0; size_t lastSemi = 0; bool spreadInside = false; };
+        std::vector<Open> brackets;
         std::vector<size_t> open;
         for (size_t i = 0; i < t.size(); ++i) {
-            if (is(&t[i], "{")) open.push_back(i);
-            else if (is(&t[i], "}") && !open.empty()) {
+            if (t[i].k != K::Punct) continue;
+            const std::string &x = t[i].text;
+            if (x == ";") {
+                if (!brackets.empty()) { ++brackets.back().semis; brackets.back().lastSemi = i; }
+                continue;
+            }
+            if (x == "(" || x == "[" || x == "{") {
+                brackets.push_back({i});
+                if (x == "{") open.push_back(i);
+                continue;
+            }
+            if (x != ")" && x != "]" && x != "}") continue;
+            if (brackets.empty()) continue;
+            Open b = brackets.back();
+            brackets.pop_back();
+            if (x == "}" && !open.empty()) {
                 size_t o = open.back();
                 open.pop_back();
-                if (m[o] != i || lineHasBreak(o, i) || allows[o]) continue;
-                int depth = 0;
-                bool body = o + 1 < i && declBody(t, r, m, o);
-                for (size_t k = o + 1; k < i && !spread[o]; ++k) {
-                    if (t[k].k != K::Punct) continue;
-                    const std::string &x = t[k].text;
-                    if (x == "{" && spread[k]) spread[o] = true;
-                    if (x == "(" || x == "[" || x == "{") ++depth;
-                    else if (x == ")" || x == "]" || x == "}") --depth;
-                    else if (x == ";" && depth == 0 && k + 1 < i) spread[o] = true; // (not one ending the block)
+                if (o == b.at && m[o] == i && !lineHasBreak(o, i) && !allows[o]) {
+                    bool body = o + 1 < i && declBody(t, r, m, o);
+                    bool semi = b.semis > 1 || (b.semis == 1 && b.lastSemi + 1 < i); // (not one ending the block)
+                    spread[o] = b.spreadInside || semi;
+                    if (body && !spread[o]) spread[o] = keepSemis[o] = true;  // a declared function's one-line body
                 }
-                if (body && !spread[o]) spread[o] = keepSemis[o] = true;  // a declared function's one-line body
+                if (spread[o]) b.spreadInside = true;
             }
+            if (b.spreadInside && !brackets.empty()) brackets.back().spreadInside = true;
         }
+    }
+    // codeBefore[c]: whether a token other than a closing bracket comes before c on
+    // its line (one pass, not a walk back from each `}` past `}}}}`)
+    std::vector<bool> codeBefore(t.size(), false);
+    for (size_t j = 1; j < t.size(); ++j) {
+        const Tok &p = t[j - 1];
+        if (p.k == K::Newline) continue;
+        bool closer = p.k == K::Punct && (p.text == "}" || p.text == ")" || p.text == "]");
+        codeBefore[j] = !closer || codeBefore[j - 1];
     }
     for (size_t i = 0; i < t.size(); ++i) {
         if (!is(&t[i], "{") || m[i] == std::string::npos) continue;
@@ -655,12 +721,14 @@ std::string layoutGrav(const std::string &src) {
             if (!spread[i]) continue;
             // `{ a; b }` on one line: a statement per line.
             if (i + 1 < close) breakBefore[i + 1] = true;
-            int depth = 0;
+            const int depth = 0;
+            // (the tokens at the block's own depth: a bracket inside is passed over to
+            // its partner in one step, so nested blocks don't each walk the others)
             for (size_t s = i + 1; s < close; ++s) {
                 if (t[s].k != K::Punct) continue;
+                const std::string &op = t[s].text;
+                if ((op == "(" || op == "[" || op == "{") && m[s] != std::string::npos && m[s] < close) s = m[s];
                 const std::string &x = t[s].text;
-                if (x == "(" || x == "[" || x == "{") ++depth;
-                else if (x == ")" || x == "]" || x == "}") --depth;
                 if (x == "}" && depth == 0 && r[s] != Role::Literal && s + 1 < close && t[s + 1].k == K::Word) {
                     static const std::set<std::string> joined = {"else", "catch", "finally", "while", "is", "as"};
                     if (!joined.count(t[s + 1].text)) breakBefore[s + 1] = true; // `{ ... } next()`
@@ -681,14 +749,7 @@ std::string layoutGrav(const std::string &src) {
         size_t k = i + 1;
         if (k < t.size() && t[k].k != K::Newline && t[k].k != K::Comment) breakBefore[k] = true;
         // `}` after other code on its line.
-        size_t c = close;
-        bool codeBefore = false;
-        for (size_t j = c; j-- > 0 && t[j].k != K::Newline;)
-            if (!(t[j].k == K::Punct && (t[j].text == "}" || t[j].text == ")" || t[j].text == "]"))) {
-                codeBefore = true;
-                break;
-            }
-        if (codeBefore) breakBefore[c] = true;
+        if (codeBefore[close]) breakBefore[close] = true;
     }
     std::string out;
     const Tok *prev = nullptr;
@@ -715,6 +776,34 @@ std::string layoutGrav(const std::string &src) {
         prevRole = r[i];
     }
     return out;
+}
+
+// The tokens a formatted file must keep: all but line breaks and `;` (which the
+// layout may add or drop), comments and inline C compared without their
+// whitespace (they are re-indented). Kept as two 64-bit hashes of the sequence
+// (each token's text and its end), so that only one side's tokens are in memory at
+// a time.
+struct Meaning { unsigned long long a = 1469598103934665603ULL, b = 0x9e3779b97f4a7c15ULL; size_t n = 0; };
+static Meaning meaning(const std::string &src) {
+    Meaning h;
+    auto add = [&](unsigned char c) {
+        h.a = (h.a ^ c) * 1099511628211ULL;                                   // FNV-1a
+        h.b = (h.b + c + 1) * 0xff51afd7ed558ccdULL; h.b ^= h.b >> 29;        // a multiply-xor mix
+    };
+    for (const Tok &x : lex(src)) {
+        if (x.k == K::Newline || (x.k == K::Punct && x.text == ";")) continue;
+        bool squeeze = x.k == K::Comment || x.k == K::CBlock;
+        for (char c : x.text)
+            if (!squeeze || (c != ' ' && c != '\t' && c != '\n' && c != '\r')) add(static_cast<unsigned char>(c));
+        add(0xff);                                                            // (the token's end)
+        ++h.n;
+    }
+    return h;
+}
+
+bool sameTokens(const std::string &before, const std::string &after) {
+    Meaning x = meaning(before), y = meaning(after);
+    return x.n == y.n && x.a == y.a && x.b == y.b;
 }
 
 } // namespace grav

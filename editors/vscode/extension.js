@@ -247,13 +247,15 @@ const providers = {
   formatting: {
     provideDocumentFormattingEdits(doc) {
       const text = doc.getText();
-      const out = workspace().format(text);
-      if (out == null) {
-        vscode.window.showWarningMessage(`Grav: formatting needs the compiler (${compilerPath()} fmt).`);
-        return [];
-      }
-      if (out === text) return [];
-      return [vscode.TextEdit.replace(new vscode.Range(0, 0, doc.lineCount, 0), out)];
+      // (in the background, so the extension host isn't held up by a large file)
+      return new Promise((resolve) => workspace().format(text, (out) => {
+        if (out == null) {
+          vscode.window.showWarningMessage(`Grav: formatting needs the compiler (${compilerPath()} fmt).`);
+          return resolve([]);
+        }
+        if (out === text) return resolve([]);
+        resolve([vscode.TextEdit.replace(new vscode.Range(0, 0, doc.lineCount, 0), out)]);
+      }));
     },
   },
 };

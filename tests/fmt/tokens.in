@@ -1,0 +1,13 @@
+// Spacing that keeps every token (issue #143): `- -x` is two negations, `--x` a
+// decrement, so the space between two `-` stays; so do others that would join.
+fn main() {
+    let tries = 3
+    let budget = - -tries
+    let r2 = - - -tries
+    let total = 100 - - -tries
+    let pick = true ? - -tries : - -tries
+    let one = - -1
+    let n = !!true
+    let m = ~ ~tries
+    print("${budget} ${r2} ${total} ${pick} ${one} ${n} ${m}")
+}

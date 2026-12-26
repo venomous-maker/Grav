@@ -14,7 +14,12 @@
 // are; lines inside multi-line inline C and block comments keep their own text.
 #include "driver/format.h"
 
+#include <algorithm>
+#include <cerrno>
 #include <cstdlib>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <filesystem>
 #include <fstream>
 #include <cstring>
@@ -162,6 +167,8 @@ bool endsWithContinuation(const std::string &code) {
 } // namespace
 
 // The second pass: every line of laid-out source indented.
+constexpr int kMaxIndentLevels = 64;
+
 std::string indentGrav(const std::string &src) {
     std::vector<std::string> lines;
     {
@@ -227,7 +234,9 @@ std::string indentGrav(const std::string &src) {
         // a chain's `.` line, to that line's (its arguments go one level further in).
         std::string code = sc.scan(body, bumped && !dot ? level - 1 : level);
         // A continuation line set further in (lined up under an open bracket) stays there.
-        size_t indent = static_cast<size_t>(level) * 4;
+        // (at most 64 levels: code nested deeper keeps that indent, or 32,000 nested
+        // blocks would be written with gigabytes of spaces)
+        size_t indent = static_cast<size_t>(std::min(level, kMaxIndentLevels)) * 4;
         if ((inParens || bumped) && k == 0 && first > indent) indent = first;
         out += std::string(indent, ' ') + body + "\n";
         if (!dot) chainHead = static_cast<int>(indent / 4);
@@ -242,7 +251,8 @@ std::string indentGrav(const std::string &src) {
     return out;
 }
 
-std::string formatGrav(const std::string &source, int width) {
+std::string formatGrav(const std::string &source, int width, bool *refused) {
+    if (refused) *refused = false;
     std::string out = indentGrav(layoutGrav(source));
     // Lines longer than the width: broken one place at a time, re-indented after
     // each round (a continuation line goes one level in), until all fit or none
@@ -253,25 +263,89 @@ std::string formatGrav(const std::string &source, int width) {
         if (!changed) break;
         out = indentGrav(layoutGrav(wrapped));
     }
+    // (the result is lexed again and must hold the same tokens: a change of
+    // spacing must never make other tokens, as `- -x` becoming `--x` did)
+    if (out != source && !sameTokens(source, out)) {
+        if (refused) *refused = true;
+        return source;
+    }
     return out;
 }
 
 namespace {
 
-void collect(const fs::path &p, std::vector<fs::path> &out) {
+// The .grav files under `p` (or `p` itself). A symbolic link is never followed:
+// in a tree someone else wrote (a clone, an archive), `x.grav` may be a link to
+// ~/.bashrc, and formatting it would rewrite that. Links met in a walk are left
+// out; one named on the command line is refused (`bad` is set).
+void collect(const fs::path &p, std::vector<fs::path> &out, bool &bad) {
     std::error_code ec;
+    if (fs::is_symlink(fs::symlink_status(p, ec))) {
+        if (p != ".") {
+            std::cerr << "grav fmt: " << p.string() << " is a symbolic link: give the file it points to\n";
+            bad = true;
+            return;
+        }
+    }
     if (fs::is_directory(p, ec)) {
         for (auto it = fs::recursive_directory_iterator(p, ec); it != fs::recursive_directory_iterator(); it.increment(ec)) {
             std::string name = it->path().filename().string();
-            if (it->is_directory() && (name.rfind('.', 0) == 0 || name == "build" || name.rfind("cmake-build", 0) == 0)) {
+            fs::file_status st = it->symlink_status(ec);
+            if (fs::is_symlink(st)) continue;                                // (never followed)
+            if (fs::is_directory(st) && (name.rfind('.', 0) == 0 || name == "build" || name.rfind("cmake-build", 0) == 0)) {
                 it.disable_recursion_pending();
                 continue;
             }
-            if (it->is_regular_file() && it->path().extension() == ".grav") out.push_back(it->path());
+            if (fs::is_regular_file(st) && it->path().extension() == ".grav") out.push_back(it->path());
         }
     } else {
         out.push_back(p);
     }
+}
+
+// Reads `f` without following a link; false (and a message) unless it is a regular
+// file. `st` gets its status (permission bits, owner).
+bool readSource(const fs::path &f, std::string &text, struct stat &st) {
+    int fd = open(f.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0 || fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        std::cerr << "grav fmt: cannot read " << f.string()
+                  << (fd < 0 && errno == ELOOP ? " (a symbolic link)" : fd >= 0 ? " (not a regular file)" : "") << "\n";
+        if (fd >= 0) close(fd);
+        return false;
+    }
+    text.clear();
+    char buf[1 << 16];
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        text.append(buf, static_cast<size_t>(n));
+    }
+    close(fd);
+    return true;
+}
+
+// Writes `text` to a new file beside `f` with `f`'s bits (and owner, where this
+// user may give it) and renames it over `f`:
+// whatever `f` is by then (a link swapped in, a hard link to another file), only
+// the name is replaced, nothing is written through it, and a reader sees the old
+// text or the new, never half.
+bool writeSource(const fs::path &f, const std::string &text, const struct stat &st) {
+    mode_t mode = st.st_mode & 07777;
+    std::string tmp = f.string() + ".grav-fmt." + std::to_string(getpid()) + ".tmp";
+    int fd = open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, mode);
+    if (fd < 0) return false;
+    if (fchown(fd, st.st_uid, st.st_gid) != 0) { /* (only root may give a file away: kept as this user's) */ }
+    bool ok = fchmod(fd, mode) == 0;
+    for (size_t done = 0; ok && done < text.size();) {
+        ssize_t n = write(fd, text.data() + done, text.size() - done);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) ok = false; else done += static_cast<size_t>(n);
+    }
+    if (close(fd) != 0) ok = false;
+    if (ok && rename(tmp.c_str(), f.c_str()) == 0) return true;
+    unlink(tmp.c_str());
+    return false;
 }
 
 } // namespace
@@ -297,26 +371,40 @@ int runFormat(const std::vector<std::string> &args) {
     if (targets.size() == 1 && targets[0] == "-") {
         std::stringstream ss;
         ss << std::cin.rdbuf();
-        std::cout << formatGrav(ss.str(), width);
+        bool refused = false;
+        std::cout << formatGrav(ss.str(), width, &refused);
+        if (refused) {
+            std::cerr << "grav fmt: formatting would have changed more than spacing (a bug in grav fmt, "
+                         "please report it): the input is given back unchanged\n";
+            return 2;
+        }
         return 0;
     }
     if (targets.empty()) targets.push_back(".");
     std::vector<fs::path> files;
-    for (const auto &t : targets) collect(t, files);
+    bool bad = false;
+    for (const auto &t : targets) collect(t, files, bad);
     int unformatted = 0;
     for (const auto &f : files) {
-        std::ifstream in(f, std::ios::binary);
-        if (!in) { std::cerr << "grav fmt: cannot read " << f.string() << "\n"; return 2; }
-        std::stringstream ss;
-        ss << in.rdbuf();
-        std::string before = ss.str(), after = formatGrav(before, width);
+        std::string before;
+        struct stat st{};
+        if (!readSource(f, before, st)) return 2;
+        bool refused = false;
+        std::string after = formatGrav(before, width, &refused);
+        if (refused) {
+            std::cerr << "grav fmt: " << f.string() << ": formatting would have changed more than spacing "
+                         "(a bug in grav fmt, please report it); left as it is\n";
+            bad = true;
+            continue;
+        }
         if (before == after) continue;
         ++unformatted;
         if (check) { std::cout << f.string() << "\n"; continue; }
-        std::ofstream(f, std::ios::binary) << after;
+        if (!writeSource(f, after, st)) { std::cerr << "grav fmt: cannot write " << f.string() << "\n"; return 2; }
         std::cerr << "formatted " << f.string() << "\n";
     }
     if (check && unformatted) std::cerr << "grav fmt: " << unformatted << " file(s) need formatting\n";
+    if (bad) return 2;
     return check && unformatted ? 1 : 0;
 }
 

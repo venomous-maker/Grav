@@ -2,8 +2,10 @@
 
 `grav fmt` lays out Grav code one way, so a diff shows what changed rather than
 how someone likes their spaces. It changes only whitespace, line breaks and
-some `;`s: never a name, a string, a comment or a bracket. Formatting its result
-again changes nothing.
+some `;`s: never a name, a string, a comment or a bracket. It checks that on
+every file: it lexes its result again, and if any other token differs (a bug in
+`grav fmt`), it leaves the file as it is and says so, exiting with 2. Formatting its
+result again changes nothing.
 
 ```text
 grav fmt                     every .grav file of the project
@@ -13,9 +15,18 @@ grav fmt --width 120         breaks lines past 120 columns (0: never)
 grav fmt -                   formats standard input to standard output
 ```
 
+In a folder, it formats the `.grav` files and never follows a symbolic link: in
+a tree someone else made (a clone, an archive), `x.grav` may be a link to
+`~/.bashrc`. A link named on the command line is refused; give the file it points
+to. A file is written as a new file renamed into place, with the old one's
+permission bits, so nothing is written through a hard link either. Its time grows
+in step with the file's size, whatever the nesting (a megabyte of `f(f(f(...)))`
+takes some seconds), and indentation stops growing past 64 levels.
+
 Editors format through it too: VS Code's *Format Document*, and Neovim's
 `vim.lsp.buf.format()` and JetBrains' *Reformat Code* through the Grav language
-server, all run `grav fmt -`.
+server, all run `grav fmt -`, in the background: the editor and the server's other
+answers don't wait for it.
 
 ## Within a line
 
@@ -23,7 +34,9 @@ server, all run `grav fmt -`.
   `:`, between `if`/`for`/`while`/`match`/`catch` and their `(`, and inside a
   `{ ... }` kept on one line.
 - No space inside `( )` and `[ ]`, around `.`, `?.`, `..` and `::`, before a
-  call's `(` or an index's `[`, or after a prefix operator (`-x`, `!ok`).
+  call's `(` or an index's `[`, or after a prefix operator (`-x`, `!ok`), unless
+  the two would read as another token: `- -x` (two negations) keeps its space,
+  since `--x` is a decrement.
 - Kept as written: type arguments (`Array<Map<string, int>>`), an operator
   method's name (`operator[]=`), map literals' insides, and gaps of two spaces or
   more (lining things up on purpose).

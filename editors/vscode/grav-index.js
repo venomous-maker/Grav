@@ -2251,9 +2251,21 @@ class Workspace {
     return { range: { start: { line, character: text.length }, end: { line, character: text.length } },
       newText: (text.includes("//") ? " " : "  // ") + "allow(" + code + ")" };
   }
-  // `grav fmt -`: the formatted text (or null when the compiler is unavailable).
-  format(text) {
-    try { return execFileSync(this.compiler, ["fmt", "-"], { input: text, timeout: 10000 }).toString(); } catch { return null; }
+  // `grav fmt -`: the formatted text (or null when the compiler is unavailable, or
+  // it refused). With `cb`, it runs in the background and `cb(text or null)` gets
+  // the answer, so a large file doesn't hold up the server's other requests.
+  format(text, cb) {
+    const opts = { timeout: 30000, maxBuffer: 256 << 20 };
+    if (!cb) {
+      try { return execFileSync(this.compiler, ["fmt", "-"], { ...opts, input: text }).toString(); } catch { return null; }
+    }
+    let child;
+    try {
+      child = execFile(this.compiler, ["fmt", "-"], opts, (err, stdout) => cb(err ? null : stdout.toString()));
+    } catch { cb(null); return undefined; }
+    child.stdin.on("error", () => {});
+    child.stdin.end(text);
+    return undefined;
   }
 }
 

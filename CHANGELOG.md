@@ -104,6 +104,23 @@ Packages state the compiler versions they need in `grav.toml`
 
 Fixes to reports by @Steiner-254:
 
+- `grav fmt` followed symbolic links named `x.grav` out of the tree and rewrote
+  their targets, so formatting a cloned repository could rewrite `~/.bashrc` or
+  `authorized_keys`. Folders are now walked without following links, a link named
+  on the command line is refused, files are opened with `O_NOFOLLOW`, and each is
+  written as a new file renamed into place with the old one's bits (and owner where
+  allowed), so a hard link is not written through either (#141).
+- `grav fmt` cost the square of a line's nesting: 54 s for 96 KB of `f(f(...))`.
+  Every pass is now linear (a bracket's first part, a block's spread, the line
+  breaks between tokens, the code before a `}`, a generic's close at most 2,000
+  tokens on), the lexer no longer builds a string per punctuation it tries, and
+  indentation stops at 64 levels (32,000 nested blocks were gigabytes of spaces):
+  96 KB takes 0.6 s, a megabyte 7 s; on ordinary code it is about a third faster.
+  The language servers and VS Code run it in the background (#142).
+- `grav fmt` joined `- -x` into `--x`, a negation into a decrement, so formatting
+  changed what a program computes. A space now stays wherever two tokens would
+  otherwise read as one, and every result is lexed again: if any token other than
+  a `;` differs, the file is left as it is, with an error (#143).
 - The HTTP server upper-cased the method, so `delete /account/7` ran the `DELETE`
   handler past an edge that denies `DELETE` by name (methods are case-sensitive,
   RFC 9110). A method that is not all capital letters is now refused with 400 (#118).
