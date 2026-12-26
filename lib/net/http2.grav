@@ -114,8 +114,8 @@ namespace std.net {
             grav_hp_leaf[n] = s;
         }
     }
-    /* Huffman-coded bytes as text (owned), or 0 when they are not valid (EOS, bad padding). */
-    static char* grav_hp_huffman(const unsigned char* p, size_t n) {
+    /* Huffman-coded bytes as text (owned; its length in *len), or 0 when they are not valid (EOS, bad padding). */
+    static char* grav_hp_huffman(const unsigned char* p, size_t n, size_t* len) {
         pthread_once(&grav_hp_once, grav_hp_build);
         char* out = grav_str_new(n * 8 / 5 + 1);
         size_t o = 0;
@@ -136,35 +136,93 @@ namespace std.net {
         }
         if (depth > 7 || !ones) { grav_str_release(out); return 0; }   /* padding: at most 7 bits, all ones */
         out[o] = 0;
+        *len = o;
         return out;
     }
-    /* The dynamic table: newest first. */
-    typedef struct { char** names; char** values; size_t n, cap, size, max; } GravHpTable;
+    /* What a field is: a pseudo-header (one bit each), an ordinary one (0), or one no message may have. */
+    #define GRAV_HP_METHOD 1
+    #define GRAV_HP_SCHEME 2
+    #define GRAV_HP_PATH 4
+    #define GRAV_HP_AUTHORITY 8
+    #define GRAV_HP_STATUS 16
+    #define GRAV_HP_BAD 32
+    /* A name and value that came as literals (RFC 9113, 8.2.1 and 8.3). The lengths are
+       given, as either may hold a NUL. */
+    static int grav_hp_kind(const char* name, size_t nn, const char* value, size_t vn) {
+        for (size_t i = 0; i < vn; i++) {
+            unsigned char c = (unsigned char)value[i];
+            if (c <= 13 && (c == 0 || c == 10 || c == 13)) return GRAV_HP_BAD;
+        }
+        if (nn == 0) return GRAV_HP_BAD;
+        for (size_t i = name[0] == ':'; i < nn; i++) {
+            unsigned char c = (unsigned char)name[i];
+            if (c <= 32 || c >= 127 || c == ':' || (c >= 'A' && c <= 'Z')) return GRAV_HP_BAD;
+        }
+        if (name[0] != ':') return 0;
+        if (strcmp(name, ":method") == 0) return GRAV_HP_METHOD;
+        if (strcmp(name, ":scheme") == 0) return GRAV_HP_SCHEME;
+        if (strcmp(name, ":path") == 0) return GRAV_HP_PATH;
+        if (strcmp(name, ":authority") == 0) return GRAV_HP_AUTHORITY;
+        if (strcmp(name, ":status") == 0) return GRAV_HP_STATUS;
+        return GRAV_HP_BAD;
+    }
+    /* A field of the dynamic table: the name and the value in one allocation, each with a 0 after it. */
+    typedef struct { char* name; size_t nn, vn; int kind; } GravHpEntry;
+    /* A field of the decoded list: two owned strings (0 once taken). */
+    typedef struct { const char* name; const char* value; } GravHpField;
+    /* A connection's decoder: the dynamic table (newest first), and the header list of the
+       last block. The list is fields, never one text with separators: a value may hold any
+       byte but NUL, CR and LF, so whatever separated them could be sent inside one. */
+    typedef struct {
+        GravHpEntry* e; size_t n, cap, size, max;
+        GravHpField* list; size_t count, room, bytes;
+        int pseudo;                 /* the pseudo-headers in the list */
+        int regular;                /* whether an ordinary field came */
+        const char* malformed;      /* why no message may have this list, or 0 */
+    } GravHpTable;
     static void grav_hp_evict(GravHpTable* t) {
         while (t->n > 0 && t->size > t->max) {
-            t->n--;
-            t->size -= strlen(t->names[t->n]) + strlen(t->values[t->n]) + 32;
-            free(t->names[t->n]); free(t->values[t->n]);
+            GravHpEntry* e = &t->e[--t->n];
+            t->size -= e->nn + e->vn + 32;
+            free(e->name);
         }
     }
-    static void grav_hp_add(GravHpTable* t, const char* name, const char* value) {
-        size_t sz = strlen(name) + strlen(value) + 32;
-        if (sz > t->max) { t->size += sz; grav_hp_evict(t); t->size = 0; for (size_t i = 0; i < t->n; i++) { free(t->names[i]); free(t->values[i]); } t->n = 0; return; }
+    static void grav_hp_add(GravHpTable* t, const char* name, size_t nn, const char* value, size_t vn, int kind) {
+        size_t sz = nn + vn + 32;
+        if (sz > t->max) { while (t->n > 0) free(t->e[--t->n].name); t->size = 0; return; }   /* (empties the table: RFC 7541, 4.4) */
         if (t->n == t->cap) {
             t->cap = t->cap ? t->cap * 2 : 16;
-            t->names = (char**)realloc(t->names, t->cap * sizeof(char*));
-            t->values = (char**)realloc(t->values, t->cap * sizeof(char*));
-            if (!t->names || !t->values) abort();
+            t->e = (GravHpEntry*)realloc(t->e, t->cap * sizeof(GravHpEntry));
+            if (!t->e) abort();
         }
-        memmove(t->names + 1, t->names, t->n * sizeof(char*));
-        memmove(t->values + 1, t->values, t->n * sizeof(char*));
-        t->names[0] = strdup(name); t->values[0] = strdup(value);
+        memmove(t->e + 1, t->e, t->n * sizeof(GravHpEntry));
+        char* both = (char*)malloc(nn + vn + 2);
+        if (!both) abort();
+        memcpy(both, name, nn); both[nn] = 0;
+        memcpy(both + nn + 1, value, vn); both[nn + 1 + vn] = 0;
+        t->e[0].name = both; t->e[0].nn = nn; t->e[0].vn = vn; t->e[0].kind = kind;
         t->n++; t->size += sz;
         grav_hp_evict(t);
     }
+    /* Lets go of the list (what was not taken of it). */
+    static void grav_hp_clear(GravHpTable* t) {
+        for (size_t i = 0; i < t->count; i++) {
+            if (t->list[i].name) grav_str_release(t->list[i].name);
+            if (t->list[i].value) grav_str_release(t->list[i].value);
+        }
+        t->count = 0; t->bytes = 0; t->pseudo = 0; t->regular = 0; t->malformed = 0;
+        if (t->room > 256) { free(t->list); t->list = 0; t->room = 0; }
+    }
+    static GravHpTable* grav_hp_new(void) {
+        GravHpTable* t = (GravHpTable*)calloc(1, sizeof(GravHpTable));
+        if (!t) abort();
+        t->max = 4096;
+        return t;
+    }
     static void grav_hp_free(GravHpTable* t) {
-        for (size_t i = 0; i < t->n; i++) { free(t->names[i]); free(t->values[i]); }
-        free(t->names); free(t->values); free(t);
+        grav_hp_clear(t);
+        while (t->n > 0) free(t->e[--t->n].name);
+        free(t->e); free(t->list); free(t);
     }
     static int grav_hp_int(const unsigned char* p, size_t n, size_t* at, int prefix, uint64_t* out) {
         if (*at >= n) return 0;
@@ -180,78 +238,111 @@ namespace std.net {
         }
         return 0;
     }
-    static char* grav_hp_string(const unsigned char* p, size_t n, size_t* at) {
+    static char* grav_hp_copy(const char* s, size_t n) {
+        char* r = grav_str_new(n);
+        memcpy(r, s, n); r[n] = 0;
+        return r;
+    }
+    /* A literal string (owned; its length in *len, as it may hold a NUL), or 0. */
+    static char* grav_hp_string(const unsigned char* p, size_t n, size_t* at, size_t* len) {
         if (*at >= n) return 0;
         int huff = (p[*at] & 0x80) != 0;
-        uint64_t len;
-        if (!grav_hp_int(p, n, at, 7, &len) || len > n - *at) return 0;
-        char* s;
-        if (huff) {
-            char* h = grav_hp_huffman(p + *at, (size_t)len);
-            if (!h) return 0;
-            s = strdup(h); grav_str_release(h);
-        } else { s = (char*)malloc((size_t)len + 1); memcpy(s, p + *at, (size_t)len); s[len] = 0; }
-        *at += (size_t)len;
-        return s;
+        uint64_t size;
+        if (!grav_hp_int(p, n, at, 7, &size) || size > n - *at) return 0;
+        const unsigned char* from = p + *at;
+        *at += (size_t)size;
+        if (huff) return grav_hp_huffman(from, (size_t)size, len);
+        *len = (size_t)size;
+        return grav_hp_copy((const char*)from, (size_t)size);
     }
-    static int grav_hp_entry(GravHpTable* t, uint64_t idx, const char** name, const char** value) {
-        if (idx >= 1 && idx <= 61) { *name = grav_hp_static[idx - 1][0]; *value = grav_hp_static[idx - 1][1]; return 1; }
-        if (idx > 61 && idx - 62 < t->n) { *name = t->names[idx - 62]; *value = t->values[idx - 62]; return 1; }
+    /* The static table's kinds of field: 1 is :authority, 2-3 :method, 4-5 :path, 6-7 :scheme, 8-14 :status. */
+    static int grav_hp_static_kind(uint64_t idx) {
+        return idx > 14 ? 0 : idx > 7 ? GRAV_HP_STATUS : idx > 5 ? GRAV_HP_SCHEME : idx > 3 ? GRAV_HP_PATH : idx > 1 ? GRAV_HP_METHOD : GRAV_HP_AUTHORITY;
+    }
+    static int grav_hp_entry(GravHpTable* t, uint64_t idx, GravHpEntry* out, const char** value) {
+        if (idx >= 1 && idx <= 61) {
+            out->name = (char*)grav_hp_static[idx - 1][0]; *value = grav_hp_static[idx - 1][1];
+            out->nn = strlen(out->name); out->vn = strlen(*value); out->kind = grav_hp_static_kind(idx);
+            return 1;
+        }
+        if (idx > 61 && idx - 62 < t->n) { *out = t->e[idx - 62]; *value = out->name + out->nn + 1; return 1; }
         return 0;
-    }
-    static void grav_hp_append(char** out, size_t* on, size_t* cap, const char* name, const char* value) {
-        size_t a = strlen(name), b = strlen(value);
-        if (*on + a + b + 3 > *cap) { *cap = (*on + a + b + 3) * 2; *out = (char*)realloc(*out, *cap); if (!*out) abort(); }
-        memcpy(*out + *on, name, a); *on += a; (*out)[(*on)++] = 1;
-        memcpy(*out + *on, value, b); *on += b; (*out)[(*on)++] = 2;
     }
     /* The most a decoded header list may take (names and values, and 32 bytes for each
        header, as RFC 9113 counts them): one byte of a block can stand for kilobytes. */
     #define GRAV_HP_MAX_LIST 262144
     #define GRAV_HP_MAX_BLOCK 262144
-    /* A header block as "name\1value\2..." (owned), or 0 with *err. */
-    static const char* grav_hp_decode(GravHpTable* t, const unsigned char* p, size_t n, const char** err) {
-        size_t at = 0, on = 0, cap = 256, fields = 0;
-        char* out = (char*)malloc(cap);
-        if (!out) abort();
+    /* Adds a field (owned strings) to the list; 0 when the list is too large. */
+    static int grav_hp_field(GravHpTable* t, const char* name, const char* value, size_t bytes, int kind) {
+        if (t->count == t->room) {
+            t->room = t->room ? t->room * 2 : 16;
+            t->list = (GravHpField*)realloc(t->list, t->room * sizeof(GravHpField));
+            if (!t->list) abort();
+        }
+        t->list[t->count].name = name; t->list[t->count].value = value;
+        t->count++; t->bytes += bytes + 32;
+        if (kind == 0) t->regular = 1;
+        else if (kind & GRAV_HP_BAD) t->malformed = "a header name or value with a character it may not have";
+        else if (t->regular) t->malformed = "a pseudo-header after the other headers";
+        else if (t->pseudo & kind) t->malformed = "a pseudo-header sent twice";
+        else t->pseudo |= kind;
+        return t->bytes <= GRAV_HP_MAX_LIST;
+    }
+    /* Decodes a header block into the table's list. Gives 0, or why the block cannot be
+       decoded (the connection's end: the table is no longer the sender's). A block that
+       decodes to a list no message may have sets `malformed` (the stream's end only). */
+    static const char* grav_hp_decode(GravHpTable* t, const unsigned char* p, size_t n) {
+        size_t at = 0;
+        grav_hp_clear(t);
         while (at < n) {
             unsigned char b = p[at];
-            const char *name = 0, *value = 0;
-            char *ownName = 0, *ownValue = 0;
+            GravHpEntry e;
+            const char* value = 0;
             uint64_t idx;
             if (b & 0x80) {                                         /* indexed */
-                if (!grav_hp_int(p, n, &at, 7, &idx) || !grav_hp_entry(t, idx, &name, &value)) { *err = "a header index outside the tables"; free(out); return 0; }
-                grav_hp_append(&out, &on, &cap, name, value);
-                if (on + 32 * ++fields > GRAV_HP_MAX_LIST) { *err = "a header list larger than 256 KB"; free(out); return 0; }
+                if (!grav_hp_int(p, n, &at, 7, &idx) || !grav_hp_entry(t, idx, &e, &value)) return "a header index outside the tables";
+                char* name = grav_hp_copy(e.name, e.nn);
+                if (!grav_hp_field(t, name, grav_hp_copy(value, e.vn), e.nn + e.vn, e.kind)) return "a header list larger than 256 KB";
                 continue;
             }
             if ((b & 0xE0) == 0x20) {                               /* table size update */
-                if (!grav_hp_int(p, n, &at, 5, &idx) || idx > 65536) { *err = "a bad table size"; free(out); return 0; }
+                if (!grav_hp_int(p, n, &at, 5, &idx) || idx > 4096) return "a bad table size";   /* (at most what we advertise) */
                 t->max = (size_t)idx; grav_hp_evict(t);
                 continue;
             }
             int incremental = (b & 0xC0) == 0x40;
-            int prefix = incremental ? 6 : 4;
-            if (!grav_hp_int(p, n, &at, prefix, &idx)) { *err = "a truncated header"; free(out); return 0; }
-            if (idx == 0) { ownName = grav_hp_string(p, n, &at); name = ownName; }
-            else if (!grav_hp_entry(t, idx, &name, &value)) { *err = "a header name index outside the tables"; free(out); return 0; }
-            ownValue = grav_hp_string(p, n, &at);
-            if (!name || !ownValue) { free(ownName); free(ownValue); *err = "a bad header string"; free(out); return 0; }
-            char* keepName = strdup(name);
-            grav_hp_append(&out, &on, &cap, keepName, ownValue);
-            if (incremental) grav_hp_add(t, keepName, ownValue);
-            free(keepName); free(ownName); free(ownValue);
-            if (on + 32 * ++fields > GRAV_HP_MAX_LIST) { *err = "a header list larger than 256 KB"; free(out); return 0; }
+            if (!grav_hp_int(p, n, &at, incremental ? 6 : 4, &idx)) return "a truncated header";
+            char* name;
+            size_t nn, vn;
+            if (idx == 0) {
+                name = grav_hp_string(p, n, &at, &nn);
+                if (!name) return "a bad header string";
+            } else {
+                if (!grav_hp_entry(t, idx, &e, &value)) return "a header name index outside the tables";
+                nn = e.nn;
+                name = grav_hp_copy(e.name, nn);
+            }
+            char* own = grav_hp_string(p, n, &at, &vn);
+            if (!own) { grav_str_release(name); return "a bad header string"; }
+            int kind = grav_hp_kind(name, nn, own, vn);
+            if (incremental) grav_hp_add(t, name, nn, own, vn, kind);
+            if (!grav_hp_field(t, name, own, nn + vn, kind)) return "a header list larger than 256 KB";
         }
-        char* r = grav_str_new(on);
-        memcpy(r, out, on); r[on] = 0;
-        free(out);
-        return r;
+        return 0;
     }
+    /* The list's strings, each taken once (the caller owns it then). */
+    static const char* grav_hp_take_name(GravHpTable* t, long long i) { const char* s = t->list[i].name; t->list[i].name = 0; return s; }
+    static const char* grav_hp_take_value(GravHpTable* t, long long i) { const char* s = t->list[i].value; t->list[i].value = 0; return s; }
     /* Whether `s` has a byte under `from`, or DEL. */
     static int grav_h2_ctl(const char* s, int from) {
         for (; *s; s++) if ((unsigned char)*s < from || *s == 127) return 1;
         return 0;
+    }
+    /* Whether a program may send this header: a name of visible ASCII without ':', a value on one line. */
+    static int grav_h2_sendable(const char* name, const char* value) {
+        if (!*name) return 0;
+        for (; *name; name++) if ((unsigned char)*name <= 32 || (unsigned char)*name >= 127 || *name == ':') return 0;
+        return strpbrk(value, "\r\n") == 0;
     }
     /* The static table's index for name and value (> 0), or for the name alone (< 0), or 0. */
     static int grav_hp_find(const char* name, const char* value) {
@@ -290,6 +381,7 @@ namespace std.net {
     class Http2Response {
         public status: int = 0
         // Header names in lower case (HTTP/2 sends them so); repeated ones joined by ", ".
+        // The answer's trailers ("grpc-status", say) are here too.
         public headers: HashMap<string, string> = new HashMap<string, string>()
         public body: Bytes = new Bytes()
         // The stream it came on.
@@ -317,7 +409,6 @@ namespace std.net {
         public error: string = ""
         public sendWindow: long = 0
         public sent: int = 0
-        public headerBlock: Bytes = new Bytes()
         public gotHeaders: bool = false
         constructor(id: int, req: Http2Request, window: long) { self.id = id; self.req = req; self.sendWindow = window; }
     }
@@ -336,7 +427,9 @@ namespace std.net {
         private goneAway: bool = false
         private goAwayWhy: string = ""
         private continuing: int = 0
-        private blockFrames: int = 0              // frames of the header block so far
+        private block: Bytes = new Bytes()        // the header block being read (and its CONTINUATIONs)
+        private blockFrames: int = 0              // its frames so far
+        private blockEnds: bool = false           // whether its HEADERS ended the stream
         // A User-Agent sent with each request ("" for none).
         public userAgent: string = "grav-http2"
         // A response body larger than this many bytes fails its request with
@@ -384,7 +477,7 @@ namespace std.net {
             self.conn = conn;
             self.authority = authority;
             self.scheme = scheme;
-            self.table = %{ ({ GravHpTable* grav_t = (GravHpTable*)calloc(1, sizeof(GravHpTable)); if (!grav_t) abort(); grav_t->max = 4096; (unsigned char*)grav_t; }) %} as byte*;
+            self.table = %{ (unsigned char*)grav_hp_new() %} as byte*;
         }
         destructor() { %{ if (self->table) grav_hp_free((GravHpTable*)self->table); self->table = 0; %}; }
 
@@ -460,7 +553,8 @@ namespace std.net {
             while (i + 6 <= p.size()) {
                 let key = (p.get(i) << 8) | p.get(i + 1);
                 let v = Http2Client.read32(p, i + 2);
-                if (key == 1) { %{ ((GravHpTable*)self->table)->max = (size_t)v; grav_hp_evict((GravHpTable*)self->table); %}; }
+                // (key 1, the server's header table size, limits what we may send: we send
+                // without the table, and our decoder keeps the 4096 bytes we advertise)
                 if (key == 3) { self.peerStreams = v > 1000 ? 1000 : v as int; }
                 if (key == 4) {
                     let delta = v - self.peerWindow;
@@ -473,46 +567,61 @@ namespace std.net {
             self.frame(4, 1, 0, null);
         }
         private fn onHeaders(id: int, flags: int, p: Bytes, first: bool) {
-            let st = self.streams.getOr(id, null);
             let from = 0;
             let to = p.size();
             if (first) {
-                if ((flags & 8) != 0) { let pad = p.get(0); from = 1; to -= pad; }          // PADDED
+                if ((flags & 8) != 0 && to > 0) { from = 1; to -= p.get(0); }               // PADDED
                 if ((flags & 32) != 0) { from += 5; }                                       // PRIORITY
-            }
-            self.blockFrames = first ? 1 : self.blockFrames + 1;
-            if (self.blockFrames > 64 || (st != null && st.headerBlock.size() + p.size() > %{ GRAV_HP_MAX_BLOCK %} as int)) {
+                if (from > to) { throw new NetError("HTTP/2: a HEADERS frame shorter than its padding"); }
+                self.block = new Bytes();
+                self.blockFrames = 0;
+                self.blockEnds = (flags & 1) != 0;
+            } else if (self.continuing == 0 || id != self.continuing) { throw new NetError("HTTP/2: a CONTINUATION frame out of place"); }
+            self.blockFrames += 1;
+            if (self.blockFrames > 64 || self.block.size() + (to - from) > %{ GRAV_HP_MAX_BLOCK %} as int) {
                 throw new NetError("HTTP/2: a header block larger than 256 KB");
             }
-            if (st != null) { st.headerBlock.append(p.slice(from, to)); }
-            if ((flags & 4) == 0) {                                                       // more in CONTINUATION frames
-                self.continuing = id;
-                if (first && (flags & 1) != 0 && st != null) { st.done = true; }
-                return;
-            }
+            self.block.append(p.slice(from, to));
+            if ((flags & 4) == 0) { self.continuing = id; return; }                       // more in CONTINUATION frames
             self.continuing = 0;
-            let block = st != null ? st.headerBlock : p.slice(from, to);
-            let raw = block.rawData();
-            let n = block.size();
-            let err = %{ (const char*)0 %} as byte*;
-            let text = %{ ({ const char* grav_e = 0; const char* grav_r = grav_hp_decode((GravHpTable*)self->table, raw, (size_t)n, &grav_e);
-                             err = (unsigned char*)grav_e; grav_r ? grav_r : grav_strdup(""); }) %} as string;
+            let raw = self.block.rawData();
+            let n = self.block.size();
+            // (decoded also when the request is gone: the block changes the table)
+            let err = %{ (unsigned char*)grav_hp_decode((GravHpTable*)self->table, raw, (size_t)n) %} as byte*;
             if (err != null) { throw new NetError("HTTP/2: " + %{ grav_strdup((const char*)err) %} as string); }
-            if (st == null) { return; }
-            st.headerBlock = new Bytes();
-            for (pair in Str.split(text, "\u{2}")) {
-                if (pair == "") { continue; }
-                let sep = Str.indexOf(pair, "\u{1}");
-                let name = pair[..sep];
-                let value = pair[sep + 1..];
+            let st = self.streams.getOr(id, null);
+            if (st != null && !st.done) { self.onHeaderList(st); }
+            %{ grav_hp_clear((GravHpTable*)self->table); %};
+        }
+        // A whole header list for a request in flight: the answer's headers, or (after
+        // them) its trailers, which end the stream and hold no pseudo-header.
+        private fn onHeaderList(st: Http2Stream) {
+            let trailers = st.gotHeaders;
+            let pseudo = %{ ((GravHpTable*)self->table)->pseudo %} as int;
+            let ok = %{ ((GravHpTable*)self->table)->malformed == 0 %} as bool;
+            if (!ok || pseudo != (trailers ? 0 : %{ GRAV_HP_STATUS %} as int) || (trailers && !self.blockEnds)) { self.malformed(st); return; }
+            let count = %{ (int)((GravHpTable*)self->table)->count %} as int;
+            for (i in 0..count) {
+                let name = %{ grav_hp_take_name((GravHpTable*)self->table, i) %} as string;
+                let value = %{ grav_hp_take_value((GravHpTable*)self->table, i) %} as string;
                 if (name == ":status") { st.res.status = Format.toLongOr(value, 0) as int; continue; }
                 let had = st.res.headers.getOr(name, "");
                 st.res.headers.put(name, had == "" ? value : had + ", " + value);
             }
-            // (1xx answers come before the real one)
-            if (st.res.status >= 100 && st.res.status < 200) { st.res.status = 0; st.res.headers = new HashMap<string, string>(); }
-            else { st.gotHeaders = true; }
-            if ((flags & 1) != 0 || (st.done && first)) { st.done = true; }
+            if (!trailers) {
+                if (st.res.status < 100 || (st.res.status < 200 && self.blockEnds)) { self.malformed(st); return; }
+                // (1xx answers come before the real one)
+                if (st.res.status < 200) { st.res.status = 0; st.res.headers = new HashMap<string, string>(); return; }
+                st.gotHeaders = true;
+            }
+            if (self.blockEnds) { st.done = true; }
+        }
+        // Fails a request whose answer breaks the rules of a message (RFC 9113, 8.1.1); the
+        // connection is still good.
+        private fn malformed(st: Http2Stream) {
+            st.error = "the server's answer is malformed (PROTOCOL_ERROR)";
+            st.done = true;
+            self.frame(3, 0, st.id, Http2Client.u32(1));        // RST_STREAM PROTOCOL_ERROR
         }
         private fn onData(id: int, flags: int, p: Bytes) {
             let st = self.streams.getOr(id, null);
@@ -562,7 +671,7 @@ namespace std.net {
             // (a proxy that passes the request on as HTTP/1.1 writes these on lines)
             if (%{ grav_h2_ctl(req->method, 33) || grav_h2_ctl(req->path, 32) %} as bool) { throw new ValueError("a control character in an HTTP/2 request's method or path"); }
             for ((k, v) in req.headers) {
-                if (%{ grav_h2_ctl(k, 33) || strpbrk(v, "\r\n") != 0 %} as bool) { throw new ValueError("not a valid HTTP/2 header: " + Str.truncate(__repr(k), 40)); }
+                if (%{ !grav_h2_sendable(k, v) %} as bool) { throw new ValueError("not a valid HTTP/2 header: " + Str.truncate(__repr(k), 40)); }
             }
             let id = self.nextId;
             self.nextId += 2;
@@ -599,7 +708,7 @@ namespace std.net {
         // Sends as much of the stream's body as the windows allow.
         private fn pump(st: Http2Stream) {
             let body = st.req.body;
-            if (body == null || body.isEmpty() || st.sent >= body.size()) { return; }
+            if (body == null || body.isEmpty() || st.sent >= body.size() || st.error != "") { return; }
             while (st.sent < body.size() && self.connWindow > 0 && st.sendWindow > 0) {
                 let room = self.peerFrame as long;
                 if (self.connWindow < room) { room = self.connWindow; }

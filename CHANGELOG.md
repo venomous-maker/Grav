@@ -14,6 +14,9 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Added
 
+- `Command.maxOutputBytes(n)` and `CommandResult.outputTruncated`: at most 16 MB of a
+  program's stdout, and of its stderr, by default (see Security, #170).
+
 - `HttpRequest.cookieAll(name)`: every value of a cookie sent more than once (see
   Security, #160). `Jwt.canonical(token)` gives one text for both forms of an ECDSA
   token, and `JwtOptions.requireLowS` refuses the high-S form (#159). `JwtKey.namedCurve`,
@@ -56,6 +59,20 @@ Packages state the compiler versions they need in `grav.toml`
   inline C.
 
 ### Changed
+
+- HTTP/2 and gRPC: a malformed request is reset (PROTOCOL_ERROR) where it used to run: a
+  header value with NUL, CR or LF, a bad header name, a repeated, unknown or misplaced
+  pseudo-header, or request trailers with a pseudo-header or without END_STREAM. Request
+  trailers are checked and dropped; handlers never see them (#172, #173). A malformed
+  answer is a `NetError` for that request (`UNAVAILABLE` from `GrpcClient`), and
+  `Http2Client` throws `ValueError` for a request header name that is empty, non-ASCII or
+  holds a `:`. A handler's trailer HTTP/2 cannot carry makes the answer `INTERNAL`.
+  The public field `Http2Stream.headerBlock` is gone.
+
+- `Command`: a program that prints more than 16 MB (to stdout or to stderr) is killed and
+  `output()` throws; raise it with `maxOutputBytes(n)`, `-1` for no limit (#170). With
+  `timeoutMs` the program runs in its own process group, and the timeout, `kill()` and
+  `signal()` reach the whole group; what it left running there ends when it exits (#171).
 
 - `File.copyTo` onto the same file (also through a link or `a/../a`) leaves it alone
   and returns `false`; it used to empty it and return `true` (#153).
@@ -128,9 +145,39 @@ Packages state the compiler versions they need in `grav.toml`
 - `BloomFilter.toBytes` is 16 bytes longer, and an older Grav cannot read it; two
   filters with the same items have different bytes.
 
+### Fixed
+
+- `Http2Client` returned an answer empty when its HEADERS ended the stream but went on
+  in a CONTINUATION frame, and for a stream already reset decoded only the last
+  fragment, putting the header table out of step for the connection. It also took the
+  server's `SETTINGS_HEADER_TABLE_SIZE` (which limits what the client sends) as its own
+  decoder's size, and both decoders accepted table size updates of up to 64 KB, past
+  the 4096 bytes they advertise.
+
+- Neovim: reloading a buffer (Go to Definition into another file, `:edit!`,
+  `:checktime`) failed with "invalid client ID"; built-in completion is now enabled with
+  the client's id, and left off when blink.cmp is installed, which already shows the
+  server's completions.
+
 ### Security
 
 Fixes to reports by @Steiner-254:
+
+- **HTTP/2 headers.** The HPACK decoder returned a request's headers as one text
+  separated by bytes 0x01 and 0x02, which a header value may hold, so one value
+  (`x-note: hi\x02x-user-id\x01root`) forged a whole header past an edge that strips it.
+  It now gives a list of name/value pairs, and values with NUL, CR or LF reset the
+  stream (#173). The gRPC server merged a request's trailers into its headers, so a
+  client replaced `:path` and identity headers that a gateway had authorised: the path,
+  method and metadata now come only from the first block (#172). Header-heavy gRPC and
+  HTTP/2 requests are about 9-12% faster.
+
+- **Commands.** `Command.run()` and `output()` buffered a program's output without
+  limit, so a converter fed a hostile upload filled the service's memory in a second;
+  output now stops at `maxOutputBytes` (16 MB) and the program is killed, and running out
+  of memory there is no longer an abort (#170). `timeoutMs` killed only the program, so
+  what it started (`sh -c "x & y"`, a renderer's helpers) ran on: the timeout now ends
+  its whole process group, and so does its exit (#171).
 
 - **Memory safety.** `free()` on an `Array`, `Bytes`, `StringBuilder`, `Deque` or
   `HashMap` left its buffer pointer and length behind, so a later append through

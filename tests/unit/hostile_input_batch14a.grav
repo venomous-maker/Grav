@@ -1,0 +1,364 @@
+// HTTP/2 headers from a hostile peer (security batch 14): trailers that would replace a
+// request's headers (#172), and header values that would forge headers (#173), on the
+// gRPC server and in the HTTP/2 client.
+import "std"
+import "std/net"
+
+// ── frames and header blocks ─────────────────────────────────────────────────
+fn frame(type: int, flags: int, id: int, payload: Bytes) -> Bytes {
+    let f = new Bytes()
+    f.appendUint(payload.size() as long, 3).appendByte(type)
+    f.appendByte(flags)
+    f.appendUint(id as long, 4)
+    f.append(payload)
+    return f
+}
+fn text(out: Bytes, s: Bytes) {
+    assert(s.size() < 127)
+    out.appendByte(s.size())
+    out.append(s)
+}
+// A literal field of any bytes (hex); `first` 0: not kept, 64: kept in the dynamic table.
+fn raw(out: Bytes, nameHex: string, valueHex: string, first: int = 0) -> Bytes {
+    out.appendByte(first)
+    text(out, Bytes.fromHex(nameHex))
+    text(out, Bytes.fromHex(valueHex))
+    return out
+}
+fn field(out: Bytes, name: string, value: string, first: int = 0) -> Bytes {
+    return raw(out, Bytes.fromString(name).toHex(), Bytes.fromString(value).toHex(), first)
+}
+fn head(path: string = "/shop.Orders/Get") -> Bytes {
+    let h = new Bytes()
+    field(h, ":method", "POST")
+    field(h, ":scheme", "http")
+    field(h, ":path", path)
+    field(h, "content-type", "application/grpc")
+    return h
+}
+fn message() -> Bytes { return Bytes.fromHex("0000000000") }
+
+// ── the server's side ────────────────────────────────────────────────────────
+fn shop() -> GrpcServer {
+    let s = new GrpcServer()
+    s.workers = 2
+    s.handle("/shop.Orders/Get", fn(c: GrpcCall, b: Bytes) -> Bytes {
+        let names = new Array<string>()
+        for ((k, v) in c.metadata) { if (k != "content-type") { names.push(k + "=" + Bytes.fromString(v).toHex()) } }
+        names.sort()
+        return Bytes.fromString("orders of '" + c.header("x-user-id") + "' [" + names.join(" ") + "]")
+    })
+    s.handle("/shop.Admin/DeleteAll", fn(c: GrpcCall, b: Bytes) => Bytes.fromString("ADMIN as " + c.header("x-user-id")))
+    s.handle("/shop.Orders/Trailer", fn(c: GrpcCall, b: Bytes) -> Bytes {
+        c.trailers.put(b.size() == 0 ? "x-note" : "x:y", "a\nb")
+        if (b.size() == 2) { throw new GrpcError(GrpcStatus.NOT_FOUND, "none") }
+        return b
+    })
+    Thread.spawn(fn() { s.listen("127.0.0.1", 0) }).detach()
+    while (s.port() <= 0) { Thread.sleepMs(2) }
+    return s
+}
+fn dial(s: GrpcServer) -> TcpStream {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.setTimeoutMs(5000)
+    t.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    t.writeBytes(frame(4, 0, 0, new Bytes()))
+    return t
+}
+// What stream `id` came to: its message, "rst <code>", "goaway <code>" or "end".
+fn answer(t: TcpStream, id: int) -> string {
+    let body = ""
+    while (true) {
+        let h = t.readExactly(9)
+        if (h.size() < 9) { return "end" }
+        let n = h.readUint(0, 3) as int
+        let p = n > 0 ? t.readExactly(n) : new Bytes()
+        let type = h.get(3)
+        if (type == 7) { return "goaway ${p.readUint(4, 4)}" }
+        if (h.readUint(5, 4) as int != id) { continue }
+        if (type == 3) { return "rst ${p.readUint(0, 4)}" }
+        if (type == 0) { body += p.slice(5, p.size()).toString() }
+        if (type == 1 && (h.get(4) & 1) != 0) { return body == "" ? "no message" : body }
+    }
+    return ""
+}
+// A call whose request is `h`, one empty message and (unless null) `trailers`, with their flags.
+fn call(t: TcpStream, id: int, h: Bytes, trailers: Bytes = null, flags: int = 5) -> string {
+    t.writeBytes(frame(1, 4, id, h))
+    t.writeBytes(frame(0, trailers == null ? 1 : 0, id, message()))
+    if (trailers != null) { t.writeBytes(frame(1, flags, id, trailers)) }
+    return answer(t, id)
+}
+
+test "a request's trailers replace neither its path nor its metadata (issue #172)" {
+    let s = shop()
+    let t = dial(s)
+    let alice = field(head(), "x-user-id", "alice")
+    let plain = "orders of 'alice' [x-user-id=616c696365]"
+    assertEq(call(t, 1, alice), plain)
+    // ordinary trailers: the call runs, without them
+    assertEq(call(t, 3, alice, field(field(new Bytes(), "x-user-id", "admin"), "x-more", "1")), plain)
+    // a pseudo-header in them, whatever it says
+    assertEq(call(t, 5, alice, field(new Bytes(), ":path", "/shop.Admin/DeleteAll")), "rst 1")
+    assertEq(call(t, 7, alice, field(field(new Bytes(), "x-user-id", "admin"), ":path", "/shop.Admin/DeleteAll")), "rst 1")
+    assertEq(call(t, 9, alice, Bytes.fromHex("83")), "rst 1")                                  // (indexed, :method POST)
+    // a second block that does not end the stream
+    assertEq(call(t, 11, alice, field(new Bytes(), "x-user-id", "admin"), 4), "rst 1")
+    // trailers in two frames
+    let two = field(field(new Bytes(), "x-user-id", "admin"), "x-more", "1")
+    t.writeBytes(frame(1, 4, 13, alice))
+    t.writeBytes(frame(0, 0, 13, message()))
+    t.writeBytes(frame(1, 1, 13, two.slice(0, 7)))
+    t.writeBytes(frame(9, 4, 13, two.slice(7, two.size())))
+    assertEq(answer(t, 13), plain)
+    // what trailers put in the dynamic table is there for the next call
+    assertEq(call(t, 15, alice, field(new Bytes(), "x-kept", "k", 64)), plain)
+    let next = head()
+    next.appendByte(0xbe)                                                                     // (index 62)
+    assertEq(call(t, 17, next), "orders of '' [x-kept=6b]")
+    t.close()
+    s.stop()
+}
+
+test "streams reset for their trailers give their place back (issue #172)" {
+    let s = shop()
+    s.maxConcurrentCalls = 2
+    let t = dial(s)
+    for (i in 0..10) { assertEq(call(t, 2 * i + 1, head(), Bytes.fromHex("84")), "rst 1") }
+    assertEq(call(t, 21, head()), "orders of '' []")
+    t.close()
+    s.stop()
+}
+
+test "a header's value is one value, whatever its bytes (issue #173)" {
+    let s = shop()
+    let t = dial(s)
+    // "hi" 02 "x-user-id" 01 "root"
+    let forged = "6869" + "02" + "782d757365722d6964" + "01" + "726f6f74"
+    let note = "782d6e6f7465"
+    assertEq(call(t, 1, raw(head(), note, forged)), "orders of '' [x-note=" + forged + "]")
+    // the same through the dynamic table: put in it, then by its index alone
+    assertEq(call(t, 3, raw(head(), note, forged, 64)), "orders of '' [x-note=" + forged + "]")
+    let again = head()
+    again.appendByte(0xbe)
+    assertEq(call(t, 5, again), "orders of '' [x-note=" + forged + "]")
+    assertEq(call(t, 7, raw(head(), note, "0102")), "orders of '' [x-note=0102]")
+    assertEq(call(t, 9, raw(head(), note, "")), "orders of '' [x-note=]")
+    t.close()
+    s.stop()
+}
+
+test "malformed header lists end their stream, not the connection (issue #173)" {
+    let s = shop()
+    let t = dial(s)
+    let id = 1
+    // values with NUL, CR or LF; names with those, a separator, a space, upper case, DEL, UTF-8, ':' or nothing
+    for (v in ["00", "610062", "6100", "0d", "610a62", "610d0a783a2062"]) {
+        assertEq(call(t, id, raw(head(), "782d61", v)), "rst 1", "value " + v)
+        id += 2
+    }
+    for (n in ["", "00", "780079", "780d", "780a", "7801", "7802", "7820", "5861", "787f", "78c3a9", "783a79", "3a78", "3a"]) {
+        assertEq(call(t, id, raw(head(), n, "61")), "rst 1", "name " + n)
+        id += 2
+    }
+    // Huffman-coded: NUL is the 13 bits 1ff8, and ones pad them
+    let huff = head()
+    huff.append(Bytes.fromHex("0003782d61" + "82ffc7"))
+    assertEq(call(t, id, huff), "rst 1")
+    id += 2
+    // pseudo-headers: twice, after the others, a response's, unknown
+    for (h in [field(head(), ":path", "/shop.Admin/DeleteAll"),
+               field(field(new Bytes(), ":path", "/a"), ":path", "/b"),
+               field(field(new Bytes(), ":method", "POST"), ":status", "200")]) {
+        assertEq(call(t, id, h), "rst 1")
+        id += 2
+    }
+    // a refused field was put in the table all the same, so later indexes hold; naming it is refused too
+    assertEq(call(t, id, field(raw(head(), "782d61", "610062", 64), "x-good", "g", 64)), "rst 1")
+    let good = head()
+    good.appendByte(0xbe)
+    assertEq(call(t, id + 2, good), "orders of '' [x-good=67]")
+    let bad = head()
+    bad.appendByte(0xbf)
+    assertEq(call(t, id + 4, bad), "rst 1")
+    // its name alone is good
+    let named = head()
+    named.appendByte(0x0f); named.appendByte(0x30)                                            // (index 63, as 15 + 48)
+    text(named, Bytes.fromString("v"))
+    assertEq(call(t, id + 6, named), "orders of '' [x-a=76]")
+    t.close()
+    s.stop()
+}
+
+test "a flood of malformed requests ends the connection" {
+    let s = shop()
+    let t = dial(s)
+    let many = new Bytes()
+    let h = raw(head(), "782d61", "00")
+    for (i in 0..1100) { many.append(frame(1, 5, 2 * i + 1, h)) }
+    try { t.writeBytes(many) } catch (e: NetError) {  // (it hung up already)
+    }
+    let away = ""
+    try { while (!Str.startsWith(away, "goaway") && away != "end") { away = answer(t, 9999) } } catch (e: NetError) { away = "end" }
+    assert(away == "goaway 11" || away == "end", away)
+    t.close()
+    s.stop()
+}
+
+test "a handler's trailer that cannot be sent makes the answer INTERNAL" {
+    let s = shop()
+    let c = GrpcClient.open(s.address())
+    for (n in 0..3) {
+        let got = ""
+        try { got = c.call("/shop.Orders/Trailer", new Bytes(n).appendString(Str.repeat("b", n))).toString() } catch (e: GrpcError) { got = e.describeStatus() }
+        assertEq(got, "INTERNAL: internal error")
+    }
+    c.close()
+    s.stop()
+}
+
+// ── the client's side ────────────────────────────────────────────────────────
+// A server that answers the n-th request with the n-th of `answers` (whole frames, for
+// stream 2n + 1), and counts the resets it is sent, by code.
+class Script {
+    public port: int
+    public resets: AtomicInt = new AtomicInt(0)
+    private t: Thread
+    constructor(answers: Array<Bytes>, settings: Bytes = null) {
+        let l = TcpListener.bind("127.0.0.1", 0)
+        let mine = settings == null ? new Bytes() : settings
+        self.port = l.port()
+        let seen = self.resets
+        self.t = Thread.spawn(fn() {
+            let c = l.accept()
+            c.setTimeoutMs(5000)
+            c.readExactly(24)
+            c.writeBytes(frame(4, 0, 0, mine))
+            let next = 0
+            try {
+                while (true) {
+                    let h = c.readExactly(9)
+                    if (h.size() < 9) { break }
+                    let n = h.readUint(0, 3) as int
+                    let p = n > 0 ? c.readExactly(n) : new Bytes()
+                    if (h.get(3) == 3 && p.readUint(0, 4) == 1) { seen.increment() }
+                    if (h.get(3) == 7) { break }
+                    if (h.get(3) == 1) { c.writeBytes(answers[next]); next += 1 }
+                }
+            } catch (e: NetError) {  // (the client went away)
+            }
+            c.close()
+            l.close()
+        })
+    }
+    fn join() -> int { self.t.join(); return self.resets.get() }
+}
+fn show(r: Http2Response) -> string {
+    let names = new Array<string>()
+    for ((k, v) in r.headers) { names.push(k + "=" + Bytes.fromString(v).toHex()) }
+    names.sort()
+    return "${r.status} [" + names.join(" ") + "] " + r.text()
+}
+fn blocks(id: int, first: Bytes, body: string, last: Bytes, lastFlags: int = 5) -> Bytes {
+    let f = frame(1, 4, id, first)
+    if (body != "") { f.append(frame(0, 0, id, Bytes.fromString(body))) }
+    f.append(frame(1, lastFlags, id, last))
+    return f
+}
+
+test "the client: trailers are kept, but are not the answer's status (issue #172)" {
+    let ok = Bytes.fromHex("88")                                                              // (:status 200)
+    let s = new Script([
+        blocks(1, ok, "hi", field(new Bytes(), "grpc-status", "0")),
+        blocks(3, ok, "hi", Bytes.fromHex("8d")),                                              // (:status 404)
+        blocks(5, ok, "hi", field(new Bytes(), "x-a", "1"), 4),                                // no END_STREAM
+        blocks(7, field(field(new Bytes(), ":status", "103"), "link", "l"), "", field(field(new Bytes(), ":status", "204"), "x-a", "1")),
+        frame(1, 5, 9, field(new Bytes(), "x-a", "1")),                                        // no :status
+        frame(1, 5, 11, field(Bytes.fromHex("88"), ":path", "/")),                             // a request's
+        frame(1, 5, 13, field(new Bytes(), ":status", "200"))])
+    let c = Http2Client.open("http://127.0.0.1:${s.port}", null, 5000)
+    let got = new Array<string>()
+    for (i in 0..7) { try { got.push(show(c.get("/${i}"))) } catch (e: NetError) { got.push(e.message()) } }
+    let bad = "the server's answer is malformed (PROTOCOL_ERROR)"
+    assertEq(got[0], "200 [grpc-status=30] hi")
+    assertEq(got[1], "HTTP/2 GET /1: " + bad)
+    assertEq(got[2], "HTTP/2 GET /2: " + bad)
+    assertEq(got[3], "204 [x-a=31] ")
+    assertEq(got[4], "HTTP/2 GET /4: " + bad)
+    assertEq(got[5], "HTTP/2 GET /5: " + bad)
+    assertEq(got[6], "200 [] ")
+    c.close()
+    assertEq(s.join(), 4)
+}
+
+test "the client: one value forges no header, and malformed ones fail their request alone (issue #173)" {
+    let forged = "6869" + "02" + "7365742d636f6f6b6965" + "01" + "61"                          // "hi" 02 "set-cookie" 01 "a"
+    let s = new Script([
+        frame(1, 5, 1, raw(Bytes.fromHex("88"), "782d61", forged)),
+        frame(1, 5, 3, raw(Bytes.fromHex("88"), "782d61", "610a62")),
+        frame(1, 5, 5, field(field(Bytes.fromHex("88"), "x-a", "1"), "x-a", "2"))])
+    let c = Http2Client.open("http://127.0.0.1:${s.port}", null, 5000)
+    assertEq(show(c.get("/")), "200 [x-a=" + forged + "] ")
+    let msg = ""
+    try { c.get("/b") } catch (e: NetError) { msg = e.message() }
+    assertEq(msg, "HTTP/2 GET /b: the server's answer is malformed (PROTOCOL_ERROR)")
+    assertEq(show(c.get("/c")), "200 [x-a=312c2032] ")
+    c.close()
+    assertEq(s.join(), 1)
+}
+
+test "the client: a block in two frames that ends the stream is read whole, for a reset stream too" {
+    let whole = field(field(new Bytes(), ":status", "200"), "x-a", "1", 64)
+    let split = frame(1, 1, 1, whole.slice(0, 6))
+    split.append(frame(9, 4, 1, whole.slice(6, whole.size())))
+    // the answer to 3 is malformed; more of it follows, and puts "x-b" in the table
+    let late = field(new Bytes(), "x-b", "2", 64)
+    let more = blocks(3, Bytes.fromHex("8883"), "", late.slice(0, 3), 1)
+    more.append(frame(9, 4, 3, late.slice(3, late.size())))
+    let s = new Script([split, more, frame(1, 5, 5, Bytes.fromHex("88bebf"))])
+    let c = Http2Client.open("http://127.0.0.1:${s.port}", null, 5000)
+    assertEq(show(c.get("/")), "200 [x-a=31] ")
+    let msg = ""
+    try { c.get("/b") } catch (e: NetError) { msg = e.message() }
+    assertEq(msg, "HTTP/2 GET /b: the server's answer is malformed (PROTOCOL_ERROR)")
+    assertEq(show(c.get("/c")), "200 [x-a=31 x-b=32] ")
+    c.close()
+    s.join()
+}
+
+test "the client sends no header name that HTTP/2 does not allow" {
+    let s = new Script([frame(1, 5, 1, Bytes.fromHex("88"))])
+    let c = Http2Client.open("http://127.0.0.1:${s.port}", null, 5000)
+    let refused = 0
+    for (k in ["", ":path", "x:y", "x y", "é"]) {
+        let r = new Http2Request("GET", "/")
+        r.headers.put(k, "1")
+        try { c.request(r) } catch (e: ValueError) { refused += 1 }
+    }
+    assertEq(refused, 5)
+    assertEq(c.get("/").status, 200)
+    c.close()
+    s.join()
+}
+
+test "the client's header table: the server's settings do not resize it, updates stay in 4096 bytes" {
+    // SETTINGS_HEADER_TABLE_SIZE 0 is about what the client sends: an entry the server
+    // adds to its own table must still be there for the next answer
+    let zero = Bytes.fromHex("000100000000")
+    let kept = field(Bytes.fromHex("88"), "x-a", "1", 64)
+    let s = new Script([frame(1, 5, 1, kept), frame(1, 5, 3, Bytes.fromHex("88be"))], zero)
+    let c = Http2Client.open("http://127.0.0.1:${s.port}", null, 5000)
+    assertEq(show(c.get("/0")), "200 [x-a=31] ")
+    assertEq(show(c.get("/1")), "200 [x-a=31] ")
+    c.close()
+    s.join()
+    // a table size update up to the 4096 bytes advertised is fine, a larger one is not
+    let s2 = new Script([frame(1, 5, 1, Bytes.fromHex("3fe11f88")), frame(1, 5, 3, Bytes.fromHex("3fe13f88"))])
+    let c2 = Http2Client.open("http://127.0.0.1:${s2.port}", null, 5000)
+    assertEq(show(c2.get("/0")), "200 [] ")
+    let failed = false
+    try { c2.get("/1") } catch (e: NetError) { failed = true }
+    assert(failed)
+    c2.close()
+    s2.join()
+}

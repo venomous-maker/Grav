@@ -1,0 +1,16 @@
+running 11 tests
+  ok    a request's trailers replace neither its path nor its metadata (issue #172)
+  ok    streams reset for their trailers give their place back (issue #172)
+  ok    a header's value is one value, whatever its bytes (issue #173)
+  ok    malformed header lists end their stream, not the connection (issue #173)
+  ok    a flood of malformed requests ends the connection
+grav grpc: /shop.Orders/Trailer: not a valid trailer: "x-note"
+grav grpc: /shop.Orders/Trailer: not a valid trailer: "x:y"
+grav grpc: /shop.Orders/Trailer: not a valid trailer: "x:y"
+  ok    a handler's trailer that cannot be sent makes the answer INTERNAL
+  ok    the client: trailers are kept, but are not the answer's status (issue #172)
+  ok    the client: one value forges no header, and malformed ones fail their request alone (issue #173)
+  ok    the client: a block in two frames that ends the stream is read whole, for a reset stream too
+  ok    the client sends no header name that HTTP/2 does not allow
+  ok    the client's header table: the server's settings do not resize it, updates stay in 4096 bytes
+result: 11 passed, 0 failed

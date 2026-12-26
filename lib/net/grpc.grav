@@ -113,11 +113,13 @@ namespace std.net {
     class GrpcCall {
         // "/package.Service/Method".
         public method: string
-        // The request's metadata (headers, names in lower case).
+        // The request's metadata: the headers it began with, names in lower case. (Trailers
+        // a client sends after its message are no part of it, and are not kept.)
         public metadata: HashMap<string, string>
         // The client's address.
         public peer: string
-        // Metadata sent back with the answer (in the trailers).
+        // Metadata sent back with the answer (in the trailers). A name that is not visible
+        // ASCII, or has a ':', or a value with a line break, makes the answer INTERNAL.
         public trailers: HashMap<string, string>
         private ctx: Context
         constructor(method: string, metadata: HashMap<string, string>, peer: string, ctx: Context) {
@@ -176,7 +178,7 @@ namespace std.net {
 
         constructor(conn: TcpStream, server: GrpcServer) {
             self.conn = conn; self.server = server; self.peer = conn.peerAddress();
-            self.table = %{ ({ GravHpTable* grav_t = (GravHpTable*)calloc(1, sizeof(GravHpTable)); if (!grav_t) abort(); grav_t->max = 4096; (unsigned char*)grav_t; }) %} as byte*;
+            self.table = %{ (unsigned char*)grav_hp_new() %} as byte*;
             self.streams = new HashMap<int, GrpcStream>();
             self.lock = new Mutex();
             self.connWindow = 65535; self.peerWindow = 65535; self.peerFrame = 16384;
@@ -359,29 +361,46 @@ namespace std.net {
             let raw = self.block.rawData();
             let n = self.block.size();
             // (decoded also when the stream is refused or gone: the block changes the table)
-            let err = %{ (const char*)0 %} as byte*;
-            let text = %{ ({ const char* grav_e = 0; const char* grav_r = grav_hp_decode((GravHpTable*)self->table, raw, (size_t)n, &grav_e);
-                             err = (unsigned char*)grav_e; grav_r ? grav_r : grav_strdup(""); }) %} as string;
+            let err = %{ (unsigned char*)grav_hp_decode((GravHpTable*)self->table, raw, (size_t)n) %} as byte*;
             self.block = new Bytes();
             if (err != null) { self.goAway(9); return; }                       // COMPRESSION_ERROR
+            let bad = %{ ((GravHpTable*)self->table)->malformed != 0 %} as bool;
+            let pseudo = %{ ((GravHpTable*)self->table)->pseudo %} as int;
             self.lock.lock();
             let st = self.streams.getOr(id, null);
-            if (st == null && id > self.lastId) {
+            let fresh = st == null && id > self.lastId;
+            if (fresh) {
                 self.lastId = id;
-                if (self.calls >= self.server.maxConcurrentCalls) { self.frame(3, 0, id, GrpcConn.u32(7)); }   // REFUSED_STREAM: not run, so safe to try again
+                if (bad || pseudo >= %{ GRAV_HP_STATUS %} as int) { self.frame(3, 0, id, GrpcConn.u32(1)); }   // PROTOCOL_ERROR: a malformed request
+                else if (self.calls >= self.server.maxConcurrentCalls) { self.frame(3, 0, id, GrpcConn.u32(7)); }   // REFUSED_STREAM: not run, so safe to try again
                 else {
                     st = new GrpcStream(id, self.peerWindow);
                     self.streams.put(id, st);
                     self.calls += 1;
                 }
+            } else if (st != null && !st.queued && (bad || pseudo != 0 || !self.blockEnds)) {
+                // trailers end the request and hold no pseudo-header (RFC 9113, 8.1)
+                self.frame(3, 0, id, GrpcConn.u32(1));
+                self.drop(id);
+                st = null;
             }
             self.lock.unlock();
-            if (st == null || st.queued) { self.idleFrame(true); return; }
-            for (pair in Str.split(text, "\u{2}")) {
-                if (pair == "") { continue; }
-                let sep = Str.indexOf(pair, "\u{1}");
-                st.headers.put(pair[..sep], pair[sep + 1..]);
+            if (st == null || st.queued) {
+                %{ grav_hp_clear((GravHpTable*)self->table); %};
+                self.idleFrame(true);
+                return;
             }
+            // The call's path and metadata are its first block's alone: what is in front of
+            // the server (a proxy) decided by those. The trailers were checked, and are dropped.
+            if (fresh) {
+                let count = %{ (int)((GravHpTable*)self->table)->count %} as int;
+                for (i in 0..count) {
+                    let name = %{ grav_hp_take_name((GravHpTable*)self->table, i) %} as string;
+                    let value = %{ grav_hp_take_value((GravHpTable*)self->table, i) %} as string;
+                    st.headers.put(name, value);
+                }
+            }
+            %{ grav_hp_clear((GravHpTable*)self->table); %};
             if (self.blockEnds) { self.dispatch(st); }
         }
         // Forgets a stream (called with the lock held). One a worker has still counts
@@ -936,6 +955,20 @@ namespace std.net {
         }
         // Ends the call's span and sends its answer.
         private fn send(c: GrpcConn, st: GrpcStream, a: GrpcAnswer) {
+            let trailers = a.call == null ? null : a.call.trailers;
+            if (trailers != null) {
+                let bad = "";
+                let refused = false;
+                for ((k, v) in trailers) { if (%{ !grav_h2_sendable(k, v) %} as bool) { bad = k; refused = true; } }
+                if (refused) {                      // (clients and proxies refuse the whole answer)
+                    let why = "not a valid trailer: " + Str.truncate(__repr(bad), 40);
+                    IO.eprint("grav grpc: " + Http.printable(a.call.method + ": " + why));
+                    a.code = GrpcStatus.INTERNAL;
+                    a.why = self.showErrors ? why : "internal error";
+                    a.out = null;
+                    trailers = null;
+                }
+            }
             if (a.span != null) {
                 let span = a.span;
                 a.span = null;                      // (once, whatever happens next)
@@ -943,7 +976,7 @@ namespace std.net {
                 if (a.code != GrpcStatus.OK) { span.setError(GrpcStatus.name(a.code) + ": " + a.why); }
                 span.end();
             }
-            c.reply(st, a.out, a.code, a.why, a.call == null ? null : a.call.trailers, a.call == null ? null : a.call.context());
+            c.reply(st, a.out, a.code, a.why, trailers, a.call == null ? null : a.call.context());
         }
     }
 

@@ -49,6 +49,45 @@ cannot run 'no-such-program': No such file or directory
 - `inheritOutput()` lets the program write straight to your terminal.
 - A program that cannot be started throws `IOError`.
 
+## Limits: output and timeouts
+
+A program whose output an outside party can influence (a converter fed an upload,
+`git` on a cloned repository, a linter) must not be able to take the calling
+service down with it:
+
+- **Output.** At most `maxOutputBytes(n)` bytes of stdout, and of stderr, are kept:
+  16 MB by default. A program that prints more is killed at once; the result's
+  `outputTruncated` is `true`, `ok()` is `false`, `stdout` and `stderr` hold what came
+  before, and `output()` throws `IOError`. Raise the limit for programs known to print
+  more, or pass `-1` for none (only for programs you trust).
+- **Timeouts.** With `timeoutMs(ms)` the program runs in its own process group. The
+  timeout, the output limit and `Child.kill()`/`signal()` then reach the whole group,
+  so what the program started (a shell's background jobs, a converter's helpers) ends
+  with it, and anything still left in the group is ended when the program exits. A
+  program that starts a new session (`setsid`, a daemon) leaves the group; run such
+  programs under a service manager or a container instead.
+- Without a timeout the program stays in this program's process group, so Ctrl-C at a
+  terminal reaches it, and a prompt it reads from the terminal (`git` asking for a
+  password) still works. Commands with a timeout should not need the terminal.
+
+```grav
+import "std"
+
+fn main() {
+    let r = new Command("yes").maxOutputBytes(1000).run()
+    print("${r.stdout.length} ${r.outputTruncated} ${r.ok()}")
+    let s = new Command("sh").arg("-c").arg("sleep 30 & sleep 30").timeoutMs(100).run()
+    print("timed out: ${s.timedOut}")
+}
+```
+
+Output:
+
+```text
+1000 true false
+timed out: true
+```
+
 To run a shell command line (with pipes, globs and redirections), use
 [`Process`](process.md) or `new Command("sh").arg("-c").arg(line)`, and never
 build the line from untrusted input.
@@ -63,7 +102,7 @@ What a finished command produced.
 
 **Constructors**
 
-- `new CommandResult(code: int, stdout: string, stderr: string, timedOut: bool)`
+- `new CommandResult(code: int, stdout: string, stderr: string, timedOut: bool, outputTruncated: bool = false)`
 
 **Fields**
 
@@ -71,11 +110,12 @@ What a finished command produced.
 - `readonly stdout: string`
 - `readonly stderr: string`
 - `readonly timedOut: bool` — True when the command was killed for running past its timeout.
+- `readonly outputTruncated: bool` — True when the command was killed for printing more than maxOutputBytes (stdout and stderr then hold what came before).
 
 **Methods**
 
-- `fn ok() -> bool` — Whether the program exited with status 0 (and did not time out).
-- `fn toString() -> string` — "CommandResult(code n)", with ", timed out" when it did.
+- `fn ok() -> bool` — Whether the program exited with status 0 (and neither timed out nor printed too much).
+- `fn toString() -> string` — "CommandResult(code n)", with ", timed out" or ", output truncated" when it did.
 
 ### class Child
 
@@ -83,14 +123,14 @@ A running program started by Command.spawn().
 
 **Constructors**
 
-- `new Child(h: byte*, input: string, timeout: int)`
+- `new Child(h: byte*, input: string, timeout: int, maxOut: int = 16777216)`
 
 **Methods**
 
 - `fn pid() -> int` — The child process's id.
 - `fn isRunning() -> bool` — Whether the program is still running.
-- `fn kill()` — Send a signal (default SIGTERM = 15; 9 is SIGKILL).
-- `fn signal(sig: int)` — Sends a signal (e.g. 15 for SIGTERM) to the child.
+- `fn kill()` — Send SIGTERM (15). With a timeout set, it goes to the program's whole process group, so what it started gets it too.
+- `fn signal(sig: int)` — Sends a signal (e.g. 15 for SIGTERM, 9 for SIGKILL) to the child, or to its process group when it has one (timeoutMs). Nothing once it has been waited for.
 - `fn wait() -> CommandResult` — Wait for the program to exit, collecting what it printed (when captured).
 
 ### class Command
@@ -109,7 +149,8 @@ Builds a program invocation: new Command(program).arg(...).cwd(...).run().
 - `fn env(key: string, value: string) -> Command` — Set an environment variable for the program (on top of the inherited ones).
 - `fn clearEnv() -> Command` — Start from an empty environment (variables set with env() still apply).
 - `fn stdin(text: string) -> Command` — Text written to the program's standard input (then closed).
-- `fn timeoutMs(ms: int) -> Command` — Kill the program if it runs longer than `ms` milliseconds.
+- `fn timeoutMs(ms: int) -> Command` — Kill the program if it runs longer than `ms` milliseconds. The program then runs in its own process group, and the timeout ends the whole group: what it started (a shell's jobs, a converter's helpers) too, and anything still running there when it exits. (A program that calls setsid leaves the group.)
+- `fn maxOutputBytes(n: int) -> Command` — The most bytes of stdout, and of stderr, kept: 16 MB by default, -1 for no limit. A program that prints more is killed, the result's outputTruncated is true and output() throws IOError.
 - `fn inheritOutput() -> Command` — Let the program print straight to this terminal instead of capturing output.
 - `fn describe() -> string` — "program arg1 arg2", for logs and error messages.
 - `fn spawn() -> Child` — Start the program without waiting. Throws IOError if it cannot be started (for example, the program does not exist).

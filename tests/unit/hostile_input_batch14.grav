@@ -1,0 +1,58 @@
+// Batch 14 (#170, #171): Command keeps at most maxOutputBytes of a program's output,
+// and a timeout ends the program's whole process group.
+import "std"
+
+fn alive(tag: string) -> bool {
+    return new Command("sh").arg("-c").arg("pgrep -f '" + tag + "' >/dev/null").run().code == 0
+}
+
+test "a program that prints without end is stopped at maxOutputBytes" {
+    let t0 = Time.nowMs()
+    let r = new Command("yes").timeoutMs(20000).run()
+    assert(Time.nowMs() - t0 < 10000)
+    assert(r.outputTruncated)
+    assertEq(r.timedOut, false)
+    assertEq(r.stdout.length, 16777216)
+    assertEq(r.ok(), false)
+    let small = new Command("yes").maxOutputBytes(1000).run()
+    assertEq(small.stdout.length, 1000)
+    assertEq(small.toString(), "CommandResult(code 137, output truncated)")
+    let err = new Command("sh").arg("-c").arg("yes >&2").maxOutputBytes(500).run()
+    assertEq(err.stderr.length, 500)
+    assert(err.outputTruncated)
+    let caught = ""
+    try { new Command("yes").maxOutputBytes(10).output() } catch (e: IOError) { caught = e.message() }
+    assertEq(caught, "'yes' printed more than 10 bytes")
+}
+
+test "output up to the limit, or with no limit, is all kept" {
+    let exact = new Command("sh").arg("-c").arg("yes a | head -c 5000").maxOutputBytes(5000).run()
+    assertEq(exact.stdout.length, 5000)
+    assert(exact.ok())
+    let big = new Command("sh").arg("-c").arg("yes abc | head -c 20000000").maxOutputBytes(-1).run()
+    assertEq(big.stdout.length, 20000000)
+    assert(big.ok())
+    assertEq(Str.trim(new Command("echo").arg("x").run().stdout), "x")
+}
+
+test "a timeout ends what the program started too" {
+    let r = new Command("sh").arg("-c").arg("sleep 871 & sleep 871").timeoutMs(300).run()
+    assert(r.timedOut)
+    assertEq(r.code, 137)
+    Time.sleepMs(100)
+    assertEq(alive("sleep [8]71"), false)
+    // a background job that let go of the output ends when the program does
+    let bg = new Command("sh").arg("-c").arg("sleep 872 </dev/null >/dev/null 2>&1 & echo hi").timeoutMs(10000).run()
+    assertEq(Str.trim(bg.stdout), "hi")
+    assert(bg.ok())
+    Time.sleepMs(100)
+    assertEq(alive("sleep [8]72"), false)
+    // kill() on a spawned child with a timeout reaches its group
+    let c = new Command("sh").arg("-c").arg("sleep 873 & sleep 873").timeoutMs(60000).spawn()
+    Time.sleepMs(150)
+    c.kill()
+    assertEq(c.wait().code, 143)
+    c.kill()
+    Time.sleepMs(100)
+    assertEq(alive("sleep [8]73"), false)
+}

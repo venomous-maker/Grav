@@ -1,0 +1,5 @@
+running 3 tests
+  ok    a program that prints without end is stopped at maxOutputBytes
+  ok    output up to the limit, or with no limit, is all kept
+  ok    a timeout ends what the program started too
+result: 3 passed, 0 failed

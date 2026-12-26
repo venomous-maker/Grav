@@ -34,7 +34,12 @@ namespace std.sys {
     int pipe2(int fds[2], int flags);   /* Linux; hidden without _GNU_SOURCE */
     extern char** environ;
 
-    typedef struct { int pid; int in_fd, out_fd, err_fd; int status; int exited; } GravChild;
+    /* group: the child leads its own process group (timeouts), so a timeout, the output
+       limit and kill() reach what it started too */
+    typedef struct { int pid; int in_fd, out_fd, err_fd; int status; int exited; int group; } GravChild;
+    static void grav_child_signal(GravChild* c, int sig) {
+        if (c->group) kill(-c->pid, sig); else if (!c->exited) kill(c->pid, sig);
+    }
 
     static long long grav_now_ms(void) {
         struct timeval tv; gettimeofday(&tv, 0);
@@ -49,7 +54,7 @@ namespace std.sys {
     /* fork + exec. `env` holds "KEY=VALUE" strings; capture: 1 = pipes, 0 = inherit.
        Returns 0, or an errno (exec failures are reported through a CLOEXEC pipe). */
     static int grav_proc_spawn(const char* const* argv, const char* cwd, const char* const* env, int nenv,
-                          int clearEnv, int pipeIn, int capture, GravChild* ch) {
+                          int clearEnv, int pipeIn, int capture, int group, GravChild* ch) {
         int in[2] = {-1, -1}, out[2] = {-1, -1}, err[2] = {-1, -1}, report[2];
         /* (close-on-exec, so another command started meanwhile does not inherit them; dup2
            onto 0, 1 and 2 clears the flag for this one) */
@@ -59,6 +64,7 @@ namespace std.sys {
         pid_t pid = fork();
         if (pid < 0) return errno;
         if (pid == 0) {
+            if (group) setpgid(0, 0);
             close(report[0]);
             /* A parent with 0, 1 or 2 closed gets pipe ends there: they move above 2 first,
                so each dup2 below makes a new descriptor (without close-on-exec) and no close
@@ -92,6 +98,7 @@ namespace std.sys {
             (void)w;
             _exit(127);
         }
+        if (group) setpgid(pid, pid);   /* (both sides: whichever runs first) */
         close(report[1]);
         int e = 0;
         ssize_t r;
@@ -101,24 +108,32 @@ namespace std.sys {
         if (capture) { close(out[1]); close(err[1]); }
         if (r == (ssize_t)sizeof e && e != 0) { /* exec failed: reap the child */
             int st; waitpid(pid, &st, 0);
+            if (group) kill(-pid, SIGKILL);
             if (pipeIn) close(in[1]);
             if (capture) { close(out[0]); close(err[0]); }
             return e;
         }
         ch->pid = pid; ch->in_fd = pipeIn ? in[1] : -1;
         ch->out_fd = capture ? out[0] : -1; ch->err_fd = capture ? err[0] : -1;
-        ch->status = 0; ch->exited = 0;
+        ch->status = 0; ch->exited = 0; ch->group = group;
         return 0;
     }
 
+    /* max: the most bytes kept (< 0: no limit). Returns 0 when what did not fit, or
+       memory ran out, was dropped: the caller stops the child. */
     typedef struct { char* p; size_t n, cap; } GravBuf;
-    static void grav_buf_add(GravBuf* b, const char* s, size_t n) {
+    static int grav_buf_add(GravBuf* b, const char* s, size_t n, long long max) {
+        int fits = 1;
+        if (max >= 0 && b->n + n > (size_t)max) { n = (size_t)max - b->n; fits = 0; }
         if (b->n + n + 1 > b->cap) {
-            b->cap = (b->n + n + 1) * 2;
-            b->p = (char*)realloc(b->p, b->cap);
-            if (!b->p) abort();
+            size_t want = (b->n + n + 1) * 2;
+            if (max >= 0 && want > (size_t)max + 1) want = (size_t)max + 1;
+            char* q = (char*)realloc(b->p, want);
+            if (!q) return 0;
+            b->p = q; b->cap = want;
         }
         memcpy(b->p + b->n, s, n); b->n += n; b->p[b->n] = 0;
+        return fits;
     }
 
     static int grav_child_running(GravChild* c) {
@@ -129,10 +144,11 @@ namespace std.sys {
 
     /* Feed `input`, collect stdout/stderr, and wait (killing the child after
        timeoutMs when >= 0). Returns 1 if the timeout fired. */
-    static int grav_child_finish(GravChild* ch, const char* input, long long timeoutMs,
-                                 const char** outS, const char** errS) {
+    static int grav_child_finish(GravChild* ch, const char* input, long long timeoutMs, long long maxOut,
+                                 const char** outS, const char** errS, int* cut) {
         GravBuf ob = {0, 0, 0}, eb = {0, 0, 0};
-        grav_buf_add(&ob, "", 0); grav_buf_add(&eb, "", 0);
+        if (!grav_buf_add(&ob, "", 0, -1) || !grav_buf_add(&eb, "", 0, -1)) abort();
+        *cut = 0;
         size_t inLen = input ? strlen(input) : 0, inPos = 0;
         if (ch->in_fd >= 0 && inLen == 0) { close(ch->in_fd); ch->in_fd = -1; }
         if (ch->in_fd >= 0) fcntl(ch->in_fd, F_SETFL, O_NONBLOCK);
@@ -162,16 +178,17 @@ namespace std.sys {
             }
             if (oo >= 0 && (fds[oo].revents & (POLLIN | POLLHUP | POLLERR))) {
                 ssize_t r = read(ch->out_fd, buf, sizeof buf);
-                if (r > 0) grav_buf_add(&ob, buf, (size_t)r);
+                if (r > 0) { if (!grav_buf_add(&ob, buf, (size_t)r, maxOut)) { *cut = 1; break; } }
                 else if (r == 0 || errno != EINTR) { close(ch->out_fd); ch->out_fd = -1; }
             }
             if (eo >= 0 && (fds[eo].revents & (POLLIN | POLLHUP | POLLERR))) {
                 ssize_t r = read(ch->err_fd, buf, sizeof buf);
-                if (r > 0) grav_buf_add(&eb, buf, (size_t)r);
+                if (r > 0) { if (!grav_buf_add(&eb, buf, (size_t)r, maxOut)) { *cut = 1; break; } }
                 else if (r == 0 || errno != EINTR) { close(ch->err_fd); ch->err_fd = -1; }
             }
         }
-        if (!timedOut && !ch->exited && deadline >= 0) { /* outputs closed: wait out the rest */
+        if (*cut) grav_child_signal(ch, SIGKILL);
+        if (!timedOut && !*cut && !ch->exited && deadline >= 0) { /* outputs closed: wait out the rest */
             while (!ch->exited) {
                 int st; pid_t w = waitpid(ch->pid, &st, WNOHANG);
                 if (w == ch->pid) { ch->status = st; ch->exited = 1; break; }
@@ -179,7 +196,7 @@ namespace std.sys {
                 usleep(1000);
             }
         }
-        if (timedOut) kill(ch->pid, SIGKILL);
+        if (timedOut) grav_child_signal(ch, SIGKILL);
         if (ch->in_fd >= 0) { close(ch->in_fd); ch->in_fd = -1; }
         if (ch->out_fd >= 0) { close(ch->out_fd); ch->out_fd = -1; }
         if (ch->err_fd >= 0) { close(ch->err_fd); ch->err_fd = -1; }
@@ -188,6 +205,8 @@ namespace std.sys {
             while (waitpid(ch->pid, &st, 0) < 0 && errno == EINTR) {}
             ch->status = st; ch->exited = 1;
         }
+        /* what it left running in its group (a background job) ends with it */
+        if (ch->group) { kill(-ch->pid, SIGKILL); ch->group = 0; }   /* (no signals after this) */
         *outS = ob.p; *errS = eb.p;
         return timedOut;
     }
@@ -201,14 +220,18 @@ namespace std.sys {
         readonly stderr: string
         // True when the command was killed for running past its timeout.
         readonly timedOut: bool
-        constructor(code: int, stdout: string, stderr: string, timedOut: bool) {
+        // True when the command was killed for printing more than maxOutputBytes (stdout
+        // and stderr then hold what came before).
+        readonly outputTruncated: bool
+        constructor(code: int, stdout: string, stderr: string, timedOut: bool, outputTruncated: bool = false) {
             self.code = code; self.stdout = stdout; self.stderr = stderr; self.timedOut = timedOut;
+            self.outputTruncated = outputTruncated;
         }
-        // Whether the program exited with status 0 (and did not time out).
-        public fn ok() -> bool { return self.code == 0 && !self.timedOut; }
-        // "CommandResult(code n)", with ", timed out" when it did.
+        // Whether the program exited with status 0 (and neither timed out nor printed too much).
+        public fn ok() -> bool { return self.code == 0 && !self.timedOut && !self.outputTruncated; }
+        // "CommandResult(code n)", with ", timed out" or ", output truncated" when it did.
         fn toString() -> string {
-            return "CommandResult(code ${self.code}${self.timedOut ? ", timed out" : ""})";
+            return "CommandResult(code ${self.code}${self.timedOut ? ", timed out" : ""}${self.outputTruncated ? ", output truncated" : ""})";
         }
     }
 
@@ -217,8 +240,9 @@ namespace std.sys {
         private h: byte*        // GravChild*
         private input: string
         private timeout: int
-        constructor(h: byte*, input: string, timeout: int) {
-            self.h = h; self.input = input; self.timeout = timeout;
+        private maxOut: int
+        constructor(h: byte*, input: string, timeout: int, maxOut: int = 16777216) {
+            self.h = h; self.input = input; self.timeout = timeout; self.maxOut = maxOut;
         }
         destructor() { %{ free(self->h); %}; }
         // The child process's id.
@@ -227,17 +251,20 @@ namespace std.sys {
         public fn isRunning() -> bool {
             return %{ grav_child_running((GravChild*)self->h) %} as bool;
         }
-        // Send a signal (default SIGTERM = 15; 9 is SIGKILL).
+        // Send SIGTERM (15). With a timeout set, it goes to the program's whole process
+        // group, so what it started gets it too.
         public fn kill() { self.signal(15); }
-        // Sends a signal (e.g. 15 for SIGTERM) to the child.
-        public fn signal(sig: int) { %{ kill(((GravChild*)self->h)->pid, sig); %}; }
+        // Sends a signal (e.g. 15 for SIGTERM, 9 for SIGKILL) to the child, or to its
+        // process group when it has one (timeoutMs). Nothing once it has been waited for.
+        public fn signal(sig: int) { %{ grav_child_signal((GravChild*)self->h, sig); %}; }
         // Wait for the program to exit, collecting what it printed (when captured).
         public fn wait() -> CommandResult {
             let out = "";
             let err = "";
-            let timedOut = %{ grav_child_finish((GravChild*)self->h, self->input, self->timeout, &out, &err) %} as bool;
+            let cut = 0;
+            let timedOut = %{ grav_child_finish((GravChild*)self->h, self->input, self->timeout, self->maxOut, &out, &err, &cut) %} as bool;
             let code = %{ grav_status_code(((GravChild*)self->h)->status) %} as int;
-            return new CommandResult(code, out, err, timedOut);
+            return new CommandResult(code, out, err, timedOut, cut != 0);
         }
     }
 
@@ -252,6 +279,7 @@ namespace std.sys {
         private timeout: int
         private clear: bool
         private capture: bool
+        private maxOut: int
 
         constructor(program: string) {
             self.program = program;
@@ -263,6 +291,7 @@ namespace std.sys {
             self.timeout = -1;
             self.clear = false;
             self.capture = true;
+            self.maxOut = 16777216;
         }
         destructor() { free(self.argv); free(self.envs); }
 
@@ -281,8 +310,15 @@ namespace std.sys {
         public fn clearEnv() -> Command { self.clear = true; return self; }
         // Text written to the program's standard input (then closed).
         public fn stdin(text: string) -> Command { self.input = text; self.hasInput = true; return self; }
-        // Kill the program if it runs longer than `ms` milliseconds.
+        // Kill the program if it runs longer than `ms` milliseconds. The program then runs
+        // in its own process group, and the timeout ends the whole group: what it started
+        // (a shell's jobs, a converter's helpers) too, and anything still running there
+        // when it exits. (A program that calls setsid leaves the group.)
         public fn timeoutMs(ms: int) -> Command { self.timeout = ms; return self; }
+        // The most bytes of stdout, and of stderr, kept: 16 MB by default, -1 for no
+        // limit. A program that prints more is killed, the result's outputTruncated is
+        // true and output() throws IOError.
+        public fn maxOutputBytes(n: int) -> Command { self.maxOut = n; return self; }
         // Let the program print straight to this terminal instead of capturing output.
         public fn inheritOutput() -> Command { self.capture = false; return self; }
 
@@ -307,7 +343,7 @@ namespace std.sys {
                 for (int i = 0; i < a->len; i++) av[i + 1] = a->data[i];
                 av[a->len + 1] = 0;
                 spawnErr = grav_proc_spawn(av, self->dir, (const char* const*)e->data, e->len, self->clear,
-                                    1, self->capture, (GravChild*)h);
+                                    1, self->capture, self->timeout >= 0, (GravChild*)h);
                 free(av);
             %};
             if (spawnErr != 0) {
@@ -315,7 +351,7 @@ namespace std.sys {
                 let why = %{ strerror(spawnErr) %} as string;
                 throw new IOError("cannot run '" + self.describe() + "': " + why);
             }
-            return new Child(h, self.input, self.timeout);
+            return new Child(h, self.input, self.timeout, self.maxOut);
         }
 
         // Run to completion and collect the exit code and output.
@@ -324,7 +360,7 @@ namespace std.sys {
         public fn output() -> string {
             let r = self.run();
             if (!r.ok()) {
-                let why = r.timedOut ? "timed out" : "exited with ${r.code}";
+                let why = r.timedOut ? "timed out" : r.outputTruncated ? "printed more than ${self.maxOut} bytes" : "exited with ${r.code}";
                 throw new IOError("'" + self.describe() + "' " + why + (r.stderr != "" ? ": " + r.stderr : ""));
             }
             return r.stdout;

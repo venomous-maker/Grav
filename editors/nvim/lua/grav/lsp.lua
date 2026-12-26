@@ -44,7 +44,7 @@ local function find_node()
   return best
 end
 
-local function on_attach(_, bufnr)
+local function on_attach(client, bufnr)
   local function map(lhs, fn, desc)
     vim.keymap.set("n", lhs, fn, { buffer = bufnr, silent = true, desc = desc })
   end
@@ -60,8 +60,11 @@ local function on_attach(_, bufnr)
   vim.keymap.set("i", "<C-k>", vim.lsp.buf.signature_help, { buffer = bufnr, silent = true, desc = "Grav: signature help" })
   -- Completion from the server (members, namespaces, import paths, keywords).
   vim.bo[bufnr].omnifunc = "v:lua.vim.lsp.omnifunc"
-  if vim.lsp.completion and vim.lsp.completion.enable then
-    pcall(vim.lsp.completion.enable, true, _, bufnr, { autotrigger = true })
+  -- Skipped when blink.cmp is installed: it already shows this server's completions.
+  -- The client's id, not the client: the object made every reload of the buffer (Go to
+  -- Definition into another file, :edit!, :checktime) fail with "invalid client ID".
+  if not pcall(require, "blink.cmp") and vim.lsp.completion and vim.lsp.completion.enable then
+    pcall(vim.lsp.completion.enable, true, client.id, bufnr, { autotrigger = true })
   end
   -- Inlay hints: the types of bindings that do not write one (Neovim 0.10+).
   -- Turn them off with vim.g.grav_inlay_hints = false.

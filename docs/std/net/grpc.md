@@ -75,7 +75,19 @@ INVALID_ARGUMENT: an id is needed
   server waits a moment and goes on accepting.
 - **Metadata.** `client.metadata` is sent with every call, and
   `call.header(name)` reads it. `call.trailers` goes back with the answer, and
-  `client.lastMetadata` holds the last answer's headers and trailers.
+  `client.lastMetadata` holds the last answer's headers and trailers. A trailer
+  that HTTP/2 cannot carry (a line break in its value, a space or `:` in its name)
+  makes the answer `INTERNAL`, and is logged.
+- **What a call is.** Its method and metadata come only from the header block that
+  opened it, which is what a proxy in front of the server decided by. Trailers a
+  client sends after its message are checked and dropped: handlers cannot read
+  them (gRPC gives them no meaning). A request is reset (RST_STREAM,
+  `PROTOCOL_ERROR`) without running when its trailers hold a pseudo-header
+  (`:path`, say) or do not end the stream; when a pseudo-header is repeated,
+  unknown or after the other headers; or when a header has a NUL, CR or LF in its
+  value, or an upper-case letter, a space, a control or non-ASCII character or a `:` in
+  its name. Any other byte in a value is given to the handler as it came. The
+  connection's other calls go on.
 - **Limits and flow control.** Messages larger than `maxMessageBytes` (4 MiB) are
   refused with `RESOURCE_EXHAUSTED`, on both sides. Larger answers are sent as
   the client's HTTP/2 windows allow. A client may have `maxConcurrentCalls` (100)
@@ -153,9 +165,9 @@ One call, as a handler sees it.
 **Fields**
 
 - `method: string` — "/package.Service/Method".
-- `metadata: HashMap<string, string>` — The request's metadata (headers, names in lower case).
+- `metadata: HashMap<string, string>` — The request's metadata: the headers it began with, names in lower case. (Trailers a client sends after its message are no part of it, and are not kept.)
 - `peer: string` — The client's address.
-- `trailers: HashMap<string, string>` — Metadata sent back with the answer (in the trailers).
+- `trailers: HashMap<string, string>` — Metadata sent back with the answer (in the trailers). A name that is not visible ASCII, or has a ':', or a value with a line break, makes the answer INTERNAL.
 
 **Methods**
 

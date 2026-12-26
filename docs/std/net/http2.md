@@ -40,6 +40,14 @@ fn main() {
   1xx answers skipped, PINGs answered, the server's settings honoured. A
   RST_STREAM fails its request, a GOAWAY the requests it did not take, with a
   `NetError` naming the server's reason.
+- **Trailers.** An answer's trailers (`grpc-status`, say) are added to its
+  `headers`; one sent in both is joined by ", ".
+- **Malformed answers.** A NUL, CR or LF in a header's value, a character a name
+  may not have, no `:status` (or two), a pseudo-header in the trailers, or trailers
+  that do not end the stream fail that request with a `NetError` (RST_STREAM,
+  `PROTOCOL_ERROR`); the connection is still good. A request header whose name is
+  not visible ASCII without `:`, or whose value has a line break, is a `ValueError`
+  and is not sent.
 - **Checked** against nginx and Python's `h2`, with HPACK's tables generated from
   the RFC's (`tools/gen-hpack.py`). A client is for one thread.
 
@@ -78,7 +86,7 @@ What the server answered.
 **Fields**
 
 - `status: int = 0`
-- `headers: HashMap<string, string> = new HashMap<string, string>()` — Header names in lower case (HTTP/2 sends them so); repeated ones joined by ", ".
+- `headers: HashMap<string, string> = new HashMap<string, string>()` — Header names in lower case (HTTP/2 sends them so); repeated ones joined by ", ". The answer's trailers ("grpc-status", say) are here too.
 - `body: Bytes = new Bytes()`
 - `stream: int = 0` — The stream it came on.
 
@@ -118,7 +126,6 @@ A request in flight.
 - `error: string = ""`
 - `sendWindow: long = 0`
 - `sent: int = 0`
-- `headerBlock: Bytes = new Bytes()`
 - `gotHeaders: bool = false`
 
 ### class Http2Client
