@@ -20,6 +20,53 @@ import "decimal.grav"
 
 namespace std.types {
 
+    %{
+    #include <string.h>
+    /* The next "{k}" of s at or after `from` with k below count (no leading zeros): *k, where
+       it starts in *at, and the place after it; -1 when there is none. */
+    static int grav_str_fill_next(const char* s, int from, int count, int* k, int* at) {
+        const char* e = s + grav_str_len(s);
+        for (const char* p = s + from; p < e && (p = (const char*)memchr(p, '{', (size_t)(e - p))) != 0; p++) {
+            const char* q = p + 1;
+            int v = 0;
+            if (*q < '0' || *q > '9') continue;
+            if (*q == '0') q++;
+            else while (*q >= '0' && *q <= '9' && v < count) v = v * 10 + (*q++ - '0');
+            if (*q != '}' || v >= count) continue;
+            if (k) { *k = v; *at = (int)(p - s); }
+            return (int)(q + 1 - s);
+        }
+        return -1;
+    }
+    /* s with its placeholders replaced by texts[0, count): measured, then filled in one go,
+       the template alone being searched (issue #150). *big: it would pass 2 GiB. */
+    static const char* grav_str_fill(const char* s, const char** texts, int count, bool* big) {
+        enum { KEEP = 16 };
+        int ks[KEEP], ats[KEEP], ends[KEEP], found = 0, k, at, end = 0;   /* (the first ones are looked for once) */
+        long long size = (long long)grav_str_len(s);
+        while ((end = grav_str_fill_next(s, end, count, &k, &at)) >= 0) {
+            if (found < KEEP) { ks[found] = k; ats[found] = at; ends[found] = end; }
+            found++;
+            size += (long long)grav_str_len(texts[k]) - (end - at);
+        }
+        if (size > 2147483647) { *big = 1; return ""; }
+        char* out = grav_str_new((size_t)size);
+        char* to = out;
+        int from = 0;
+        for (int i = 0; i < found; i++) {
+            if (i < KEEP) { k = ks[i]; at = ats[i]; end = ends[i]; }
+            else end = grav_str_fill_next(s, from, count, &k, &at);
+            memcpy(to, s + from, (size_t)(at - from)); to += at - from;
+            size_t n = grav_str_len(texts[k]);
+            memcpy(to, texts[k], n); to += n;
+            from = end;
+        }
+        memcpy(to, s + from, (size_t)(out + size - to));
+        out[size] = 0;
+        return out;
+    }
+    %}
+
     // Text (see the top of this file).
     class String {
         // ── inspecting ─────────────────────────────────────────────────────────
@@ -222,9 +269,17 @@ namespace std.types {
             return c;
         }
         // `s` with "{0}", "{1}", ... replaced by `args` ("{0} is {1}" with ["x", 3] is "x is 3").
+        // Only the placeholders in `s` itself are: a "{1}" inside an argument stays as it is,
+        // as does one with no argument.
         static fn format(s: string, args: Array<any>) -> string {
-            let out = s;
-            for (i, a in args) { out = Str.replace(out, "{${i}}", "${a}"); }
+            let count = args.size();
+            if (!(%{ grav_str_fill_next(s, 0, count, 0, 0) >= 0 %} as bool)) { return s; }
+            let texts = new Array<string>();
+            for (a in args) { texts.push("${a}"); }
+            let ptrs = texts.__buffer();
+            let big = false;
+            let out = %{ grav_str_fill(s, (const char**)ptrs, count, &big) %} as string;
+            if (big) { throw new ValueError("String.format: the result is longer than a string can be"); }
             return out;
         }
     }

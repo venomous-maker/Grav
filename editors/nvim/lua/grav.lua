@@ -30,9 +30,18 @@ return {
       vim.api.nvim_create_autocmd("FileType", {
         pattern = "grav",
         callback = function(ev)
-          local function run(cmd)
+          -- Runs the compiler with these arguments in a terminal below. They are a list,
+          -- given to the program as they are: no shell reads them, so a file name with
+          -- $(...), backticks or quotes in it is only a name.
+          local function run(...)
+            local argv = { gravc, ... }
             vim.cmd("write")
-            vim.cmd("botright split | terminal " .. cmd)
+            vim.cmd("botright new")
+            if vim.fn.has("nvim-0.11") == 1 then
+              vim.fn.jobstart(argv, { term = true })
+            else
+              vim.fn.termopen(argv)
+            end
             vim.cmd("startinsert")
           end
           local file = vim.api.nvim_buf_get_name(ev.buf)
@@ -41,15 +50,15 @@ return {
           end
           -- <leader>mr : build and run
           map("<leader>mr", function()
-            run(string.format("%s run %q", gravc, file))
+            run("run", file)
           end, "Grav: run")
           -- <leader>mt : run the file's test blocks
           map("<leader>mt", function()
-            run(string.format("%s test %q", gravc, file))
+            run("test", file)
           end, "Grav: test")
           -- <leader>mk : type-check (diagnostics also arrive through the LSP)
           map("<leader>mk", function()
-            run(string.format("%s check %q", gravc, file))
+            run("check", file)
           end, "Grav: check")
           -- <leader>mf : format the buffer with `grav fmt`
           map("<leader>mf", function()
@@ -58,15 +67,15 @@ return {
             vim.cmd("edit!")
           end, "Grav: format")
           -- <leader>mp : run / test the project (grav.toml)
-          map("<leader>mp", function() run(gravc .. " run") end, "Grav: run project")
-          map("<leader>mP", function() run(gravc .. " test") end, "Grav: test project")
+          map("<leader>mp", function() run("run") end, "Grav: run project")
+          map("<leader>mP", function() run("test") end, "Grav: test project")
           -- <leader>mc : transpile to C and show it
           map("<leader>mc", function()
-            run(string.format("%s %q --emit c -o /dev/stdout", gravc, file))
+            run(file, "--emit", "c", "-o", "/dev/stdout")
           end, "Grav: emit C")
           -- <leader>ms : emit assembly (optimized)
           map("<leader>ms", function()
-            run(string.format("%s %q -S -O2 -o /dev/stdout", gravc, file))
+            run(file, "-S", "-O2", "-o", "/dev/stdout")
           end, "Grav: emit asm")
         end,
       })

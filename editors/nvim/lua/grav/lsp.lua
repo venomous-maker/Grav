@@ -4,33 +4,23 @@
 -- giving go-to-definition, references, rename, document symbols, hover,
 -- completion, inlay hints and compiler diagnostics. The server ships with this
 -- plugin (lua/grav/server/, copied there by editors/sync.sh), so it works in any
--- project; inside the Grav repository the checkout's editors/lsp/server.js is
--- used instead. Falls back silently to the regex-based `grav.goto` heuristics
--- when node can't be found.
+-- project. Falls back silently to the regex-based `grav.goto` heuristics when node
+-- can't be found.
 --
--- Override the server path with g:grav_lsp_server or $GRAV_LSP_SERVER.
+-- g:grav_lsp_server or $GRAV_LSP_SERVER name another server (to work on the server
+-- itself, a checkout's editors/lsp/server.js). Nothing in the opened project is ever
+-- run as one: opening a file of a cloned repository must not run its code.
 
 local M = {}
 
--- Locate the server: explicit override, env var, the Grav repo's
--- editors/lsp/server.js above the current file, else the copy bundled here.
-local function find_server(bufnr)
+-- Locate the server: explicit override, env var, else the copy bundled here.
+local function find_server()
   if vim.g.grav_lsp_server and vim.fn.filereadable(vim.g.grav_lsp_server) == 1 then
     return vim.g.grav_lsp_server
   end
   local env = vim.env.GRAV_LSP_SERVER
   if env and env ~= "" and vim.fn.filereadable(env) == 1 then
     return env
-  end
-  local dir = vim.fs.dirname(vim.api.nvim_buf_get_name(bufnr))
-  while dir and dir ~= "/" do
-    local cand = dir .. "/editors/lsp/server.js"
-    if vim.fn.filereadable(cand) == 1 then
-      return cand
-    end
-    local parent = vim.fs.dirname(dir)
-    if parent == dir then break end
-    dir = parent
   end
   local here = debug.getinfo(1, "S").source:sub(2)
   local bundled = vim.fs.dirname(here) .. "/server/server.js"
@@ -84,7 +74,7 @@ function M.start(bufnr)
   bufnr = bufnr or vim.api.nvim_get_current_buf()
   local node = find_node()
   if not node then return false end
-  local server = find_server(bufnr)
+  local server = find_server()
   if not server then return false end
 
   local root = nil

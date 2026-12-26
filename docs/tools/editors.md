@@ -64,7 +64,7 @@ dependencies, so they offer the same features.
   function, a field or method only on its class (and where the receiver's type
   is known to be it), across files and local packages. Names from the standard
   library and installed packages are not renamed. **Highlights** mark a name's
-  uses in the file, and **Organize Imports** sorts the imports (the standard
+  uses in the file (in a very large one, those found within 1.5 s), and **Organize Imports** sorts the imports (the standard
   library, then packages, then relative paths) and removes duplicates.
 - **Diagnostics while you type**: the unsaved text is checked (`grav check
   --json --stdin-for FILE`, its imports read from disk) a moment after you stop
@@ -140,6 +140,8 @@ the template's on top, and the same server, so `gd` goes to a named view and
 `gO` lists the outline.
 Inlay hints are on in Neovim 0.10 and later; set `vim.g.grav_inlay_hints = false`
 to turn them off, or toggle them with `vim.lsp.inlay_hint.enable(false)`.
+The server is the one the plugin carries, never a file of the opened project; to
+use another, set `g:grav_lsp_server` in your configuration or `$GRAV_LSP_SERVER`.
 See [`editors/nvim/README.md`](../../editors/nvim/README.md).
 
 ## JetBrains IDEs
@@ -147,7 +149,9 @@ See [`editors/nvim/README.md`](../../editors/nvim/README.md).
 `editors/jetbrains/` builds a plugin that adds the TextMate grammar and starts
 the language server through the IDE's LSP support (available in the paid IDEs),
 for `.grav` files and Apogee view templates. The TextMate bundle in
-`editors/jetbrains/textmate/` also colors templates.
+`editors/jetbrains/textmate/` also colors templates. It runs only the server it
+carries, or the one `GRAV_LSP_SERVER` names in the IDE's environment, never a file of
+the opened project.
 See [`editors/jetbrains/README.md`](../../editors/jetbrains/README.md).
 
 ## Other editors

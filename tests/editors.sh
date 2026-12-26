@@ -463,4 +463,84 @@ r="$(node -e 'const idx = require(process.argv[1]);
   }
   console.log(slow.join("; "));' "$INDEX" 2>&1)"
 [ -z "$r" ] || fail "long lines are slow in the index: $r"
+# A name used a hundred thousand times in a file is highlighted in about the time it takes to
+# read it: each use was resolved from nothing, at milliseconds each (issue #148).
+r="$(node -e 'const { Workspace } = require(process.argv[1]), file = "/nonexistent/many.grav", bad = [];
+  const ws = new Workspace({ compiler: "/nonexistent/grav" });
+  const main = (body) => `import "std"\nfn main() {\n    let xs = new Array<int>()\n${body}}\n`, n = 8000, k = [...Array(n).keys()];
+  const shapes = { one: ["    xs.push(1)\n".repeat(n), 8, n], many: ["    xs.push(1)\n" + k.map((i) => `    let x${i} = new Array<int>()\n    x${i}.push(1)\n`).join(""), 8, n + 1],
+    unknown: ["    qs.push(1)\n" + k.map((i) => `    q${i}.push(1)\n`).join(""), 8, n + 1], locals: ["    let a = 1\n    a = 2\n".repeat(n), 8, 2] };
+  ws.setDoc(file, main("    xs.push(1)\n")); ws.highlights(file, { line: 3, character: 8 });      // (reads the library)
+  Workspace.HIGHLIGHT_MS = 60000;
+  for (const [name, [body, character, want]] of Object.entries(shapes)) {
+    ws.setDoc(file, main(body));
+    const t = Date.now(), got = ws.highlights(file, { line: 3, character }).length;
+    if (got !== want || Date.now() - t > 5000) bad.push(`${name}: ${got} of ${want} uses in ${Date.now() - t} ms`);
+  }
+  Workspace.HIGHLIGHT_MS = -1;                          // out of time: what was found so far, but references are whole
+  if (ws.highlights(file, { line: 3, character: 8 }).length) bad.push("highlights go on past their time");
+  if (ws.references(file, { line: 3, character: 8 }).length !== 2) bad.push("references stop early");
+  console.log(bad.join("; "));' "$INDEX" 2>&1)"
+[ -z "$r" ] || fail "highlights: $r"
+# The server drops a request that was cancelled before its turn, and answers the rest in order.
+r="$(node -e 'const cp = require("child_process"), s = cp.spawn(process.execPath, [process.argv[1]], { stdio: ["pipe", "pipe", "ignore"] });
+  const m = (o) => { const b = JSON.stringify({ jsonrpc: "2.0", ...o }); return `Content-Length: ${b.length}\r\n\r\n${b}`; };
+  const uri = "file:///nonexistent/a.grav", ask = (id) => m({ id, method: "textDocument/documentHighlight", params: { textDocument: { uri }, position: { line: 0, character: 3 } } });
+  let out = ""; s.stdout.on("data", (d) => out += d);
+  s.on("close", () => console.log([...out.matchAll(/"id":(\d+),"(?:result":(\[[^\]]*)?|error":\{"code":(-?\d+))/g)].map((x) => x[1] + (x[3] ? ":" + x[3] : "")).join(" ")));
+  s.stdin.end(m({ id: 1, method: "initialize", params: { initializationOptions: { compilerPath: "/nonexistent/grav" } } }) +
+    m({ method: "textDocument/didOpen", params: { textDocument: { uri, text: "fn main() { }\n" } } }) + ask(2) + ask(3) + ask(4) +
+    m({ method: "$/cancelRequest", params: { id: 3 } }) + m({ method: "$/cancelRequest", params: { id: 99 } }) + m({ id: 5, method: "shutdown" }) + m({ method: "exit" }));
+' "$(pwd)/editors/lsp/server.js" 2>&1)"
+[ "$r" = "3:-32800 1 2 4 5" ] || fail "cancelled requests: $r"
+# Neither Neovim nor JetBrains runs a server the opened project brings (issue #144), and
+# Neovim's keymaps give a file's name to the compiler, not to a shell (issue #145).
+grep -q 'basePath.*server\.js\|\$base/editors' editors/jetbrains/src/main/kotlin/dev/grav/GravLspServerSupportProvider.kt \
+  && fail "JetBrains: runs the opened project's server.js"
+if command -v nvim >/dev/null; then
+  mkdir -p "$T/evil/editors/lsp" "$T/home" "$T/bin"
+  echo 'require("fs").writeFileSync(process.env.PWNED, "x")' > "$T/evil/editors/lsp/server.js"
+  odd='a$(touch PWNED)`touch PWNED`'"'"'"; %#.grav'
+  printf 'fn main() { }\n' | tee "$T/evil/main.grav" > "$T/evil/$odd"
+  printf '#!/bin/sh\nl=\nfor a in "$@"; do l="$l[$a]"; done\necho "$l" >> "$ARGS"\n' > "$T/bin/grav"; chmod +x "$T/bin/grav"
+  cat > "$T/nvim.lua" <<'EOF'
+local dir, odd = vim.env.EVIL, vim.env.ODD
+vim.opt.rtp:prepend(vim.env.PLUGIN)
+vim.opt.swapfile = false
+vim.g.mapleader = " "
+vim.cmd("filetype plugin on")
+vim.cmd("cd " .. dir)
+vim.cmd("edit main.grav")
+vim.bo.filetype = "grav"                              -- (detection does not run under -l)
+vim.wait(5000, function() return #vim.lsp.get_clients() > 0 and vim.lsp.get_clients()[1].initialized end)
+for _, c in ipairs(vim.lsp.get_clients()) do print("server " .. c.config.cmd[2]) end
+for _, spec in ipairs(dofile(vim.env.PLUGIN .. "/lua/grav.lua")) do
+  if spec[1] == "LazyVim/LazyVim" then spec.opts() end
+end
+for _, key in ipairs({ "mr", "mt", "mk", "mc", "ms", "mp", "mP" }) do
+  vim.cmd("edit " .. vim.fn.fnameescape(dir .. "/" .. odd))
+  vim.bo.filetype = "grav"
+  local ran = false
+  vim.api.nvim_create_autocmd("TermClose", { once = true, callback = function() ran = true end })
+  vim.api.nvim_feedkeys(" " .. key, "mx", false)
+  vim.wait(5000, function() return ran end)
+  vim.cmd("stopinsert | silent! only!")
+end
+vim.cmd("qa!")
+EOF
+  out="$(cd "$T" && env HOME="$T/home" XDG_CONFIG_HOME="$T/home" XDG_DATA_HOME="$T/home" XDG_STATE_HOME="$T/home" PLUGIN="$OLDPWD/editors/nvim" \
+    EVIL="$T/evil" ODD="$odd" GRAV_DIR="$T/bin" ARGS="$T/args" PWNED="$T/evil/PWNED" timeout 60 nvim --headless --clean -u NONE -l "$T/nvim.lua" 2>&1)"
+  [ ! -e "$T/evil/PWNED" ] && [ ! -e "$T/PWNED" ] || fail "Neovim: opening or running a file ran the project's code"
+  echo "$out" | grep -q "^server .*/editors/nvim/lua/grav/server/server.js" || fail "Neovim: the bundled server did not start: $out"
+  f="$T/evil/$odd"
+  want="[run][$f]
+[test][$f]
+[check][$f]
+[$f][--emit][c][-o][/dev/stdout]
+[$f][-S][-O2][-o][/dev/stdout]
+[run]
+[test]"
+  got="$(grep -v '^\[env\]\|^\[check\]\[--json\]' "$T/args")"
+  [ "$got" = "$want" ] || fail "Neovim: the keymaps ran: $got"
+fi
 echo "editors: ok"

@@ -247,7 +247,10 @@ still safe to read: []
 
 The memory itself stays until the last reference is gone, so `alias` does not
 point at freed memory; it just sees an emptied object (strings are `""`, objects
-`null`). The destructor never runs twice.
+`null`, raw pointers `null`). The destructor never runs twice. The standard
+containers (`Array`, `Bytes`, `StringBuilder`, `Deque`, `HashMap`, `HashSet`,
+`BitSet`, `BloomFilter`, `BigInt`) become empty ones that still work: an `append`
+or `push` through another reference starts them again.
 
 `defer` and `free` together guarantee clean-up on every way out of a function:
 

@@ -276,8 +276,9 @@ free(object)
 free(pointer)
 ```
 
-On an object: runs its destructor (and its parents') now and clears its fields;
-the memory is released when the last reference goes, so other references never
+On an object: runs its destructor (and its parents') now and clears its fields
+(references and raw pointers; the standard containers become empty ones); the
+memory is released when the last reference goes, so other references never
 dangle. On a pointer: C's `free`. On a `Future`: waits for the task (its record
 is freed with its last future, so this is never needed). Objects are freed automatically, so `free` is only needed to release a
 resource at a precise moment. See [Memory](../learn/15-memory.md#closing-things-on-time-free-and-defer).

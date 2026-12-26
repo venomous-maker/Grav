@@ -46,7 +46,8 @@ INVALID_ARGUMENT: an id is needed
   status (`GrpcStatus.NOT_FOUND`, ...). Any other exception is `INTERNAL` with
   the message "internal error", and its kind and message are written to the
   program's error output (`server.showErrors = true` sends them to the caller
-  too, for development). On
+  too, for development). A panic (a null reference, an index out of range) is
+  `INTERNAL` too: it is logged, the call gets its answer and the worker goes on. On
   the client, a status other than OK throws `GrpcError` with the server's code
   and message. A connection that cannot be made or breaks is `UNAVAILABLE`, and
   the next call connects again.
@@ -57,11 +58,14 @@ INVALID_ARGUMENT: an id is needed
 - **Limits.** The server holds at most `server.maxConnections` connections
   (1024 by default) and closes more as they arrive (`maxConnectionsPerAddress`
   limits one address, off by default). A client has 10 seconds to send the HTTP/2
-  preface and 10 more to start a call, and a connection with no call running that
-  sends no frame for `idleTimeoutMs` (60 s) gets GOAWAY and is closed; `GrpcClient`
-  reconnects on its next call. When `maxConnections` are open, the one quiet for
-  longest (no call running, no frame for 2 s) is closed for a new one, so clients
-  that connect and say nothing cannot keep others out. An answer the client takes nothing of (flow-control windows shut) waits
+  preface and 10 more to start a call, and a connection with no call running, whose
+  client has sent no part of one for `idleTimeoutMs` (60 s), gets GOAWAY and is
+  closed; `GrpcClient` reconnects on its next call. When `maxConnections` are open,
+  one quiet for 2 s or more is closed for a new one: first those that never made a
+  call, then the one quiet for longest. Only calls count: PINGs and other frames
+  keep no connection open, and more than 1000 of them in 10 s with no call running
+  end it (`ENHANCE_YOUR_CALM`). A client that keeps making calls is never quiet, so
+  where clients connect directly set `maxConnectionsPerAddress` as well. An answer the client takes nothing of (flow-control windows shut) waits
   until the call's deadline, and at most `sendTimeoutMs` (10 s) for each 16 KB, and
   then the call is reset (RST_STREAM) and its worker freed. At most
   `maxStalledPerConnection` (2) answers of one connection wait like this at once,
@@ -172,7 +176,7 @@ A unary call waiting for its request body, then for its answer.
 - `headers: HashMap<string, string>`
 - `body: Bytes`
 - `sendWindow: long`
-- `queued: bool = false               // given to a worker` — given to a worker
+- `queued: bool = false               // given to a worker (a running call)` — given to a worker (a running call)
 
 ### class GrpcConn
 
@@ -196,7 +200,7 @@ calls are answered from the worker pool, one writer at a time.
 - `conn: TcpStream`
 - `server: GrpcServer`
 - `peer: string`
-- `heardAt: long                     // when the client's last frame began` — when the client's last frame began
+- `activeAt: long` — When the client last did something about a call: sent (part of) a request, or was answered. Other frames do not count, so PINGs do not make a connection busy.
 
 **Methods**
 
@@ -205,7 +209,8 @@ calls are answered from the worker pool, one writer at a time.
 - `fn finished()` — For GrpcServer: a worker is done with a call.
 - `fn wants(st: GrpcStream) -> bool` — For GrpcServer: whether the client still waits for the call's answer.
 - `fn reply(st: GrpcStream, message: Bytes, code: int, why: string, trailers: HashMap<string, string>, ctx: Context = null)` — Sends the answer: headers, the message (as the windows allow), then the trailers with the status; with `message` null, a trailers-only answer. While the windows are shut it waits until `ctx` (the call's; may be null) passes its deadline, and at most the server's sendTimeoutMs for each 16 KB; then it resets the stream. (The client writes the deadline, so that alone would be no limit.)
-- `fn evictable(now: long) -> bool` — For GrpcServer: whether this connection may make room for a new one, being full: no call running and no frame from the client for 2 s or more.
+- `fn evictable(now: long) -> bool` — For GrpcServer: whether this connection may make room for a new one, being full: no call running, and for 2 s or more nothing from the client about one.
+- `fn goesBefore(o: GrpcConn) -> bool` — For GrpcServer: whether this connection goes before `o`: one that never made a call before one that did, then the one quiet for longer.
 - `fn evict()` — For GrpcServer: closes it for a new connection (GOAWAY, then the socket).
 
 ### class GrpcJob
@@ -221,6 +226,22 @@ A call waiting for a worker.
 - `conn: GrpcConn`
 - `stream: GrpcStream`
 
+### class GrpcAnswer
+
+What a call came to, as a worker answers it.
+
+**Constructors**
+
+- `new GrpcAnswer()`
+
+**Fields**
+
+- `code: int = 0`
+- `why: string = ""`
+- `out: Bytes = null`
+- `call: GrpcCall = null`
+- `span: Span = null`
+
 ### class GrpcServer
 
 A gRPC server: unary methods, each a function from the request message to
@@ -235,9 +256,9 @@ the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
 - `maxMessageBytes: int` — Requests (and answers) larger than this many bytes are refused (RESOURCE_EXHAUSTED). 4 MiB by default, as in other gRPC servers.
 - `maxConcurrentCalls: int` — Calls a client may have open on one connection (set before listen()); more are refused (REFUSED_STREAM), and clients wait instead. 100 by default.
 - `workers: int` — Threads that run calls (set before listen()): calls on every connection share them, and wait in a queue when all are busy. 4 per CPU by default.
-- `maxConnections: int` — Connections open at once (set before listen()). When it is reached, the one quiet for longest (no call running, no frame for 2 s) is closed for a new one; with none like that, new ones are closed as they arrive, so a client cannot use up the descriptors (each one is a thread). 1024 by default. A connection must start a call within 10 s of connecting.
-- `maxConnectionsPerAddress: int` — Of those, connections open at once from one address; more are closed as they arrive. 0 (the default): no limit, as clients behind a proxy share its address.
-- `idleTimeoutMs: int` — A connection that sends no frame for this many milliseconds, with none of its calls running, is told so (GOAWAY) and closed; it stays open at least as long after its last call. Clients connect again when they next call. 60000 by default; 0 = never.
+- `maxConnections: int` — Connections open at once (set before listen()). When it is reached, one with no call running, whose client has sent no part of a call for 2 s, is closed for a new one: one that never made a call first, then the one quiet for longest. (PINGs and other frames do not make it busy.) With none like that, new ones are closed as they arrive, so a client cannot use up the descriptors (each one is a thread). 1024 by default. A connection must start a call within 10 s of connecting.
+- `maxConnectionsPerAddress: int` — Of those, connections open at once from one address; more are closed as they arrive. 0 (the default): no limit, as clients behind a proxy share its address. Set it where clients connect directly: one that keeps making calls is never quiet.
+- `idleTimeoutMs: int` — A connection with no call running for this many milliseconds, and no part of one sent, is told so (GOAWAY) and closed, PINGs or not. Clients connect again when they next call. 60000 by default; 0 = never.
 - `sendTimeoutMs: int` — How long an answer waits for a client that does not take it: past this many milliseconds without room for 16 KB more in the client's flow-control windows, or past the call's own deadline, the call is reset and its worker freed; a connection that takes no bytes at all for as long is closed. 10000 by default; 0 = no limit but the call's deadline.
 - `maxStalledPerConnection: int` — Answers of one connection that may wait at once for room in the client's windows, each on a worker; more are reset at once (2 by default). Waiting answers never hold more than half the workers in all, and a connection with 8 answers reset this way is closed.
 - `stalledAnswers: AtomicInt          // answers waiting for windows now, in all` — answers waiting for windows now, in all
@@ -255,7 +276,6 @@ the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
 - `fn stop()` — Stops accepting connections and cancels the calls running (their contexts end).
 - `fn forget(g: GrpcConn)` — For GrpcConn: a connection that ended.
 - `fn enqueue(j: GrpcJob)` — For GrpcConn: queues a call (waiting while the queue is full).
-- `fn answer(c: GrpcConn, st: GrpcStream)` — For GrpcConn: runs the call and sends its answer.
 
 ### class Grpc
 

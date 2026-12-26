@@ -75,7 +75,8 @@ https://app.example
 - `serveDir("/static", "public")` serves a folder, with ETags and ranges. Hidden
   files and folders (`.env`, `.git/`) get 404 unless `allowDotfiles(true)`, though
   `/.well-known/` is served; a symbolic link is followed only when it points inside
-  the folder, or inside one given to `allowLinksInto`. For Laravel's layout, where
+  the folder, or inside one given to `allowLinksInto`, and the hidden-file rule holds
+  for what it points at too (`config.txt` linked to `.env` is a 404). For Laravel's layout, where
   `public/storage` links to `storage/app/public`:
   `serveDir("/", "public").allowLinksInto("storage/app/public")`.
 - `upgrade(path, handler)` hands the connection over for other protocols
@@ -131,8 +132,8 @@ and a line over 16 KB 431.
   raises the soft descriptor limit to the hard one, so tens of thousands of
   connections at once need no setup),
   `maxUpgrades` (1024 WebSockets and other upgraded connections at once, each a
-  thread of its own: when it is reached, the WebSocket silent for longest, 2 s at
-  least, is closed for the new one; with none like that, 503, before a thread is
+  thread of its own: when it is reached, the WebSocket whose client has sent no
+  message for longest, 2 s at least (pings and pongs are not messages), is closed for the new one; with none like that, 503, before a thread is
   started; `activeUpgrades()`
   counts them; `maxUpgradesPerAddress` limits one address, off by default since a
   reverse proxy gives every client its own address), `idleTimeoutMs` for idle keep-alive connections (and bodies that stop
@@ -297,7 +298,7 @@ An HTTP/1.1 server with a router.
 - `idleTimeoutMs: int` — Idle keep-alive connections are closed after this many milliseconds (and so are connections whose request body stops arriving for as long).
 - `headerTimeoutMs: int` — A request's line and headers (and an https connection's handshake) must arrive within this many milliseconds of their first byte; slower ones are answered 408 and closed.
 - `maxConnections: int` — At most this many connections at once; more are answered 503 and closed. 0 (the default): as many as the process may open files for, less a few for its own use; serving raises the soft limit to the hard one.
-- `maxUpgrades: int` — At most this many upgraded connections (WebSockets) at once: each has a thread of its own. Past it, the WebSocket that has gone longest without a frame from its client (2 s at least) is closed to make room; with none like that, a request to upgrade is answered 503. 1024 by default; 0: no limit but maxConnections.
+- `maxUpgrades: int` — At most this many upgraded connections (WebSockets) at once: each has a thread of its own. Past it, the WebSocket that has gone longest without a message from its client (2 s at least; pings and pongs do not count) is closed to make room; with none like that, a request to upgrade is answered 503. 1024 by default; 0: no limit but maxConnections.
 - `maxUpgradesPerAddress: int` — Of those, at most this many from one address (0, the default: no limit, as clients behind a proxy share its address). Past it, 503.
 - `maxRequestsPerConnection: int` — Requests served on one connection before it is closed (0 = no limit).
 - `compressMinBytes: int` — Responses at least this large (bytes) are compressed for clients that accept it; 0 turns compression off (see compress).
@@ -325,11 +326,11 @@ An HTTP/1.1 server with a router.
 - `fn onError(h: fn(HttpRequest, string) -> HttpResponse) -> HttpServer` — Builds the response when a handler throws (gets the error's description).
 - `fn cors(policy: Cors) -> HttpServer` — Applies a CORS policy to every route; returns this server.
 - `fn corsPolicyOrNull() -> Cors` — The policy set with cors(), or null.
-- `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` get 404: with "..", and through a symbolic link that points outside it (a link within it is followed). So does a hidden file or folder, a name starting with "." (.env, .git/config), unless allowDotfiles(true); /.well-known/ is served. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
+- `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` get 404: with "..", and through a symbolic link that points outside it (a link within it is followed). So does a hidden file or folder, a name starting with "." (.env, .git/config), asked for by its name or reached through a link, unless allowDotfiles(true); /.well-known/ is served. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
 - `fn compress(on: bool) -> HttpServer` — Compresses text, JSON and other compressible responses of 1 KiB or more for clients that accept it (Accept-Encoding: zstd, br or gzip; see encodings); returns this server.
 - `fn allowEncodedSlashes(on: bool) -> HttpServer` — Whether a path may hold an encoded slash or backslash (%2F, %5C); returns this server. Off (the default), such a request is answered 400. On, the path is split on its real slashes and each segment decoded afterwards: an encoded slash is part of its segment, so "/files/a%2Fb" matches "/files/:name" with the parameter "a/b" (check it before using it as a file name), and req.path shows it as "%2F". serveDir answers 404 for one.
 - `fn allowDotfiles(on: bool) -> HttpServer` — Whether serveDir serves hidden files and folders, names starting with "." (off by default: .env, .git and .npmrc stay private); returns this server.
-- `fn allowLinksInto(dir: string) -> HttpServer` — Lets serveDir follow symbolic links whose target is inside `dir` too (it follows only links that stay inside the served folder otherwise); returns this server. For Laravel's layout, where public/storage links to storage/app/public: serveDir("/", "public").allowLinksInto("storage/app/public"). Links to anywhere else still get 404, and so do hidden names inside `dir`. Call it once per folder.
+- `fn allowLinksInto(dir: string) -> HttpServer` — Lets serveDir follow symbolic links whose target is inside `dir` too (it follows only links that stay inside the served folder otherwise); returns this server. For Laravel's layout, where public/storage links to storage/app/public: serveDir("/", "public").allowLinksInto("storage/app/public"). Links to anywhere else still get 404, and so do hidden names inside `dir`, by name or by link (`dir` itself may be hidden). Call it once per folder.
 - `fn logRequests(on: bool) -> HttpServer` — Print one line per request ("GET /path -> 200 (1.2 ms)").
 - `fn withPanicRecovery(on: bool) -> HttpServer` — Whether a panic in a handler is answered with a 500 instead of stopping the server (on by default).
 - `fn listen(host: string, port: int)` — Serve on host:port, blocking until stop().

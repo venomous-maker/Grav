@@ -46,7 +46,7 @@ class GravLspServerDescriptor(project: Project) :
 
     override fun createCommandLine(): GeneralCommandLine {
         val node = GravTools.node() ?: error("Node.js was not found")
-        val cmd = GeneralCommandLine(node.absolutePath, GravTools.server(project).absolutePath)
+        val cmd = GeneralCommandLine(node.absolutePath, GravTools.server().absolutePath)
             .withWorkDirectory(project.basePath)
             .withParentEnvironmentType(GeneralCommandLine.ParentEnvironmentType.CONSOLE)
         GravTools.compiler()?.let { cmd.withEnvironment("GRAV_COMPILER", it.absolutePath) }
@@ -61,11 +61,13 @@ internal object GravTools {
     fun served(file: VirtualFile): Boolean = file.extension == "grav" || file.name.endsWith(".tpl.html")
     private val home = System.getProperty("user.home")
 
-    /** The project's own editors/lsp/server.js (working on Grav itself), else the bundled one. */
-    fun server(project: Project): File {
-        project.basePath?.let { base -> File("$base/editors/lsp/server.js").takeIf { it.isFile }?.let { return it } }
-        return bundled()
-    }
+    /**
+     * The server GRAV_LSP_SERVER names in the IDE's environment (working on the server itself),
+     * else the bundled one. Never a file of the opened project: opening a cloned repository
+     * must not run its code.
+     */
+    fun server(): File =
+        System.getenv("GRAV_LSP_SERVER")?.takeIf { it.isNotEmpty() }?.let(::File)?.takeIf { it.isFile } ?: bundled()
 
     /** The bundled server, unpacked into the IDE's system folder (again when a new plugin brings another). */
     @Synchronized

@@ -59,6 +59,9 @@ Ada
   objects. A proto3 field holding its default is left out on encoding, and absent
   fields are not filled in on decoding. Unknown fields in the input bytes are skipped;
   unknown JSON keys are a `ValueError`.
+- **Depth**: messages may nest `schema.maxDepth` deep (100, as in other protobuf
+  libraries); deeper ones are a `ValueError`, both ways. A type that contains itself
+  lets whoever wrote the bytes choose the depth, so raise it only for input you trust.
 - **Output** is byte-for-byte what Google's protobuf libraries produce. Fields are
   written in number order and repeated scalars packed in proto3. Tests compare it with
   the python-protobuf runtime.
@@ -204,6 +207,10 @@ The messages and enums of one or more .proto files.
 
 - `static fn parse(source: string) -> ProtoSchema` — A schema from .proto source; ValueError (with the line) when it does not parse.
 - `static fn isScalar(t: string) -> bool`
+
+**Fields**
+
+- `maxDepth: int = 100` — Messages may nest this deep inside the one encoded or decoded; past it, ValueError. 100 by default, as in other protobuf libraries: a type that contains itself (a tree, a thread of comments) lets whoever wrote the bytes pick the depth, and each level uses the thread's stack.
 
 **Methods**
 

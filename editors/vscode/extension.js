@@ -138,9 +138,8 @@ const providers = {
   },
   highlights: {
     provideDocumentHighlights(doc, p) {
-      return workspace().references(doc.fileName, pos(p), false)
-        .filter((r) => path.resolve(r.file) === path.resolve(doc.fileName))
-        .map((r) => new vscode.DocumentHighlight(toRange(r.range), vscode.DocumentHighlightKind.Text));
+      return workspace().highlights(doc.fileName, pos(p))
+        .map((r) => new vscode.DocumentHighlight(toRange(r), vscode.DocumentHighlightKind.Text));
     },
   },
   // A lint's own fix, and a comment that allows the lint on its line.

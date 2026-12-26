@@ -267,6 +267,11 @@ namespace std.data {
         private enums: HashMap<string, ProtoEnumType> = new HashMap<string, ProtoEnumType>()
         private pending: Array<ProtoField> = new Array<ProtoField>()
         private scopes: Array<string> = new Array<string>()
+        // Messages may nest this deep inside the one encoded or decoded; past it, ValueError.
+        // 100 by default, as in other protobuf libraries: a type that contains itself (a
+        // tree, a thread of comments) lets whoever wrote the bytes pick the depth, and each
+        // level uses the thread's stack.
+        public maxDepth: int = 100
         constructor() {}
 
         // A schema from .proto source; ValueError (with the line) when it does not parse.
@@ -290,13 +295,13 @@ namespace std.data {
         fn encode(type: string, value: JsonValue) -> Bytes {
             let m = self.requireMessage(type);
             let w = new ProtoWriter();
-            self.writeMessage(m, value, w);
+            self.writeMessage(m, value, w, 0);
             return w.toBytes();
         }
         // Protobuf bytes as JSON.
         fn decode(type: string, data: Bytes) -> JsonValue {
             let m = self.requireMessage(type);
-            return self.readMessage(m, new ProtoReader(data));
+            return self.readMessage(m, new ProtoReader(data), 0);
         }
 
         // ── for the parser ───────────────────────────────────────────────────
@@ -355,20 +360,27 @@ namespace std.data {
             return Str.contains(" int32 int64 uint32 uint64 sint32 sint64 bool ", " " + t + " ");
         }
 
-        private fn writeMessage(m: ProtoMessageType, v: JsonValue, w: ProtoWriter) {
+        private fn tooDeep(type: string) -> ValueError { return new ValueError("${type}: messages nested more than ${self.maxDepth} deep"); }
+
+        // `depth`: how many messages this one is inside.
+        private fn writeMessage(m: ProtoMessageType, v: JsonValue, w: ProtoWriter, depth: int) {
             if (!v.isObject()) { throw new ValueError("${m.name} must be a JSON object"); }
             for (k in v.keys()) {
                 if (!m.byName.containsKey(k)) { throw new ValueError("${m.name} has no field ${k}"); }
             }
             for (f in m.fields) {
-                let x = v.has(f.name) ? v.get(f.name) : v.get(f.jsonName);
-                if (x.isNull()) { continue; }
+                let x = v.get(f.name);
+                if (x.isNull()) {                           // (missing, or null: only a missing one goes by its other name)
+                    if (f.jsonName == f.name || v.has(f.name)) { continue; }
+                    x = v.get(f.jsonName);
+                    if (x.isNull()) { continue; }
+                }
                 if (f.isMap) {
                     if (!x.isObject()) { throw new ValueError("${m.name}.${f.name} is a map: give an object"); }
                     for (mk in x.keys()) {
                         let entry = new ProtoWriter();
-                        self.writeValue("key", f.mapKey, 1, ProtoSchema.mapKeyValue(f.mapKey, mk), entry, true);
-                        self.writeValue("value", f.mapValue, 2, x.get(mk), entry, true);
+                        self.writeValue("key", f.mapKey, 1, ProtoSchema.mapKeyValue(f.mapKey, mk), entry, true, depth);
+                        self.writeValue("value", f.mapValue, 2, x.get(mk), entry, true, depth);
                         w.message(f.number, entry);
                     }
                     continue;
@@ -381,11 +393,11 @@ namespace std.data {
                         for (item in x) { self.writeBare(f.type, item, inner); }
                         w.bytes(f.number, inner.toBytes());
                     } else {
-                        for (item in x) { self.writeValue(f.name, f.type, f.number, item, w, true); }
+                        for (item in x) { self.writeValue(f.name, f.type, f.number, item, w, true, depth); }
                     }
                     continue;
                 }
-                self.writeValue(f.name, f.type, f.number, x, w, f.explicit || !m.proto3);
+                self.writeValue(f.name, f.type, f.number, x, w, f.explicit || !m.proto3, depth);
             }
         }
         private static fn mapKeyValue(type: string, key: string) -> JsonValue {
@@ -394,10 +406,11 @@ namespace std.data {
             return JsonValue.ofInt(Format.toLong(key));
         }
         // One value with its key; proto3 leaves out a default unless `always`.
-        private fn writeValue(name: string, type: string, number: int, x: JsonValue, w: ProtoWriter, always: bool) {
+        private fn writeValue(name: string, type: string, number: int, x: JsonValue, w: ProtoWriter, always: bool, depth: int) {
             if (self.messages.containsKey(type)) {
+                if (depth >= self.maxDepth) { throw self.tooDeep(type); }
                 let inner = new ProtoWriter();
-                self.writeMessage(self.messages.get(type), x, inner);
+                self.writeMessage(self.messages.get(type), x, inner, depth + 1);
                 w.message(number, inner);
                 return;
             }
@@ -456,18 +469,18 @@ namespace std.data {
             return x.asFloat();
         }
 
-        private fn readMessage(m: ProtoMessageType, r: ProtoReader) -> JsonValue {
+        private fn readMessage(m: ProtoMessageType, r: ProtoReader, depth: int) -> JsonValue {
             let out = Json.object();
             while (r.next()) {
-                if (!m.byNumber.containsKey(r.field)) { r.skip(); continue; }
-                let f = m.byNumber.get(r.field);
+                let f = m.byNumber.getOr(r.field, null);
+                if (f == null) { r.skip(); continue; }
                 if (f.isMap) {
                     let er = r.message();
                     let key = "";
                     let val: JsonValue = Json.nil();
                     while (er.next()) {
                         if (er.field == 1) { key = ProtoSchema.keyText(self.readScalar(f.mapKey, er)); }
-                        else if (er.field == 2) { val = self.readOne(f.mapValue, er); }
+                        else if (er.field == 2) { val = self.readOne(f.mapValue, er, depth); }
                         else { er.skip(); }
                     }
                     if (!out.has(f.name)) { out.set(f.name, Json.object()); }
@@ -484,21 +497,25 @@ namespace std.data {
                             pr.wireType = ProtoSchema.wireOf(f.type, self);
                             arr.push(self.readScalar(f.type, pr));
                         }
-                    } else { arr.push(self.readOne(f.type, r)); }
+                    } else { arr.push(self.readOne(f.type, r, depth)); }
                     continue;
                 }
                 if (self.messages.containsKey(f.type) && out.has(f.name)) {
                     // a message field seen twice merges
-                    let more = self.readOne(f.type, r);
+                    let more = self.readOne(f.type, r, depth);
                     for (k in more.keys()) { out.get(f.name).set(k, more.get(k)); }
                     continue;
                 }
-                out.set(f.name, self.readOne(f.type, r));
+                out.set(f.name, self.readOne(f.type, r, depth));
             }
             return out;
         }
-        private fn readOne(type: string, r: ProtoReader) -> JsonValue {
-            if (self.messages.containsKey(type)) { return self.readMessage(self.messages.get(type), r.message()); }
+        private fn readOne(type: string, r: ProtoReader, depth: int) -> JsonValue {
+            let mt = self.messages.getOr(type, null);
+            if (mt != null) {
+                if (depth >= self.maxDepth) { throw self.tooDeep(type); }
+                return self.readMessage(mt, r.message(), depth + 1);
+            }
             return self.readScalar(type, r);
         }
         private fn readScalar(type: string, r: ProtoReader) -> JsonValue {
@@ -555,7 +572,7 @@ namespace std.data {
                 } else if (t == "import" || t == "option") {
                     self.skipStatement();
                 } else if (t == "message") {
-                    self.message(self.pkg);
+                    self.message(self.pkg, 0);
                 } else if (t == "enum") {
                     self.enumType(self.pkg);
                 } else if (t == "service" || t == "extend") {
@@ -569,7 +586,8 @@ namespace std.data {
             }
         }
 
-        private fn message(scope: string) {
+        private fn message(scope: string, depth: int) {
+            if (depth > self.schema.maxDepth) { self.fail("message types nested more than ${self.schema.maxDepth} deep"); }
             let name = self.take();
             let full = scope == "" ? name : scope + "." + name;
             let m = new ProtoMessageType(full, self.proto3);
@@ -577,7 +595,7 @@ namespace std.data {
             self.expect("{");
             while (self.peek() != "}") {
                 let t = self.peek();
-                if (t == "message") { self.take(); self.message(full); }
+                if (t == "message") { self.take(); self.message(full, depth + 1); }
                 else if (t == "enum") { self.take(); self.enumType(full); }
                 else if (t == "option" || t == "reserved" || t == "extensions") { self.skipStatement(); }
                 else if (t == "extend") { self.take(); self.take(); self.skipBlock(); }

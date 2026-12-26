@@ -19,16 +19,22 @@ The syntax is POSIX extended regular expressions, from the C library:
 | `( ... )` | a group, captured for `group(n)` and `$n` |
 | `^`, `$` | the start and end of the text |
 | `[[:digit:]]`, `[[:alpha:]]`, `[[:space:]]`, `[[:alnum:]]` | character classes |
+| `\s`, `\w`, `\S`, `\W` | a space; a letter, digit or `_`; anything but (GNU C library) |
+| `\b`, `\B`, `\<`, `\>` | the edge of a word, not an edge, a word's start, its end (GNU C library) |
 
 In a Grav string, a backslash must itself be escaped (`"\\."`), or use a raw
 string: `r"\.txt$"`.
 
-Searching takes time in proportion to the text, whatever the pattern: the C library's
+There is no `\d`: it matches the letter `d`. Write `[0-9]`. Inside brackets a backslash
+is a backslash, so `[\s]` is a backslash or an `s`: write `[[:space:]]`.
+
+Searching takes time in proportion to the text for nearly every pattern: the C library's
 matcher can take time with the square of the text's length (`[ ]+$` over a long run of
 spaces that ends in something else), so for such patterns Grav first finds where the
 match starts with an automaton of its own, in one pass, and the C library then reads
-only the match. (A pattern with a back reference, which no such automaton can follow,
-still uses the C library alone.)
+only the match. (The C library alone still searches for a pattern with a back reference, with
+`^` or `$` elsewhere than at the pattern's ends, or with `\b`, `\B`, `\<` or `\>` in a
+repeated group, such as `(\b[a-z]+ ?)+`: avoid those on text from outside.)
 
 Groups are filled in by the C library too, except in a pattern that repeats something
 able to match nothing (`(a*)*`, `(x?)+`, `(([0-9]*)\.?)+`): there the C library's walk

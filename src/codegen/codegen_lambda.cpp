@@ -77,13 +77,30 @@ void CodeGen::emitLambda(const LambdaExpr &lam, int id) {
     cur_ = &defs_;
     indent_ = 1;
     currentReturnType_ = ret;
+    // The environment, and what was captured, is held by the function value the
+    // caller read, which the body itself can replace (a one-shot handler storing
+    // the next one in the field it was called through) or drop (a destructor it
+    // sets off): then the environment would go while the body still uses it. A
+    // body that may call out or overwrite a reference holds it until it returns.
+    bool hold = false;
     if (lam.captures.empty()) {
         line("(void)grav_envp;");
     } else {
         line(env + "* grav_env = (" + env + "*)grav_envp;");
         for (const auto &c : lam.captures)
             line(cTy(c.type) + " " + c.name + " = grav_env->" + c.name + ";");
+        // (captured numbers are copied out above: only references, and the
+        // lambda's own name, still point into the environment)
+        bool refs = !lam.selfName.empty();
+        for (const auto &c : lam.captures) refs = refs || refKind(c.type) != RefKind::None;
+        hold = refs && (lam.isArrow ? exprMayRelease(lam.exprBody.get()) : blockMayRelease(lam.body));
     }
+    bool holdReg = hold && (lam.isArrow ? exprMayThrow(lam.exprBody.get()) : blockMayThrow(lam.body));
+    if (hold) {
+        line("grav_retain(grav_envp);");
+        if (holdReg) line("grav_uw_push((void*)&grav_envp, grav_uw_obj);");
+    }
+    const std::string unhold = std::string(holdReg ? "grav_uw_top--; " : "") + "grav_fn_unhold(grav_envp);";
     if (!lam.selfName.empty()) // the lambda's own name: itself, borrowed (not released here)
         line("GravFn " + lam.selfName + " = (GravFn){ .fn = (void (*)(void))" + fn + ", .env = grav_envp }; (void)" +
              lam.selfName + ";");
@@ -102,10 +119,12 @@ void CodeGen::emitLambda(const LambdaExpr &lam, int id) {
         if (ret.isVoid()) {
             line(emitExpr(*lam.exprBody) + ";");
             if (!mark.empty()) line("grav_pool_drain(" + mark + ");");
+            if (hold) line(unhold);
             if (trace_) line("grav_leave();");
-        } else if (trace_ || !mark.empty()) {
+        } else if (trace_ || !mark.empty() || hold) {
             line(cTy(ret) + " grav_r = " + emitOwned(*lam.exprBody, ret) + ";");
             if (!mark.empty()) line("grav_pool_drain(" + mark + ");");
+            if (hold) line(unhold);
             if (trace_) line("grav_leave();");
             line("return grav_r;");
         } else {
@@ -115,6 +134,7 @@ void CodeGen::emitLambda(const LambdaExpr &lam, int id) {
     } else {
         beginBody(lam.body);
         emitEnter("<lambda>", lam.line);
+        if (hold) cleanups_.push_back({Cleanup::Code, "", nullptr, unhold, "", ""});
         ownAssignedParams(lam.body, lam.params);     // (as a function does)
         emitBlock(lam.body);
         emitBodyEndCleanups();
@@ -186,6 +206,97 @@ std::string CodeGen::emitFnCall(const CallExpr &call) const {
         out += ", " + (i < ft.fnParams.size() ? emitStable(*call.args[i], ft.fnParams[i])
                                               : emitExpr(*call.args[i]));
     return out + ")";
+}
+
+// Whether running code can release a reference that is not its own: whether it
+// can let go of a function value (or the object holding one) that someone else
+// is running. Only code that is plain to see qualifies as "no": arithmetic,
+// reading fields, storing numbers and strings, and calling functions and
+// non-virtual methods that are themselves "no". Anything else (a virtual or
+// function-value call, `new`, inline C, storing a reference, an overloaded
+// operator) may. Recursion is taken as "may".
+bool CodeGen::exprMayRelease(const Expr *e) const {
+    if (!e) return false;
+    auto all = [&](const std::vector<ExprPtr> &v) {
+        for (const auto &x : v) if (exprMayRelease(x.get())) return true;
+        return false;
+    };
+    if (as<const IntLiteralExpr>(e) || as<const FloatLiteralExpr>(e) || as<const BoolLiteralExpr>(e) ||
+        as<const StringLiteralExpr>(e) || as<const NullLiteralExpr>(e) || as<const NameExpr>(e) ||
+        as<const SelfExpr>(e) || as<const SizeofExpr>(e) || as<const LambdaExpr>(e))
+        return false;
+    if (auto *c = as<const CallExpr>(e)) {
+        if (c->spreadLast || all(c->args)) return true;
+        if (c->kind == CallKind::Builtin) {
+            if (c->targetName != "print" && c->targetName != "str") return true;
+            for (const auto &x : c->args) {
+                RefKind k = refKind(x->type);
+                if (k != RefKind::None && k != RefKind::Str) return true;   // (toString may run)
+            }
+            return false;
+        }
+        const Block *body = nullptr;
+        if (c->kind == CallKind::FreeFunction) {
+            for (const auto &fi : reg_->funcOverloads(c->targetName))
+                if (fi.overloadIndex == c->resolvedOverload && fi.decl) { body = &fi.decl->body; break; }
+        } else if (c->kind == CallKind::StaticMethod || c->kind == CallKind::SuperMethod ||
+                   (c->kind == CallKind::InstanceMethod && !c->ifaceDispatch &&
+                    !reg_->isOverridden(c->ownerClass, c->methodName))) {
+            const MethodInfo *mi = reg_->findMethod(c->ownerClass, c->methodName);
+            if (mi && mi->decl && mi->hasBody && !mi->stub) body = &mi->decl->body;
+            if (auto *m = as<const MemberExpr>(c->callee.get()); m && exprMayRelease(m->object.get())) return true;
+        }
+        if (!body) return true;
+        if (auto it = releaseCache_.find(body); it != releaseCache_.end()) return it->second != 2;
+        releaseCache_[body] = 3;                       // in progress: recursion may
+        bool r = blockMayRelease(*body);
+        releaseCache_[body] = r ? 1 : 2;
+        return r;
+    }
+    if (auto *x = as<const BinaryExpr>(e))
+        return !x->overloadMethod.empty() || exprMayRelease(x->left.get()) || exprMayRelease(x->right.get());
+    if (auto *x = as<const UnaryExpr>(e)) return exprMayRelease(x->operand.get());
+    if (auto *x = as<const TernaryExpr>(e))
+        return exprMayRelease(x->cond.get()) || exprMayRelease(x->thenExpr.get()) || exprMayRelease(x->elseExpr.get());
+    if (auto *x = as<const CastExpr>(e)) return exprMayRelease(x->operand.get());
+    if (auto *x = as<const IsExpr>(e)) return exprMayRelease(x->operand.get());
+    if (auto *x = as<const IncDecExpr>(e)) return exprMayRelease(x->target.get());
+    if (auto *x = as<const IndexExpr>(e))
+        return !x->overloadClass.empty() || x->isSlice || exprMayRelease(x->base.get()) || exprMayRelease(x->index.get());
+    if (auto *x = as<const MemberExpr>(e))
+        return !(x->kind == MemberKind::InstanceField || x->kind == MemberKind::StaticField ||
+                 x->kind == MemberKind::EnumValue) || exprMayRelease(x->object.get());
+    return true;   // anything else (new, inline C, await, as, ...): it may
+}
+
+bool CodeGen::blockMayRelease(const Block &body) const {
+    std::function<bool(const Block &)> blk;
+    std::function<bool(const Stmt *)> st = [&](const Stmt *s) -> bool {
+        if (!s) return false;
+        if (auto *x = as<const LetStmt>(s)) return exprMayRelease(x->init.get());
+        if (auto *x = as<const AssignStmt>(s)) {
+            RefKind k = refKind(x->target->type);
+            return (k != RefKind::None && k != RefKind::Str) || exprMayRelease(x->target.get()) ||
+                   exprMayRelease(x->value.get());
+        }
+        if (auto *x = as<const ReturnStmt>(s)) return exprMayRelease(x->value.get());
+        if (auto *x = as<const ExprStmt>(s)) return exprMayRelease(x->expr.get());
+        if (auto *b = as<const BlockStmt>(s)) return blk(b->block);
+        if (auto *i = as<const IfStmt>(s)) return exprMayRelease(i->cond.get()) || blk(i->thenBlock) || st(i->elseStmt.get());
+        if (auto *w = as<const WhileStmt>(s)) return exprMayRelease(w->cond.get()) || blk(w->body);
+        if (auto *d = as<const DoWhileStmt>(s)) return exprMayRelease(d->cond.get()) || blk(d->body);
+        if (auto *f = as<const ForStmt>(s))
+            return st(f->init.get()) || exprMayRelease(f->cond.get()) || st(f->update.get()) || blk(f->body);
+        if (auto *fi = as<const ForInStmt>(s)) {
+            if (fi->iterKind == ForInKind::Object || fi->iterKind == ForInKind::Iterator) return true;
+            return exprMayRelease(fi->lo.get()) || exprMayRelease(fi->hi.get()) || exprMayRelease(fi->step.get()) ||
+                   blk(fi->body);
+        }
+        if (as<const BreakStmt>(s) || as<const ContinueStmt>(s)) return false;
+        return true;   // switch, try, defer, throw, anything else: it may
+    };
+    blk = [&](const Block &b) { for (const auto &x : b.statements) if (st(x.get())) return true; return false; };
+    return blk(body);
 }
 
 } // namespace grav

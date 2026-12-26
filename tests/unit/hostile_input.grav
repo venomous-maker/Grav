@@ -311,13 +311,14 @@ test "HTTP/2: header blocks and open calls are bounded (issues #4 to #6)" {
     // calls reset right away are not run (but for what the four workers had begun)
     let ran = new AtomicInt(0)
     let slow = hiServer(300, ran)
+    slow.maxConcurrentCalls = 400   // (else the real call is refused when the workers fall behind)
     let f7 = new Bytes()
     let call = new Bytes()
     for (i in 0..5) { call.appendByte(0) }
     for (i in 0..300) { frame(f7, 1, 5, 2 * i + 1, grpcHead()); frame(f7, 3, 0, 2 * i + 1, GrpcConn.u32(8)) }
     frame(f7, 1, 4, 601, grpcHead())
     frame(f7, 0, 1, 601, call)
-    assertEq(talk(slow.port(), f7, 1), "3=100 2=0 refused 0 answered 1")
+    assertEq(talk(slow.port(), f7, 1), "3=400 2=0 refused 0 answered 1")
     assert(ran.get() <= 8, "${ran.get()} ran")
     slow.stop()
 }

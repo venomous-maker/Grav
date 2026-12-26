@@ -20,6 +20,8 @@ namespace std.collections {
         private nwords: int
 
         constructor() { self.words = null; self.nwords = 0; }
+        // After free(x): zeroed fields are this empty set, still usable through other references.
+        private fn __emptied() { }
         destructor() { free(self.words); }
 
         private fn ensure(bit: int) {

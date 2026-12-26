@@ -1,0 +1,6 @@
+running 4 tests
+  ok    float sorts put NaN last and keep the numbers in order
+  ok    free() on containers leaves other references an empty, usable one
+  ok    a destructor that stores self keeps the object, and runs once
+  ok    a closure that replaces itself in its field still reads its captures
+result: 4 passed, 0 failed

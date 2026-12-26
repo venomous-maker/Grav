@@ -10,6 +10,11 @@ syntax: `=`, `>`, `>=`, `<`, `<=`, `^` (the same leftmost non-zero part), `~`
 when a comparator names a prerelease of the same version, so `^1.0` never picks
 `2.0.0-beta`.
 
+A major, minor or patch number that does not fit in a `long` is not a version:
+`parse` throws, `tryParse` gives `null`, and a range with one is a `ValueError`.
+`satisfies` is `false` for any text that is not a version, so to refuse versions in
+a blocked range, first refuse what `tryParse` does not take.
+
 ```grav
 import "std"
 
@@ -42,9 +47,9 @@ false
 
 **Static members**
 
-- `static fn parse(text: string) -> Semver` — A version ("1.2.3", "v1.2.3", "1.2.3-beta.2+sha.5"); ValueError otherwise.
+- `static fn parse(text: string) -> Semver` — A version ("1.2.3", "v1.2.3", "1.2.3-beta.2+sha.5"); ValueError otherwise, also when the major, minor or patch number does not fit in a long.
 - `static fn tryParse(text: string) -> Semver` — The version, or null when `text` is not one.
-- `static fn satisfies(version: string, range: string) -> bool` — Whether `version` is in `range`; false for text that is not a version.
+- `static fn satisfies(version: string, range: string) -> bool` — Whether `version` is in `range`; false for text that is not a version (so to refuse versions in a range, refuse what tryParse does not take first), ValueError for a range that is malformed or has a number that does not fit in a long.
 - `static fn maxSatisfying(versions: Array<string>, range: string) -> string` — The highest of `versions` in `range` ("" when none is).
 - `static fn sort(versions: Array<string>) -> Array<string>` — Versions in ascending order (ones that are not versions are dropped).
 
@@ -62,7 +67,7 @@ false
 - `fn compare(o: Semver) -> int` — <0, 0, >0 by precedence (build metadata ignored).
 - `fn equals(o: Semver) -> bool`
 - `fn toString() -> string`
-- `fn nextMajor() -> Semver` — The next major, minor or patch release.
+- `fn nextMajor() -> Semver` — The next major, minor or patch release; ArithmeticError past the largest long.
 - `fn nextMinor() -> Semver`
 - `fn nextPatch() -> Semver`
 

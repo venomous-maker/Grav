@@ -1,0 +1,11 @@
+// A generic struct literal whose name is no generic struct is an error, not a crash (#149).
+struct Box<T> { value: T }
+struct Plain { f: int }
+class Holder<T> { public f: int = 0 }
+fn main() {
+    let a = Box<int>{value: 5}
+    let b = Nope<string>{f: 2}
+    let c = Plain<int>{f: 1}
+    let d = Holder<string>{f: 2}
+    print("${a.value}")
+}

@@ -50,12 +50,13 @@ true
   `bitLength`, `testBit`, and `and`, `or`, `xor` for non-negative values.
 - **Conversions**: `BigInt.of(long)`, `parse(text, base)` (bases 2 to 36, an optional
   sign, `_` between digits; at most 10000 digits in a base that is not a power of two,
-  since converting them takes time with the square of their number: `parse(text, base,
-  maxDigits)` allows more), `tryParse`, `toString(base)`, `toHex`, `toLong` and
+  since printing such a number in decimal takes time with the square of their number:
+  `parse(text, base, maxDigits)` allows more), `tryParse`, `toString(base)`, `toHex`, `toLong` and
   `toInt` (an `ArithmeticError` when the value does not fit; `fitsLong()` asks first),
   and `toDouble`.
 - **Speed**: the digits are 32-bit limbs handled in C. Multiplication is schoolbook
-  below 40 limbs and Karatsuba above, division is Knuth's algorithm D, `factorial` and
+  below 40 limbs and Karatsuba above, `parse` and `toString(base)` are linear in bases 2,
+  4, 8, 16 and 32, `parse` in the others splits the digits in halves, division is Knuth's algorithm D, `factorial` and
   `binomial` multiply in a balanced product tree, and `modPow` reduces after every
   step instead of building the huge power.
 
@@ -76,7 +77,7 @@ An integer of any size.
 - `static fn of(v: long) -> BigInt` — The value of a long.
 - `static fn zero() -> BigInt` — 0 and 1.
 - `static fn one() -> BigInt`
-- `static fn parse(text: string, base: int = 10) -> BigInt` — Parses digits in `base` (2 to 36; an optional sign; '_' between digits allowed); ValueError when the text is not a number, or has more than 10000 digits in a base that is not a power of two: converting from one takes time with the square of the digits, so text from outside could keep a thread busy for seconds (as Python's int() limit). parse(text, base, maxDigits) allows more.
+- `static fn parse(text: string, base: int = 10) -> BigInt` — Parses digits in `base` (2 to 36; an optional sign; '_' between digits allowed); ValueError when the text is not a number, or has more than 10000 digits in a base that is not a power of two: what is then done with such a number, printing it in decimal first of all, takes time with the square of the digits, so text from outside could keep a thread busy for seconds (as Python's int() limit). parse(text, base, maxDigits) allows more. Parsing itself is linear in the power of two bases (2, 4, 8, 16, 32) and well under the square in the others.
 - `static fn parse(text: string, base: int, maxDigits: int) -> BigInt` — parse, allowing at most `maxDigits` digits (in any base that is not a power of two).
 - `static fn tryParse(text: string, base: int = 10) -> BigInt?` — parse, or null when the text is not a number.
 - `static fn factorial(n: int) -> BigInt` — n! (a product tree: fast for large n).
@@ -113,8 +114,8 @@ An integer of any size.
 - `fn gcd(o: BigInt) -> BigInt` — The greatest common divisor (never negative).
 - `fn sqrt() -> BigInt` — The integer square root: the largest r with r*r <= self (self >= 0).
 - `fn isProbablePrime(rounds: int = 12) -> bool` — Miller–Rabin with the first `rounds` primes as witnesses (12 is exact below 3.3 * 10^24; beyond that a composite passes with odds under 4^-rounds).
-- `fn shiftLeft(k: int) -> BigInt` — self * 2^k.
-- `fn shiftRight(k: int) -> BigInt` — self / 2^k, rounded toward negative infinity (as >> on a long).
+- `fn shiftLeft(k: int) -> BigInt` — self * 2^k (a negative k shifts right).
+- `fn shiftRight(k: int) -> BigInt` — self / 2^k, rounded toward negative infinity (as >> on a long); a negative k shifts left.
 - `fn and(o: BigInt) -> BigInt` — Bitwise and, or and xor of non-negative values; ValueError for negative ones.
 - `fn or(o: BigInt) -> BigInt`
 - `fn xor(o: BigInt) -> BigInt`

@@ -36,6 +36,8 @@ grav has 42 stars
 - `"42" as int`, `"2.5" as float`, `"yes" as bool` and `"19.99" as Decimal`
   convert like `toInt()` and the rest, with a `ValueError` for text that is
   not one.
+- `format` replaces only the placeholders of the template itself: a `{1}` inside
+  an argument stays as it is.
 
 ## API
 
@@ -119,6 +121,6 @@ Text (see the top of this file).
 - `static fn toBytes(s: string) -> Bytes` — Its UTF-8 bytes.
 - `static fn chars(s: string) -> Array<string>` — Its characters (UTF-8 aware: "né" gives ["n", "é"]).
 - `static fn charCount(s: string) -> int` — How many characters it has (UTF-8 aware; `s.length` counts bytes).
-- `static fn format(s: string, args: Array<any>) -> string` — `s` with "{0}", "{1}", ... replaced by `args` ("{0} is {1}" with ["x", 3] is "x is 3").
+- `static fn format(s: string, args: Array<any>) -> string` — `s` with "{0}", "{1}", ... replaced by `args` ("{0} is {1}" with ["x", 3] is "x is 3"). Only the placeholders in `s` itself are: a "{1}" inside an argument stays as it is, as does one with no argument.
 
 <!-- api:end -->

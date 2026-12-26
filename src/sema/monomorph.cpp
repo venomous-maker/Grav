@@ -595,7 +595,12 @@ std::string Mono::instantiateStruct(const std::string &name, const std::vector<T
     knownTypes_[inst] = true;
     program_.generics.instances[inst] = {name, args};
 
-    StructDecl *tpl = structTpl_[name];
+    auto found = structTpl_.find(name);
+    if (found == structTpl_.end() || !found->second) {
+        error(line, col, "unknown generic struct '" + name + "'");
+        return name;
+    }
+    StructDecl *tpl = found->second;
     NsScope nsScope(currentNs_, nsOf(tpl->fqName)); // names in the template are its own
     if (tpl->typeParams.size() != args.size()) {
         error(line, col, "generic struct '" + name + "' expects " +
@@ -915,7 +920,13 @@ void Mono::walkExpr(Expr *e, const Subst &subst) {
         for (auto &a : x->typeArgs) { rewriteType(a, subst, e->line, e->col); qualifyArg(a); }
         if (!x->typeArgs.empty()) {
             std::string fq = findTpl(x->typeName, structTpl_);
-            x->typeName = instantiateStruct(fq.empty() ? x->typeName : fq, x->typeArgs, e->line, e->col);
+            if (!fq.empty())
+                x->typeName = instantiateStruct(fq, x->typeArgs, e->line, e->col);
+            else if (!findTpl(x->typeName, classTpl_).empty())
+                error(e->line, e->col, "'" + x->typeName + "' is a generic class, not a struct: create one with new " +
+                                           x->typeName + "<...>(...)");
+            else
+                error(e->line, e->col, "unknown generic struct '" + x->typeName + "'");
             x->typeArgs.clear();
         }
         for (auto &f : x->fields) walkExpr(f.value.get(), subst);

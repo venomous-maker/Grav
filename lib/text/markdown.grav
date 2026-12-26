@@ -93,7 +93,12 @@ namespace std.text {
                     while (level < t.length && t[level] as int == 35) { level += 1; }
                     {
                         let text = Str.trim(t[level..]);
-                        while (Str.endsWith(text, "#")) { text = Str.trimEnd(text[..text.length - 1]); }
+                        let end = text.length;     // (closing #s, and spaces among them, dropped)
+                        while (end > 0 && text[end - 1] as int == 35) {
+                            end -= 1;
+                            while (end > 0 && (text[end - 1] as int == 32 || (text[end - 1] as int >= 9 && text[end - 1] as int <= 13))) { end -= 1; }
+                        }
+                        text = text[..end];
                         sb.append("<h${level}>").append(self.inline(text)).append("</h${level}>\n");
                         i += 1;
                         continue;
@@ -314,6 +319,7 @@ namespace std.text {
             let sb = new StringBuilder();
             let gtAt = 0;
             let ltAt = 0;
+            let ticksAt: Array<int>? = null;     // (see tickRuns; made when a run first finds no other to close it)
             let n = text.length;
             let i = 0;
             while (i < n) {
@@ -324,13 +330,29 @@ namespace std.text {
                 if (c == 96) {
                     let ticks = 0;
                     while (i + ticks < n && text[i + ticks] as int == 96) { ticks += 1; }
-                    let fence = Str.repeat("`", ticks);
-                    let close = Str.indexFrom(text, fence, i + ticks);
-                    if (close > 0) {
-                        sb.append("<code>").append(MarkdownRenderer.escText(Str.trim(text[i + ticks..close]))).append("</code>");
-                        i = close + ticks;
-                        continue;
+                    let close = -1;
+                    if (ticksAt == null) {
+                        close = Str.indexFrom(text, text[i..i + ticks], i + ticks);
+                        if (close < 0) { ticksAt = MarkdownRenderer.tickRuns(text, i + ticks); }
                     }
+                    if (close < 0) {
+                        // Only as many of these backticks as the longest run further on has can
+                        // open a code span; the ones before them are text. (Trying each length in
+                        // turn, down from this run's, cost the square of a long run, issue #163.)
+                        let runs = ticksAt!;
+                        while (!runs.isEmpty() && runs[runs.size() - 2] < i + ticks) { runs.pop(); runs.pop(); }
+                        let most = runs.isEmpty() ? 0 : runs[runs.size() - 1];
+                        if (most < ticks) {
+                            sb.append(text[i..i + ticks - most]);
+                            i += ticks - most;
+                            ticks = most;
+                        }
+                        if (ticks == 0) { continue; }
+                        close = Str.indexFrom(text, text[i..i + ticks], i + ticks);
+                    }
+                    sb.append("<code>").append(MarkdownRenderer.escText(Str.trim(text[i + ticks..close]))).append("</code>");
+                    i = close + ticks;
+                    continue;
                 }
                 // image / link
                 if (c == 33 && i + 1 < n && text[i + 1] as int == 91) {
@@ -404,6 +426,21 @@ namespace std.text {
                 i += 1;
             }
             return sb.toString();
+        }
+        // The runs of backticks in `text` from `from` on that are longer than every run after
+        // them, as start, length pairs from the last to the first: the last pair that starts at
+        // or after a place is the longest run from there on.
+        private static fn tickRuns(text: string, from: int) -> Array<int> {
+            let out = new Array<int>();
+            let most = 0;
+            let j = text.length - 1;
+            while (j >= from) {
+                if (text[j] as int != 96) { j -= 1; continue; }
+                let end = j;
+                while (j >= from && text[j] as int == 96) { j -= 1; }
+                if (end - j > most) { most = end - j; out.push(j + 1); out.push(most); }
+            }
+            return out;
         }
         private fn isWordChar(c: int) -> bool { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122); }
         // (it looks at most 10 bytes past the &: searching on for a ; made a run of

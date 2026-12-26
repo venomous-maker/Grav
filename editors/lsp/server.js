@@ -45,12 +45,31 @@ process.stdin.on("data", (chunk) => {
     buffer = buffer.slice(start + len);
     let msg;
     try { msg = JSON.parse(body); } catch (e) { log("parse error: " + e); continue; }
-    try { handle(msg); } catch (e) {
-      log("error handling " + msg.method + ": " + (e && e.stack || e));
-      if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(e) } });
-    }
+    if (msg.method === "$/cancelRequest") cancel(msg.params && msg.params.id);
+    else if (waiting.push(msg) === 1) setImmediate(next);
   }
 });
+
+// Messages are handled in order, one a turn of the event loop, so that what has arrived
+// meanwhile is read first: a request the client has given up on (a highlight for where
+// the caret no longer is) is then dropped, not answered.
+const waiting = [];
+function next() {
+  const msg = waiting[0];
+  try { handle(msg); } catch (e) {
+    log("error handling " + msg.method + ": " + (e && e.stack || e));
+    if (msg.id !== undefined) send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: String(e) } });
+  }
+  waiting.shift();
+  if (waiting.length) setImmediate(next);
+}
+function cancel(id) {
+  const i = id === undefined || id === null ? -1 : waiting.findIndex((m) => m.method && m.id === id);
+  if (i < 0) return;
+  // (the first may have its turn set already: it stays, as a message with nothing to do)
+  if (i === 0) waiting[0] = {}; else waiting.splice(i, 1);
+  send({ jsonrpc: "2.0", id, error: { code: -32800, message: "cancelled" } });
+}
 
 function send(msg) {
   const payload = Buffer.from(JSON.stringify(msg), "utf8");
@@ -203,8 +222,7 @@ function handle(msg) {
     }
     case "textDocument/documentHighlight": {
       const file = uriToPath(params.textDocument.uri);
-      return reply(id, ws.references(file, params.position, false)
-        .filter((r) => path.resolve(r.file) === path.resolve(file)).map((r) => ({ range: r.range, kind: 1 })));
+      return reply(id, ws.highlights(file, params.position).map((range) => ({ range, kind: 1 })));
     }
     case "textDocument/codeAction": {
       const only = params.context && params.context.only;

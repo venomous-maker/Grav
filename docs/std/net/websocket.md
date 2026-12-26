@@ -50,7 +50,11 @@ closed: true, code 4000, reason: see you
   cannot hold up a sender. Both are 0 (never) on a client's side. Send to many
   peers outside any lock, and drop the ones whose send fails, as the chat room in
   `examples/20_networking.grav` does.
-  Fragmented messages are reassembled; `maxMessageBytes` limits their size.
+- **A full server** (`HttpServer.maxUpgrades`) closes the WebSocket whose client has
+  sent no message for longest to make room for a new one. Pings and pongs do not
+  count, so a client that only listens may be the one closed: have it send a message
+  now and then, or raise `maxUpgrades`.
+- Fragmented messages are reassembled; `maxMessageBytes` limits their size.
 - `close(code, reason)` performs the closing handshake; `closeCode` and
   `closeReason` hold what the other side sent.
 - `wss://` URLs use TLS; `WebSocket.connect(url, timeoutMs, ctx)` takes a

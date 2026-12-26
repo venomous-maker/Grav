@@ -27,6 +27,7 @@ static std::string byteStringTable() {
 
 void CodeGen::emitFaultSupport() {
     typedefs_ += R"C(#include <signal.h>
+#include <ucontext.h>
 #include <sys/resource.h>
 #include <sys/mman.h>
 static GRAV_COLD GRAV_NORETURN void grav_fault_index_of(const char* what, long long i, long long n);
@@ -231,8 +232,31 @@ static _Thread_local void* grav_taltstack = 0;
 static struct sigaction grav_prev_fault[3];   /* SIGSEGV, SIGBUS, SIGFPE */
 static int grav_fault_slot(int sig) { return sig == SIGSEGV ? 0 : sig == SIGBUS ? 1 : 2; }
 #endif
-static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
+/* The program's own machine code (from the linker; 0 where it gives none). A
+   stack overflow can strike inside the C library too, in malloc holding its
+   lock: unwinding from there would free memory and wait on that lock forever. */
+extern char __executable_start[] __attribute__((weak));
+extern char etext[] __attribute__((weak));
+static int grav_fault_in_libc(void* ctx) {
+#if defined(__linux__) && (defined(__x86_64__) || defined(__aarch64__))
+    if (!ctx || !__executable_start || !etext) return 0;
+    const ucontext_t* uc = (const ucontext_t*)ctx;
+#if defined(__x86_64__)
+#ifdef REG_RIP
+    char* pc = (char*)uc->uc_mcontext.gregs[REG_RIP];
+#else
+    char* pc = (char*)uc->uc_mcontext.gregs[16];   /* REG_RIP, without _GNU_SOURCE */
+#endif
+#else
+    char* pc = (char*)uc->uc_mcontext.pc;
+#endif
+    return pc < __executable_start || pc >= etext;
+#else
     (void)ctx;
+    return 0;
+#endif
+}
+static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     char* addr = (char*)si->si_addr;
     const char* what;
     if (sig == SIGFPE) what = "arithmetic fault";
@@ -242,6 +266,8 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     else if (grav_tstack_lo && addr < grav_tstack_hi && addr + (1 << 20) > grav_tstack_lo)
         what = "stack overflow (is a recursion missing its base case?)";
     else what = "invalid memory access";
+    /* (inside the C library: reported, and the program ends, as below) */
+    int grav_in_libc = what[0] == 's' && grav_fault_in_libc(ctx);
 #ifdef GRAV_SANITIZED
     if (sig != SIGSEGV || what[0] == 'i') {
         struct sigaction* prev = &grav_prev_fault[grav_fault_slot(sig)];
@@ -255,7 +281,7 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
        access means memory is already damaged (the fault may even be inside
        malloc, holding its lock): unwinding would free memory and could hang, so
        it is reported and the program ends here, tests and recovery regions too. */
-    if ((grav_recovery_active() || grav_testing) && sig != SIGBUS && what[0] != 'i') {
+    if ((grav_recovery_active() || grav_testing) && sig != SIGBUS && what[0] != 'i' && !grav_in_libc) {
         /* The panic jumps out of the handler, and the signal must not stay blocked
            (a sanitizer's wrapper handler may not have been installed SA_NODEFER). */
         sigset_t grav_set;
@@ -275,6 +301,12 @@ static void grav_on_fault(int sig, siginfo_t* si, void* ctx) {
     if (grav_nframes > 24) fprintf(stderr, "    ... %d calls deep\n", grav_nframes);
 #endif
     _exit(1);
+}
+/* The headroom check's floor (see grav_enter): 1/8 of the stack, at most 256 KB. */
+static void grav_set_stack_floor(char* lo, size_t size) {
+    if (!lo || size < (64u << 10)) return;
+    size_t room = size / 8 < (256u << 10) ? size / 8 : (256u << 10);
+    grav_stack_floor = lo + room;
 }
 #if defined(__linux__) && !defined(__APPLE__)
 extern int pthread_getattr_np(pthread_t, pthread_attr_t*);
@@ -304,6 +336,7 @@ static void grav_thread_faults(void) {
         pthread_attr_destroy(&a);
     }
 #endif
+    grav_set_stack_floor(grav_tstack_lo, (size_t)(grav_tstack_hi - grav_tstack_lo));
 }
 /* A thread ending: its signal stack goes. */
 static void grav_thread_faults_end(void) {
@@ -328,6 +361,8 @@ static void grav_install_faults(void) {
     grav_stack_top = &here;
     struct rlimit rl;
     grav_stack_size = getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY ? (size_t)rl.rlim_cur : (8u << 20);
+    if (getrlimit(RLIMIT_STACK, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY)   /* (unlimited: no floor) */
+        grav_set_stack_floor(grav_stack_top - grav_stack_size + (64u << 10), grav_stack_size - (64u << 10));
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_sigaction = grav_on_fault;

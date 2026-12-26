@@ -475,7 +475,11 @@ disconnect second
 ```
 
 Because destruction happens at a predictable moment, a destructor is a good place
-to close files, sockets and other resources. [Memory](15-memory.md) explains
+to close files, sockets and other resources. A destructor that stores `self`
+somewhere (a pool, a registry) or captures it in a closure keeps the object's
+memory alive, so nothing dangles, but the object it keeps has had its fields
+released: it cannot be brought back into use. To reuse objects, hand them back
+to the pool before the last reference goes, not from the destructor. [Memory](15-memory.md) explains
 reference counting in detail, including what happens with objects that refer to
 each other.
 

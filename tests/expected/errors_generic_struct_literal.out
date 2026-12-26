@@ -1,0 +1,10 @@
+gravc: tests/errors/generic_struct_literal.grav:7:13: generic error: unknown generic struct 'Nope'
+        let b = Nope<string>{f: 2}
+                ^
+gravc: tests/errors/generic_struct_literal.grav:8:13: generic error: unknown generic struct 'Plain'
+        let c = Plain<int>{f: 1}
+                ^
+gravc: tests/errors/generic_struct_literal.grav:9:13: generic error: 'Holder' is a generic class, not a struct: create one with new Holder<...>(...)
+        let d = Holder<string>{f: 2}
+                ^
+gravc: 3 error(s); aborting

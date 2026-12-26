@@ -642,13 +642,34 @@ void CodeGen::emitTypeInfos() {
             vtables_ += "static const GravItab " + itabs + "[" + std::to_string(nitabs) + "];\n";
         }
         std::string memBytes = emitMemBytes(fq);
+        // What `free(obj)` (or a destructor that kept `self`) does once the
+        // destructor ran: zero the raw pointers, or, for a container with an
+        // __emptied hook, every field, then let the hook make it a new empty one.
+        std::string cleared = "0", reusable = "0";
+        std::string hook = reg_->findMethodImpl(fq, "__emptied");
+        if (auto fs = collectFields(fq); !fs.empty()) {
+            std::string S = structName(fq), body;
+            if (!hook.empty()) {
+                std::string off = "offsetof(" + S + ", " + memberCName(fs[0].name) + ")";
+                body = "    memset((char*)o + " + off + ", 0, sizeof(" + S + ") - " + off + ");\n    " +
+                       methodCName(hook, "__emptied") + "((" + structName(hook) + "*)o);\n";
+                reusable = "1";
+            } else
+                for (const auto &f : fs)
+                    if (f.type.kind == TypeRef::Kind::Pointer)
+                        body += "    ((" + S + "*)o)->" + memberCName(f.name) + " = 0;\n";
+            if (!body.empty()) {
+                cleared = mangle(fq) + "__cleared";
+                vtables_ += "static void " + cleared + "(void* o) {\n" + body + "}\n";
+            }
+        }
         std::string meta = emitReflection(fq);
         if (meta != "0") reflectedTypes += "&" + mangle(fq) + "_typeinfo, ";
         vtables_ += "static const GravTypeInfo " + mangle(fq) +
                     "_typeinfo = { \"" + fq + "\", " + base + ", " + extra + ", " +
                     std::to_string(nextra) + ", " + drop + ", " + strHook + ", " + eqHook + ", " +
                     mangle(fq) + "__arc_fields, " + visit + ", " + itabs + ", " + std::to_string(nitabs) + ", " +
-                    meta + ", " + memBytes + " };\n";
+                    meta + ", " + memBytes + ", " + cleared + ", " + reusable + " };\n";
     };
     for (const auto &declPtr : program_->decls) {
         if (auto *c = as<const ClassDecl>(declPtr.get())) emit(c->fqName);

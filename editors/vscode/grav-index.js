@@ -641,7 +641,7 @@ function parseFile(text) {
   }
   for (const s of symbols) if (!s.local && [KIND.Class, KIND.Struct, KIND.Interface, KIND.Enum].includes(s.kind))
     s.members = (byContainer.get(s.name) || []).filter((x) => x.namespace === (s.memberNs ?? s.namespace));
-  return { symbols, imports, uses };
+  return { symbols, imports, uses, lineCount: lines.length };
 
   function addParams(owner, params, line, rawLine, at) {
     for (const p of params) {
@@ -791,11 +791,17 @@ function inferType(init) {
 // ---------------------------------------------------------------------------
 // (the last text split, since references asks once per occurrence in a file)
 let lastWordText = null, lastWordLines = null;
-function wordAtPosition(text, position) {
+function linesOf(text) {
   if (text !== lastWordText) { lastWordText = text; lastWordLines = splitLines(text); }
-  const line = lastWordLines[position.line];
+  return lastWordLines;
+}
+function wordAtPosition(text, position) {
+  const line = linesOf(text)[position.line];
   if (line === undefined) return null;
-  const isWord = (c) => c && /[A-Za-z0-9_]/.test(c);
+  const isWord = (c) => {
+    const k = c ? c.charCodeAt(0) : 0;
+    return (k >= 97 && k <= 122) || (k >= 65 && k <= 90) || (k >= 48 && k <= 57) || k === 95;
+  };
   let start = position.character, end = position.character;
   if (!isWord(line[start]) && start > 0 && isWord(line[start - 1])) start--;
   if (!isWord(line[start])) return null;
@@ -813,6 +819,73 @@ function wordAtPosition(text, position) {
     q = s;
   }
   return { word: line.slice(start, end), qualifier, range: range(position.line, start, end - start) };
+}
+
+// ---------------------------------------------------------------------------
+// Lookups in one parsed file (made when first asked for, kept with its info):
+// finding a name's uses asks these once per use, so none may walk the whole file.
+// ---------------------------------------------------------------------------
+const TYPE_KINDS = [KIND.Class, KIND.Struct, KIND.Enum, KIND.Interface];
+const NONE = [];
+function groupBy(list, key) {
+  const m = new Map();
+  for (const x of list) { const k = key(x), l = m.get(k); if (l) l.push(x); else m.set(k, [x]); }
+  return m;
+}
+// The file's symbols called `name`, in order.
+function named(info, name) {
+  if (!info.byName) info.byName = groupBy(info.symbols, (s) => s.name);
+  return info.byName.get(name) || NONE;
+}
+// The symbols declared on a line, in order.
+function onLine(info, line) {
+  if (!info.byLine) info.byLine = groupBy(info.symbols, (s) => s.line);
+  return info.byLine.get(line) || NONE;
+}
+// The extension methods the file declares.
+function extensionsIn(info) { return info.extensions || (info.extensions = info.symbols.filter((s) => s.extends)); }
+// For each line of the file, the last of `spans` (symbols, in order) it is inside, or
+// null: the last span is painted first, and each line only once.
+function paint(spans, lines) {
+  const at = new Array(lines).fill(null), next = Int32Array.from({ length: lines + 1 }, (_, i) => i);
+  const free = (i) => { while (next[i] !== i) { next[i] = next[next[i]]; i = next[i]; } return i; };
+  for (let k = spans.length - 1; k >= 0; k--) {
+    const s = spans[k], end = s.endLine === undefined ? lines - 1 : Math.min(s.endLine, lines - 1);
+    for (let i = free(Math.min(s.line, lines)); i <= end; i = free(i + 1)) { at[i] = s; next[i] = i + 1; }
+  }
+  return at;
+}
+// The function whose locals a line sees, and the type it is inside (null: none).
+function ownerAt(info, line) {
+  if (!info.owners) info.owners = paint(info.symbols.filter((s) => s.children), info.lineCount);
+  return info.owners[Math.min(line, info.owners.length - 1)] || null;
+}
+function classAt(info, line) {
+  if (!info.classes) info.classes = paint(info.symbols.filter((s) => TYPE_KINDS.includes(s.kind) && !s.local), info.lineCount);
+  return info.classes[Math.min(line, info.classes.length - 1)] || null;
+}
+// A function's locals, in order.
+function localsOf(info, owner) {
+  if (!info.localsOf) info.localsOf = groupBy(info.symbols.filter((s) => s.local), (s) => s.local);
+  return info.localsOf.get(owner) || NONE;
+}
+// The local called `name` that a line sees: the last one its function declares by then.
+function localNamed(info, line, name) {
+  const owner = ownerAt(info, line);
+  if (!owner) return null;
+  if (!info.locals) info.locals = new Map();
+  let names = info.locals.get(owner);
+  if (!names) info.locals.set(owner, names = { of: groupBy(localsOf(info, owner).map((sym, order) => ({ sym, order })), (x) => x.sym.name), found: new Map() });
+  let l = names.found.get(name);
+  if (!l) {                                             // [line, symbol] by line, each with the last symbol so far
+    let best = null;
+    l = [...(names.of.get(name) || NONE)].sort((a, b) => a.sym.line - b.sym.line || a.order - b.order)
+      .map((x) => { if (!best || x.order > best.order) best = x; return [x.sym.line, best.sym]; });
+    names.found.set(name, l);
+  }
+  let lo = 0, hi = l.length;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (l[mid][0] <= line) lo = mid + 1; else hi = mid; }
+  return lo ? l[lo - 1][1] : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -837,9 +910,10 @@ function extensionFits(sym, recvArgs) {
 
 class Workspace {
   // The entry points editors call; each runs in a snapshot (see snapshot()).
-  static QUERIES = ["definition", "references", "hover", "completion", "signature", "outline", "workspaceSymbols",
+  static QUERIES = ["definition", "references", "highlights", "hover", "completion", "signature", "outline", "workspaceSymbols",
                     "prepareRename", "rename", "inlayHints", "organizeImports", "declarationAt", "symbolsNamed"];
   static TREE_TTL_MS = 5000;
+  static HIGHLIGHT_MS = 1500;
   // opts: { root, compiler, log }
   constructor(opts = {}) {
     this.root = opts.root || null;
@@ -865,7 +939,8 @@ class Workspace {
   // (a definition or an inlay hint asks thousands of times). Nested queries share it.
   snapshot(fn) {
     if (this.snap) return fn();
-    this.snap = { text: new Map(), exists: new Map(), project: new Map(), resolve: new Map(), reach: new Map(), chosen: null, tree: null };
+    this.snap = { text: new Map(), exists: new Map(), project: new Map(), resolve: new Map(), reach: new Map(), reachSet: new Map(),
+                  order: new Map(), members: new Map(), defs: new Map(), declared: new Map(), chosen: null, tree: null };
     try { return fn(); } finally { this.snap = null; }
   }
   exists(p) {
@@ -1179,26 +1254,27 @@ class Workspace {
 
   // Files searched for a name used in `file`: what it imports first, then the workspace.
   searchOrder(file) {
-    const r = this.reachable(file);
-    const set = new Set(r);
-    return [...r, ...this.workspaceFiles().filter((f) => !set.has(path.resolve(f)))];
+    const m = this.snap && this.snap.order, p = path.resolve(file);
+    if (m && m.has(p)) return m.get(p);
+    const set = this.reachableSet(file);
+    const out = [...this.reachable(file), ...this.workspaceFiles().filter((f) => !set.has(path.resolve(f)))];
+    if (m) m.set(p, out);
+    return out;
+  }
+  reachableSet(file) {
+    const m = this.snap && this.snap.reachSet, p = path.resolve(file);
+    if (m && m.has(p)) return m.get(p);
+    const out = new Set(this.reachable(file).map((f) => path.resolve(f)));
+    if (m) m.set(p, out);
+    return out;
   }
 
   // ---- queries ----
   // `files`: where to look (default: what `file` imports, then the workspace). The
   // result's `qualified` says the qualifier picked them (false: it matched none).
   symbolsNamed(file, name, qualifier, files) {
-    const out = [];
+    const out = this.declared(file, name, files || this.searchOrder(file)).slice();
     out.qualified = !qualifier;
-    for (const f of files || this.searchOrder(file)) {
-      const info = this.info(f);
-      if (!info) continue;
-      for (const s of info.symbols) {
-        if (s.name !== name) continue;
-        if (s.local && path.resolve(f) !== path.resolve(file)) continue;
-        out.push({ file: f, sym: s });
-      }
-    }
     if (qualifier) { // prefer those whose namespace/container matches the qualifier's last part
       const last = qualifier.split(".").pop();
       const q = out.filter((x) => x.sym.container === last || (x.sym.namespace || "").split(".").pop() === last ||
@@ -1208,38 +1284,66 @@ class Workspace {
     return out;
   }
 
+  // Every declaration of `name` in `files` (a list the snapshot keeps: searchOrder's or
+  // reachable's), without other files' locals: looked up once a query for each name.
+  declared(file, name, files) {
+    const lists = this.snap && this.snap.declared, here = path.resolve(file);
+    let m = lists && lists.get(files);
+    if (!m) {
+      m = { infos: files.map((f) => ({ f, info: this.info(f), own: path.resolve(f) === here })).filter((x) => x.info), names: new Map() };
+      if (lists) lists.set(files, m);
+    }
+    let out = m.names.get(name);
+    if (out) return out;
+    m.names.set(name, out = []);
+    for (const { f, info, own } of m.infos)
+      for (const s of named(info, name)) if (own || !s.local) out.push({ file: f, sym: s });
+    return out;
+  }
+
   // Locals visible at a position: those declared above it in the enclosing function.
   localsAt(file, pos) {
     const info = this.info(file);
     if (!info) return [];
-    const owners = info.symbols.filter((s) => s.children && s.line <= pos.line && (s.endLine === undefined || s.endLine >= pos.line));
-    const owner = owners[owners.length - 1];
-    return info.symbols.filter((s) => s.local && s.local === owner && s.line <= pos.line);
+    const owner = ownerAt(info, pos.line);
+    return owner ? localsOf(info, owner).filter((s) => s.line <= pos.line) : [];
   }
 
   definition(file, pos) {
     const text = this.text(file) || "";
-    const line = splitLines(text)[pos.line] || "";
     // on an import string: open the module
     const info = this.info(file);
-    for (const imp of (info ? info.imports : [])) {
-      if (imp.line === pos.line && pos.character >= imp.specRange.start.character - 1 && pos.character <= imp.specRange.end.character + 1) {
+    if (info && !info.importsAt) info.importsAt = groupBy(info.imports, (imp) => imp.line);
+    for (const imp of (info && info.importsAt.get(pos.line)) || NONE) {
+      if (pos.character >= imp.specRange.start.character - 1 && pos.character <= imp.specRange.end.character + 1) {
         const r = this.resolveImport(file, imp.spec);
         return r ? [{ file: r, range: range(0, 0, 0) }] : [];
       }
     }
     const w = wordAtPosition(text, pos);
     if (!w) return [];
-    if (!w.qualifier) {
-      const locals = this.localsAt(file, pos).filter((s) => s.name === w.word);
-      if (locals.length) return [{ file, range: locals[locals.length - 1].range }];
-    } else if (w.qualifier === "self" || w.qualifier.startsWith("self.")) {
+    // The rest depends on the position only through the local its first name is and the
+    // type it is inside, so one answer serves every use alike in this query (a file may
+    // hold a hundred thousand `xs.push(1)`).
+    const local = info && localNamed(info, pos.line, w.qualifier ? w.qualifier.split(".")[0] : w.word);
+    if (!w.qualifier && local) return [{ file, range: local.range }];
+    const cls = info && classAt(info, pos.line), at = (s) => (s ? s.line + ":" + s.ch : "");
+    const key = [path.resolve(file), w.qualifier, w.word, at(local), at(cls)].join("\0");
+    const known = this.snap.defs.get(key);
+    if (known) return known;
+    const found = this.definitionOf(file, pos, w, info);
+    this.snap.defs.set(key, found);
+    return found;
+  }
+  // definition() of the name `w`, which is no local.
+  definitionOf(file, pos, w, info) {
+    if (w.qualifier === "self" || w.qualifier.startsWith("self.")) {
       const cls = this.enclosingClass(file, pos);
       if (cls) {
         const m = this.membersOf(file, cls.name).filter((x) => x.sym.name === w.word);
         if (m.length) return m.map((x) => ({ file: x.file, range: x.sym.range }));
       }
-    } else {
+    } else if (w.qualifier) {
       const t = this.typeOfExpr(file, pos, w.qualifier);
       if (t) {
         const m = this.membersOf(file, t).filter((x) => x.sym.name === w.word);
@@ -1267,7 +1371,6 @@ class Workspace {
     let near = this.symbolsNamed(file, name, qualifier, this.reachable(file));
     let found = (near.length && near.qualified ? near : this.symbolsNamed(file, name, qualifier)).filter((x) => !x.sym.isParam);
     found = this.rank(file, found, qualifier);
-    void line;
     return found.map((x) => ({ file: x.file, range: x.sym.range }));
   }
 
@@ -1278,7 +1381,7 @@ class Workspace {
   // `Pool` wins over std's), as the compiler resolves them.
   rank(file, found, qualifier) {
     if (found.length < 2) return found;
-    const reach = new Set(this.reachable(file).map((f) => path.resolve(f)));
+    const reach = this.reachableSet(file);
     let r = found.filter((x) => reach.has(path.resolve(x.file)));
     if (!r.length) r = found;
     if (qualifier) {
@@ -1300,9 +1403,7 @@ class Workspace {
   enclosingClass(file, pos) {
     const info = this.info(file);
     if (!info) return null;
-    const cands = info.symbols.filter((s) => [KIND.Class, KIND.Struct, KIND.Enum, KIND.Interface].includes(s.kind) && !s.local &&
-      s.line <= pos.line && (s.endLine === undefined || s.endLine >= pos.line));
-    return cands[cands.length - 1] || null;
+    return classAt(info, pos.line);
   }
 
   // Members of a type (and its bases), by type name.
@@ -1320,7 +1421,14 @@ class Workspace {
     return { name, qualifier };
   }
 
-  membersOf(file, typeName, seen = new Set()) {
+  membersOf(file, typeName, seen) {
+    if (seen || !this.snap) return this.membersOfNow(file, typeName, seen || new Set());
+    const key = path.resolve(file) + "\0" + typeName;
+    let out = this.snap.members.get(key);
+    if (!out) this.snap.members.set(key, out = this.membersOfNow(file, typeName, new Set()));
+    return out;
+  }
+  membersOfNow(file, typeName, seen) {
     let base = String(typeName).replace(/<.*$/, "").replace(/\?$/, "").trim();
     let short = base.split(".").pop();
     let qual = base.includes(".") ? base.slice(0, base.lastIndexOf(".")) : "";
@@ -1345,8 +1453,8 @@ class Workspace {
     const recvArgs = typeArgsOf(typeName);
     for (const f of this.searchOrder(file)) {
       const info = this.info(f);
-      for (const s of (info && info.symbols) || [])
-        if (s.extends && s.extends.replace(/<.*$/, "").split(".").pop() === short && extensionFits(s, recvArgs) &&
+      for (const s of info ? extensionsIn(info) : NONE)
+        if (s.extends.replace(/<.*$/, "").split(".").pop() === short && extensionFits(s, recvArgs) &&
             !out.some((o) => o.sym.name === s.name))
           out.push({ file: f, sym: s });
     }
@@ -1385,7 +1493,7 @@ class Workspace {
       const c = this.enclosingClass(file, pos);
       type = c && c.base ? c.base : "";
     } else {
-      const local = this.localsAt(file, pos).filter((s) => s.name === first).pop();
+      const here = this.info(file), local = here && localNamed(here, pos.line, first);
       if (local) type = this.localType(file, local, depth);
       else {
         const decl = this.symbolsNamed(file, first).find((x) => [KIND.Class, KIND.Struct, KIND.Enum, KIND.Interface, KIND.Namespace].includes(x.sym.kind));
@@ -1452,7 +1560,7 @@ class Workspace {
   // what the source says or suggests ("" when unknown).
   localType(file, sym, depth = 0) {
     const known = this.types.get(path.resolve(file));
-    const line = known && splitLines(this.text(file) || "")[sym.line];
+    const line = known && linesOf(this.text(file) || "")[sym.line];
     const t = line !== undefined && known && known.get(sym.name + "\0" + line.trim());
     if (t) return t;
     if (depth > 4) return "";
@@ -2089,12 +2197,12 @@ class Workspace {
     const info = this.info(file);
     const w = wordAtPosition(this.text(file) || "", pos);
     if (!info || !w) return null;
-    const own = info.symbols.find((s) => s.line === pos.line && s.name === w.word && pos.character >= s.ch && pos.character <= s.ch + s.name.length);
+    const own = onLine(info, pos.line).find((s) => s.name === w.word && pos.character >= s.ch && pos.character <= s.ch + s.name.length);
     if (own) return { file: path.resolve(file), line: own.line, ch: own.ch, sym: own };
     const d = this.definition(file, pos)[0];
     if (!d) return null;
     const di = this.info(d.file);
-    const sym = di && di.symbols.find((s) => s.line === d.range.start.line && s.ch === d.range.start.character);
+    const sym = di && onLine(di, d.range.start.line).find((s) => s.ch === d.range.start.character);
     return sym ? { file: path.resolve(d.file), line: sym.line, ch: sym.ch, sym } : null;
   }
 
@@ -2102,24 +2210,28 @@ class Workspace {
   // strings and comments) whose definition is the same declaration, so a local
   // is found only in its function and a member only on its type (when the
   // receiver's type is known). Without a declaration, every occurrence of the word.
-  references(file, pos, includeLibrary) {
+  // `only`: look in this file alone, and for at most HIGHLIGHT_MS.
+  references(file, pos, includeLibrary, only) {
+    const until = only ? Date.now() + Workspace.HIGHLIGHT_MS : Infinity;
     const w = wordAtPosition(this.text(file) || "", pos);
     if (!w) return [];
     const re = new RegExp(`(?<![A-Za-z0-9_])${w.word.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![A-Za-z0-9_])`, "g");
     {
       const target = this.declarationAt(file, pos);
       const same = (d) => d && path.resolve(d.file) === target.file && d.range.start.line === target.line && d.range.start.character === target.ch;
-      let files = [...new Set([...this.workspaceFiles(), ...this.reachable(file)].map((f) => path.resolve(f)))];
-      if (target && target.sym.local) files = [target.file];          // a local: only its own file
+      const files = target && target.sym.local ? [target.file]          // a local: only its own file
+        : only ? [path.resolve(only)]
+        : [...new Set([...this.workspaceFiles(), ...this.reachable(file)].map((f) => path.resolve(f)))];
       const out = [];
       for (const f of files) {
         if (!includeLibrary && this.isLibrary(f) && f !== path.resolve(file) && !(target && target.file === f)) continue;
         const text = this.text(f);
-        if (text == null) continue;
+        if (text == null || !text.includes(w.word)) continue;
         const lines = splitLines(mask(text));
         const from = target && target.sym.local ? target.sym.local.line : 0;
         const to = target && target.sym.local ? (target.sym.local.endLine ?? lines.length) : lines.length;
         for (let i = from; i <= Math.min(to, lines.length - 1); i++) {
+          if (only && Date.now() > until) return out;
           let m;
           while ((m = re.exec(lines[i])) !== null) {
             const at = { line: i, character: m.index };
@@ -2136,6 +2248,14 @@ class Workspace {
       }
       return out;
     }
+  }
+
+  // The uses of the name at a position in its own file: [range]. An editor asks each time
+  // the caret rests on a word, so past HIGHLIGHT_MS it is given those found by then
+  // (references and rename always get every one).
+  highlights(file, pos) {
+    const f = path.resolve(file);
+    return this.references(file, pos, false, f).filter((r) => path.resolve(r.file) === f).map((r) => r.range);
   }
 
   // Can the name at a position be renamed? { range, placeholder } or { error }.

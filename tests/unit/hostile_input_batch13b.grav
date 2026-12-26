@@ -1,0 +1,243 @@
+// Files, text and numbers from outside: glob patterns, copies onto the source, trees deeper
+// than the descriptor limit, format templates, versions, BigInts, Markdown and regexes
+// (issues #147, #150, #153, #155, #156, #161, #162, #163 and #164).
+import "std"
+import "std/types"
+
+%{
+#include <sys/resource.h>
+%}
+
+// How long f takes, in milliseconds.
+fn took(f: fn()) -> long {
+    let t = Time.monotonicMs()
+    f()
+    return Time.monotonicMs() - t
+}
+
+// f throws an Exception.
+fn assertRefused(f: fn()) {
+    let threw = false
+    try { f() } catch (e: Exception) { threw = true }
+    assert(threw)
+}
+
+fn folder(name: string) -> string {
+    let d = Dir.temp() + "/grav-13b-" + name + "-" + Hash.randomToken(6)
+    Dir.create(d)
+    return d
+}
+
+test "Dir.glob reads each directory once, however many ** the pattern has (issue #147)" {
+    let top = folder("glob")
+    let dir = top + Str.repeat("/up", 10)      // (nine ".." stay inside top)
+    let deep = dir + Str.repeat("/d", 20)
+    Dir.create(deep)
+    new File(deep + "/f.txt").write("x")
+    let ms = took(fn() {
+        assertEq(Str.join(Dir.glob(dir + "/" + Str.repeat("**/", 9) + "*.txt"), " "), deep + "/f.txt")
+        assertEq(Str.join(Dir.glob(dir + "/" + Str.repeat("**/d/", 9) + "*.txt"), " "), deep + "/f.txt")
+        assertEq(Str.join(Dir.glob(dir + "/" + Str.repeat("**/*/", 9) + "*.txt"), " "), deep + "/f.txt")
+        assertEq(Dir.glob(dir + "/" + Str.repeat("**/../", 9) + "nope").size(), 0)
+        assertEq(Dir.glob(dir + "/" + Str.repeat("**/d/../", 9) + "nope").size(), 0)
+    })
+    assert(ms < 3000, "${ms} ms")
+    Dir.removeAll(top)
+}
+
+test "Dir.glob finds what it did: names, hidden files, links, literals and .." {
+    let dir = folder("names")
+    for (d in ["a/b/c", "a/.h/b", "x/b"]) { Dir.create(dir + "/" + d) }
+    for (f in ["top.txt", "a/one.txt", "a/b/two.txt", "a/b/c/three.txt", "a/.h/b/four.txt", "a/.five.txt", "x/b/six.txt"]) { new File(dir + "/" + f).write("x") }
+    assert(Path.symlink("../a/b", dir + "/x/link"))
+    assert(Path.symlink("nowhere", dir + "/x/broken"))
+    let at = fn(pattern: string) -> string {
+        return Str.join(Dir.glob(dir + "/" + pattern).mapTo(fn(p: string) => p[dir.length + 1..]), " ")
+    }
+    assertEq(at("**/*.txt"), "a/b/c/three.txt a/b/two.txt a/one.txt top.txt x/b/six.txt")
+    assertEq(at("**/b/**/*.txt"), "a/b/c/three.txt a/b/two.txt x/b/six.txt")
+    assertEq(at("**/b"), "a/b x/b")
+    assertEq(at("a/**"), "a a/b a/b/c")
+    assertEq(at("*/link/*.txt"), "x/link/two.txt")
+    assertEq(at("x/*"), "x/b x/broken x/link")
+    assertEq(at("a/.h/**/*.txt"), "a/.h/b/four.txt")
+    assertEq(at("a/.*"), "a/.five.txt a/.h")
+    assertEq(at("**/nope"), "")
+    assertEq(at("*/../top.txt"), "a/../top.txt x/../top.txt")
+    Dir.removeAll(dir)
+}
+
+test "File.copyTo leaves a file copied onto itself as it is (issue #153)" {
+    let dir = folder("copy")
+    Dir.create(dir + "/sub")
+    let f = new File(dir + "/doc")
+    assert(f.write("precious", 0o640))
+    assert(Path.symlink(dir + "/doc", dir + "/alias"))
+    assert(%{ link(f->path, grav_str_concat(dir, "/hard")) == 0 %} as bool)
+    for (to in ["/doc", "/sub/../doc", "//doc", "/alias", "/hard"]) {
+        assertEq(f.copyTo(dir + to), false)
+        assertEq(f.read(), "precious")
+        assertEq(f.mode(), 0o640)
+    }
+    assertEq(new File(dir + "/alias").copyTo(dir + "/doc"), false)
+    assertEq(f.read(), "precious")
+    // another file is still replaced whole, also through a link, by a shorter one
+    let other = new File(dir + "/other")
+    assert(other.write("something much longer than it"))
+    assert(Path.symlink("other", dir + "/to-other"))
+    assert(f.copyTo(dir + "/to-other"))
+    assertEq(other.read(), "precious")
+    Dir.removeAll(dir)
+}
+
+test "Dir.removeAll removes a tree deeper than the descriptor limit, and no more (issue #155)" {
+    let dir = folder("deep")
+    let kept = dir + "/kept"
+    Dir.create(kept + "/in")
+    new File(kept + "/in/file").write("x")
+    let tree = dir + "/tree"
+    let p = tree
+    for (i in 0..12) {
+        p += Str.repeat("/d", 100)
+        Dir.create(p + "/side/s")
+        new File(p + "/side/f").write("x")
+        assert(Path.symlink(kept, p + "/link"))
+        assert(Path.symlink(kept, p + "/side/s/link"))
+    }
+    let was = %{ ({ struct rlimit r; getrlimit(RLIMIT_NOFILE, &r); long long w = (long long)r.rlim_cur; r.rlim_cur = 64; setrlimit(RLIMIT_NOFILE, &r); w; }) %} as long
+    let ok = Dir.removeAll(tree)
+    %{ ({ struct rlimit r; getrlimit(RLIMIT_NOFILE, &r); r.rlim_cur = (rlim_t)was; setrlimit(RLIMIT_NOFILE, &r); }); %}
+    assert(ok)
+    assert(!Dir.exists(tree))
+    assertEq(new File(kept + "/in/file").read(), "x")
+    // a link, a file and a missing path
+    assert(Path.symlink(kept, dir + "/link"))
+    assert(Dir.removeAll(dir + "/link"))
+    assert(Dir.exists(kept + "/in"))
+    assertEq(Dir.removeAll(dir + "/missing"), false)
+    assert(Dir.removeAll(dir))
+    assert(!Dir.exists(dir))
+}
+
+test "String.format replaces only the template's own placeholders (issue #150)" {
+    assertEq(String.format("Ticket: {0}", ["{1}", "internal"]), "Ticket: {1}")
+    assertEq(String.format("{0} and {1}", ["see {1}", "note {0}"]), "see {1} and note {0}")
+    assertEq(String.format("{{0}0}{1}", ["1", "x"]), "{10}x")
+    assertEq(String.format("{1}{0}{1} {2} {} {a} {00} {", ["a", 7]), "7a7 {2} {} {a} {00} {")
+    assertEq(String.format("{10}{1}", [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, "ten"]), "ten1")
+    assertEq(String.format("{99999999999999999999}", ["x"]), "{99999999999999999999}")
+    assertEq("{0} is {1}".format(["x", 3]), "x is 3")
+}
+
+test "Semver takes no number that does not fit in a long (issue #156)" {
+    let big = "99999999999999999999"
+    for (v in [big + ".0.0", "0." + big + ".0", "0.0." + big, "9223372036854775808.0.0"]) {
+        assert(Semver.tryParse(v) == null, v)
+        assertEq(Semver.satisfies(v, "*"), false)
+        assertRefused(fn() { Semver.parse(v) })
+        assertRefused(fn() { Semver.satisfies("1.0.0", ">=" + v) })
+    }
+    for (r in ["<" + big, "^1." + big, big + " - 2", "~" + big + ".x"]) { assertRefused(fn() { Semver.satisfies("1.0.0", r) }) }
+    assertEq(Str.join(Semver.sort([big + ".0.0", "2.0.0", "1.4.0"]), " "), "1.4.0 2.0.0")
+    // numeric prerelease parts may be of any size, and compare as numbers
+    assert(Semver.parse("1.0.0-rc." + big).compare(Semver.parse("1.0.0-rc.2")) > 0)
+    assert(Semver.parse("1.0.0-rc." + big).compare(Semver.parse("1.0.0-rc.99999999999999999998")) > 0)
+    assert(Semver.parse("1.0.0-rc." + big).compare(Semver.parse("1.0.0-rc.a")) < 0)
+    // the largest that fits: nothing wraps around past it
+    let top = "9223372036854775807"
+    assertEq(Semver.parse(top + ".0.0").major, 9223372036854775807)
+    assert(Semver.satisfies("5.0.0", "<=" + top))
+    assert(Semver.satisfies(top + ".3.0", "^" + top + ".1"))
+    assert(Semver.satisfies("1." + top + ".4", "~1." + top))
+    assertEq(Semver.satisfies("2.0.0", "~1." + top), false)
+    assertEq(Semver.satisfies(top + ".0.0", ">" + top), false)
+    assertRefused(fn() { Semver.parse(top + ".0.0").nextMajor() })
+}
+
+test "BigInt shifts by the least int (issue #161)" {
+    let least = -2147483648
+    assertEq(BigInt.of(5).shiftLeft(least).toString(), "0")
+    assertEq(BigInt.of(-5).shiftLeft(least).toString(), "-1")
+    assertEq(BigInt.zero().shiftRight(least).toString(), "0")
+    assertEq(BigInt.of(5).shiftLeft(-1).toString(), "2")
+    assertEq(BigInt.of(5).shiftRight(-3).toString(), "40")
+}
+
+test "BigInt.parse is not quadratic, in any base (issue #162)" {
+    let hex = Str.repeat("0123456789abcdef", 100000)
+    let ms = took(fn() {
+        let v = BigInt.parse(hex, 16)
+        assertEq(v.bitLength(), 6400000 - 7)
+        assert(v.toHex() == hex[1..])
+        assert(BigInt.parse("-" + v.toString(2), 2).negate() == v)
+        assert(BigInt.parse(v.toString(32), 32) == v)
+        // (the message does not print it in decimal)
+        assertRefused(fn() { v.toLong() })
+    })
+    assert(ms < 5000, "${ms} ms")
+    ms = took(fn() {
+        let nines = BigInt.parse(Str.repeat("9", 200000), 10, 1000000)
+        assertEq((nines + 1).bitLength(), 664386)
+        assertEq((nines + 1).rem(BigInt.of(2).pow(1000)).toString(), "0")
+    })
+    assert(ms < 4000, "${ms} ms")
+    // against the arithmetic, across the sizes where the method changes
+    for (n in [1, 9, 10, 575, 576, 577, 1151, 1152, 1153, 1161, 5000]) {
+        let want = (BigInt.of(10).pow(n) - 1) / 9 * 7
+        assert(BigInt.parse(Str.repeat("7", n)) == want, "${n}")
+        assert(BigInt.parse(want.toString(7), 7) == want, "${n}")
+        assert(BigInt.parse(want.toString(36), 36) == want, "${n}")
+    }
+    // what is taken as before
+    assertEq(BigInt.parse(" -00_ff__F ", 16).toString(), "-4095")
+    assertEq(BigInt.parse("+1_000").toString(), "1000")
+    assertEq(BigInt.parse("-0", 2).sign(), 0)
+    for (bad in ["", "-", "_1", "1_", "12a", "1 2", "--1", "0x10"]) {
+        assert(BigInt.tryParse(bad) == null, bad)
+        assert(BigInt.tryParse(bad == "12a" ? "12g" : bad, 16) == null, bad)
+    }
+    assert(BigInt.tryParse(Str.repeat("1", 10001)) == null)
+}
+
+test "Markdown takes a long run of backticks or closing #s in one step (issue #163)" {
+    let ticks = Str.repeat("`", 60000)
+    let falling = new StringBuilder()
+    let k = 700
+    while (k > 0) { falling.repeat("`", k).append(" "); k -= 1 }
+    let ms = took(fn() {
+        assert(Markdown.toHtml("a" + ticks, true) == "<p>a" + ticks + "</p>")
+        assert(Markdown.toHtml("# a " + Str.repeat("#", 400000)) == "<h1>a</h1>")
+        Markdown.toHtml(falling.toString(), true)
+    })
+    assert(ms < 3000, "${ms} ms")
+    // code spans come out as before
+    assertEq(Markdown.inline("`a` ``b`c`` ```"), "<code>a</code> <code>b`c</code> ```")
+    assertEq(Markdown.inline("```a``b"), "`<code>a</code>b")
+    assertEq(Markdown.inline("`a``"), "<code>a</code>`")
+    assertEq(Markdown.toHtml("## a # b # ##"), "<h2>a # b</h2>")
+}
+
+test "Regex: \\s, \\w and the other escapes take the linear search (issue #164)" {
+    let spaces = Str.repeat(" ", 60000) + "!"
+    let word = Str.repeat("a", 60000) + "!"
+    let ms = took(fn() {
+        for (p in ["\\s+$", "(\\s)+$", "\\s+\\b$", "\\W+\\w", "\\s+\\>"]) { assert(!new Regex(p).test(spaces), p) }
+        for (p in ["\\w+$", "\\w+@", "\\S+@", "\\w+\\b@", "\\<\\w+-", "a+\\B!"]) { assert(!new Regex(p).test(word), p) }
+        assert(new Regex("\\s+$").replaceAll(spaces + "  ", "") == spaces)
+    })
+    assert(ms < 3000, "${ms} ms")
+}
+
+test "Regex: the escapes match the same in a long text as in a short one" {
+    let pad = Str.repeat("- ", 200)
+    let find = fn(p: string, s: string, from: int) -> string {
+        let m = new Regex(p).findFrom(s, from)
+        return m == null ? "none" : "${m.start - from}:${m.text}"
+    }
+    let text = "foo_1 bar\tbaz, d2 x.y"
+    for (p in ["\\w+\\s", "\\s\\S+$", "\\W+", "\\bba\\w*", "\\<b\\w+\\>", "\\w+\\b,", "\\Baz", "(\\w)\\.(\\w)", "\\S+\\s*$", "\\d+", "[\\w]+", "a\\b", "\\w+\\'"]) {
+        assertEq(find(p, pad + text, pad.length), find(p, "- " + text, 2))
+    }
+    assertEq(new Regex("\\s+").split("a  b\tc").size(), 3)
+    assertEq(new Regex("(\\w+)@(\\w+)").replaceAll(pad + "me@host", "$2")[pad.length..], "host")
+}

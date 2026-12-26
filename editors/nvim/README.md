@@ -61,9 +61,10 @@ buffers and rebinds `gd`/`gr`/`gO`/`K` to real LSP requests, and adds `grn`
 the types of untyped bindings (`let`, `for`, lambda parameters; off with
 `vim.g.grav_inlay_hints = false`). The server ships with the plugin in
 `lua/grav/server/` (the `cp -r` above copies it; `editors/sync.sh` refreshes it), so
-it works in any project. Inside the Grav repository the checkout's
-`editors/lsp/server.js` is used instead, so edits to it take effect at once. To
-use another, set `g:grav_lsp_server` or `$GRAV_LSP_SERVER`.
+it works in any project. Nothing in the opened project is run as a server, not even
+in a Grav checkout, so opening a file of a cloned repository runs none of its code.
+To use another server (your checkout's `editors/lsp/server.js` while you work on it),
+set `g:grav_lsp_server` in your own configuration, or `$GRAV_LSP_SERVER`.
 
 **Fallback.** Without node/the server, go-to-definition stays LSP-free (pure Lua +
 grep): it understands plain names (variables, parameters, functions, types) and
@@ -77,7 +78,8 @@ string interpolation highlights its inner tokens.
 ### New in 1.6
 
 `<leader>mt` runs the file's tests, `<leader>mk` type-checks, `<leader>mf`
-formats with `grav fmt`, and `<leader>mp` / `<leader>mP` run / test the project
+formats with `grav fmt` (file names go to the compiler as they are, through no
+shell), and `<leader>mp` / `<leader>mP` run / test the project
 (`grav.toml`). With the language server you also get `<leader>cf` (format),
 `<leader>ws` (workspace symbols, including the standard library), `<C-k>` in
 insert mode (signature help), and LSP completion for members, namespaces and

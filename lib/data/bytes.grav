@@ -23,6 +23,8 @@ namespace std.data {
         private cap: int
 
         constructor() { self.data = null; self.len = 0; self.cap = 0; }
+        // After free(x): zeroed fields are this empty Bytes, still usable through other references.
+        private fn __emptied() { }
         constructor(capacity: int) {
             self.data = null; self.len = 0; self.cap = 0;
             self.reserve(capacity);

@@ -46,9 +46,11 @@ structure and compiler diagnostics — through the shared
 (`GravLspServerSupportProvider`). It works in any project with `.grav` files and
 needs **Node.js**: on `PATH`, or installed by nvm, fnm or Volta, which an IDE
 started from the desktop finds without a shell. It also finds `grav` on `PATH`
-or in `~/.local/bin`. Without Node.js, a notification says so. In the Grav
-repository itself, the plugin runs `editors/lsp/server.js` from the checkout, so
-edits to the server take effect without rebuilding the plugin. The LSP API is in
+or in `~/.local/bin`. Without Node.js, a notification says so. The plugin
+runs only the server it carries, never one from the opened project, so opening a
+cloned repository runs none of its code. To work on the server itself without
+rebuilding the plugin, start the IDE with `GRAV_LSP_SERVER` set to the path of your
+`editors/lsp/server.js`. The LSP API is in
 CLion and IntelliJ Ultimate. The TextMate bundle in option A gives highlighting
 only, so navigation needs this plugin.
 

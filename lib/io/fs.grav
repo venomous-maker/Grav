@@ -13,6 +13,7 @@
 import "../core/exception.grav"
 import "../text/string.grav"
 import "../collections/array.grav"
+import "../collections/hashset.grav"
 import "path.grav"
 import "../core/iter.grav"
 import "../data/bytes.grav"
@@ -35,27 +36,113 @@ namespace std.io {
     /* Removes `name` in the directory `parent` (rm -r), walking by descriptor: each
        directory is opened with O_NOFOLLOW | O_DIRECTORY from its parent's descriptor,
        so a directory swapped for a symbolic link mid-walk is never followed (the
-       link is removed instead), as rm -r and Rust's remove_dir_all do. */
-    static int grav_rm_tree(int parent, const char* name) {
-        struct stat st;
-        if (fstatat(parent, name, &st, AT_SYMLINK_NOFOLLOW) != 0) return 0;
-        if (!S_ISDIR(st.st_mode)) return unlinkat(parent, name, 0) == 0;
-        int fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        if (fd < 0) {
-            /* (no longer a directory: a link or a file swapped in) */
-            if (errno == ELOOP || errno == ENOTDIR) return unlinkat(parent, name, 0) == 0;
-            return 0;
+       link is removed instead), as rm -r and Rust's remove_dir_all do.
+       The walk keeps its own stack (no recursion) and at most GRAV_RM_OPEN directories
+       open, fewer when the process runs out of descriptors, so a tree can be deeper than
+       the descriptor limit (issue #155). A directory closed on the way down is opened again
+       on the way up as ".." of the one below it, and used only if it is still the same
+       device and inode: a tree moved meanwhile ends the walk, never leads it elsewhere. */
+    #define GRAV_RM_OPEN 32
+    typedef struct {
+        DIR* d; int fd;                 /* fd < 0: closed for now; d: what owns fd, or 0 */
+        dev_t dev; ino_t ino;
+        char* sub; size_t n, cap, at;   /* its folders' names, each ended by a NUL; at: the next */
+        const char* name;               /* its own name, in the frame below's sub */
+    } GravRmDir;
+    static void grav_rm_shut(GravRmDir* f) {
+        if (f->d) closedir(f->d); else if (f->fd >= 0) close(f->fd);
+        f->d = 0; f->fd = -1;
+    }
+    /* Closes the open directory nearest the top of the tree, other than the last one; 0: none. */
+    static int grav_rm_spare(GravRmDir* st, size_t depth, size_t* low) {
+        while (*low + 1 < depth) {
+            GravRmDir* f = &st[(*low)++];
+            if (f->fd >= 0) { grav_rm_shut(f); return 1; }
         }
-        DIR* d = fdopendir(fd);
-        if (!d) { close(fd); return 0; }
-        int ok = 1;
+        return 0;
+    }
+    /* Opens `name` of `parent` into f and removes all in it but the folders, which it notes.
+       1 done, 0 failed, 2 not a directory. */
+    static int grav_rm_enter(GravRmDir* f, int parent, const char* name, GravRmDir* st, size_t depth, size_t* low, int* ok) {
+        memset(f, 0, sizeof *f); f->name = name;
+        do f->fd = openat(parent, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        while (f->fd < 0 && (errno == EMFILE || errno == ENFILE) && grav_rm_spare(st, depth, low));
+        if (f->fd < 0) return errno == ELOOP || errno == ENOTDIR ? 2 : 0;
+        struct stat sb;
+        if (fstat(f->fd, &sb) != 0 || !(f->d = fdopendir(f->fd))) { grav_rm_shut(f); return 0; }
+        f->dev = sb.st_dev; f->ino = sb.st_ino;
         struct dirent* e;
-        while ((e = readdir(d)) != NULL) {
-            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
-            if (!grav_rm_tree(dirfd(d), e->d_name)) ok = 0;
+        while ((e = readdir(f->d)) != NULL) {
+            const char* x = e->d_name;
+            if (x[0] == '.' && (x[1] == 0 || (x[1] == '.' && x[2] == 0))) continue;
+            int dir = e->d_type == DT_DIR;
+            if (e->d_type == DT_UNKNOWN) {
+                if (fstatat(f->fd, x, &sb, AT_SYMLINK_NOFOLLOW) != 0) { *ok = 0; continue; }
+                dir = S_ISDIR(sb.st_mode);
+            }
+            if (!dir) {
+                if (unlinkat(f->fd, x, 0) == 0) continue;
+                /* (a directory swapped in for it since it was listed) */
+                if (fstatat(f->fd, x, &sb, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(sb.st_mode)) { *ok = 0; continue; }
+            }
+            size_t len = strlen(x) + 1;
+            if (f->n + len > f->cap) {
+                size_t cap = f->cap ? f->cap * 2 : 512;
+                while (cap < f->n + len) cap *= 2;
+                char* g = (char*)realloc(f->sub, cap);
+                if (!g) { *ok = 0; continue; }
+                f->sub = g; f->cap = cap;
+            }
+            memcpy(f->sub + f->n, x, len); f->n += len;
         }
-        closedir(d);
-        if (unlinkat(parent, name, AT_REMOVEDIR) != 0) ok = 0;
+        return 1;
+    }
+    static int grav_rm_tree(int parent, const char* name) {
+        struct stat sb;
+        if (fstatat(parent, name, &sb, AT_SYMLINK_NOFOLLOW) != 0) return 0;
+        if (!S_ISDIR(sb.st_mode)) return unlinkat(parent, name, 0) == 0;
+        size_t cap = 16, depth = 0, low = 0;   /* st[low..depth) may be open */
+        GravRmDir* st = (GravRmDir*)malloc(sizeof(GravRmDir) * cap);
+        if (!st) return 0;
+        int ok = 1;
+        int r = grav_rm_enter(&st[0], parent, name, st, 0, &low, &ok);
+        if (r != 1) { free(st); return r == 2 && unlinkat(parent, name, 0) == 0; }
+        depth = 1;
+        while (depth > 0) {
+            GravRmDir* f = &st[depth - 1];
+            if (f->at < f->n) {                     /* down into its next folder */
+                const char* sub = f->sub + f->at;
+                f->at += strlen(sub) + 1;
+                if (depth == cap) {
+                    GravRmDir* g = (GravRmDir*)realloc(st, sizeof(GravRmDir) * cap * 2);
+                    if (!g) { ok = 0; continue; }
+                    st = g; cap *= 2; f = &st[depth - 1];
+                }
+                if (depth - low >= GRAV_RM_OPEN) grav_rm_spare(st, depth, &low);
+                r = grav_rm_enter(&st[depth], f->fd, sub, st, depth, &low, &ok);
+                if (r == 1) depth++;
+                else if (r == 0 || unlinkat(f->fd, sub, 0) != 0) ok = 0;
+                continue;
+            }
+            /* empty now: up, and remove it there */
+            int up = parent;
+            if (depth > 1) {
+                GravRmDir* p = &st[depth - 2];
+                if (p->fd < 0) {
+                    do p->fd = openat(f->fd, "..", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+                    while (p->fd < 0 && errno == EINTR);
+                    if (p->fd < 0 || fstat(p->fd, &sb) != 0 || sb.st_dev != p->dev || sb.st_ino != p->ino) { ok = 0; break; }
+                    if (low > depth - 2) low = depth - 2;
+                }
+                up = p->fd;
+            }
+            grav_rm_shut(f);
+            if (unlinkat(up, f->name, AT_REMOVEDIR) != 0) ok = 0;
+            free(f->sub);
+            depth--;
+        }
+        while (depth > 0) { depth--; grav_rm_shut(&st[depth]); free(st[depth].sub); }
+        free(st);
         return ok;
     }
     /* A whole line from f without its line break, or NULL at the end (a counted string). */
@@ -185,6 +272,14 @@ namespace std.io {
         struct stat st; if (stat(path, &st) != 0) return 0;
         return S_ISREG(st.st_mode) ? 1 : S_ISDIR(st.st_mode) ? 2 : 3;
     }
+    static int grav_path_is_dir(const char* path) {        /* a directory itself, not a link to one */
+        struct stat st; return lstat(path, &st) == 0 && S_ISDIR(st.st_mode);
+    }
+    /* The directory at `path` (through links) as its device and inode; 0 when it is none. */
+    static int grav_path_id(const char* path, long long* dev, long long* ino) {
+        struct stat st; if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) return 0;
+        *dev = (long long)st.st_dev; *ino = (long long)st.st_ino; return 1;
+    }
     static long long grav_file_mtime(const char* path) {
         struct stat st; return stat(path, &st) == 0 ? (long long)st.st_mtime : -1;
     }
@@ -196,15 +291,20 @@ namespace std.io {
     /* Copies `src` to `dst` in pieces (not the whole file in memory). `dst` gets the
        source's permission bits (setuid, setgid and sticky dropped) before any byte of it
        is written, also when it existed with others, as cp, shutil.copy and Rust's
-       fs::copy do: a 0600 key stays 0600. */
+       fs::copy do: a 0600 key stays 0600. `dst` is opened untouched and emptied only once
+       it is known to be another file than `src`: the same one (by any path or link) is left
+       as it is, and nothing is copied (issue #153). */
     static int grav_file_copy(const char* src, const char* dst) {
         int in = open(src, O_RDONLY | O_CLOEXEC);
         if (in < 0) return 0;
         struct stat st;
         if (fstat(in, &st) != 0 || S_ISDIR(st.st_mode)) { close(in); return 0; }
         mode_t bits = st.st_mode & 0777;
-        int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, bits);
+        int out = open(dst, O_WRONLY | O_CREAT | O_CLOEXEC, bits);
         if (out < 0) { close(in); return 0; }
+        struct stat to;
+        if (fstat(out, &to) != 0 || (S_ISREG(to.st_mode)
+              && ((to.st_dev == st.st_dev && to.st_ino == st.st_ino) || ftruncate(out, 0) != 0))) { close(in); close(out); return 0; }
         if (fchmod(out, bits) != 0) { close(in); close(out); return 0; }
         int ok = 1;
         char* buf = (char*)malloc(1 << 17);
@@ -229,6 +329,15 @@ namespace std.io {
     static const char* grav_dir_next(void* d) {
         struct dirent* e = readdir((DIR*)d);
         return e ? grav_strdup(e->d_name) : 0;
+    }
+    /* grav_dir_next without "." and "..", and in *own whether the entry is a directory itself
+       (not a link to one): 1 or 0, -1 when the file system does not say. */
+    static const char* grav_dir_next_kind(void* d, int* own) {
+        struct dirent* e;
+        do e = readdir((DIR*)d); while (e && e->d_name[0] == '.' && (!e->d_name[1] || (e->d_name[1] == '.' && !e->d_name[2])));
+        if (!e) return 0;
+        *own = e->d_type == DT_UNKNOWN ? -1 : e->d_type == DT_DIR;
+        return grav_strdup(e->d_name);
     }
     static int grav_mkdirs(const char* path, int perm) {
         char buf[4096]; size_t n = strlen(path); if (n == 0 || n >= sizeof buf) return 0;
@@ -377,7 +486,9 @@ namespace std.io {
         public fn delete() -> bool { return %{ remove(self->path) == 0 %} as bool; }
         // Byte-for-byte copy (works for binary files); whether it worked. The copy gets
         // this file's permission bits before any data goes in, so a copy of a 0600 file
-        // is 0600 too, also over an existing file with looser ones.
+        // is 0600 too, also over an existing file with looser ones. When `dest` is this
+        // same file (its path spelled any way, or a link to it), nothing is copied, the file
+        // keeps its contents and the result is false.
         public fn copyTo(dest: string) -> bool {
             return %{ grav_file_copy(self->path, dest) %} as bool;
         }
@@ -449,7 +560,9 @@ namespace std.io {
         // `?` one character, `[abc]` one of, and `**` any number of directories
         // ("src/**/*.grav", "logs/*.log", "/etc/*.conf"). As in a shell, `*` and
         // `?` do not match a leading "." (write ".*" for hidden files), and links
-        // to directories are not followed.
+        // to directories are not followed by `**`. Each directory is read once, however
+        // many `**` the pattern has. In a pattern with two or more ".." after a wildcard, a
+        // directory reached again by another path is not searched again.
         static fn glob(pattern: string) -> Array<string> {
             let out = new Array<string>();
             let absolute = Str.startsWith(pattern, "/");
@@ -462,12 +575,16 @@ namespace std.io {
                 base = base == "." ? segs[i] : (base == "/" ? "/" + segs[i] : base + "/" + segs[i]);
                 i += 1;
             }
-            Dir.globInto(base, segs, i, out);
+            // (after a wildcard, each ".." can lead to one directory by as many paths as it has
+            // entries: with several, the paths would multiply)
+            let ups = 0;
+            for (k in i..segs.size()) { if (segs[k] == "..") { ups += 1; } }
+            let seen: HashSet<string>? = ups > 1 ? new HashSet<string>() : null;
+            let kinds = new Array<int>();        // of each segment: 0 a name, 1 a pattern, 2 a pattern for hidden names, 3 **
+            for (seg in segs) { kinds.push(seg == "**" ? 3 : (!Dir.isGlob(seg) ? 0 : (Str.startsWith(seg, ".") ? 2 : 1))); }
+            Dir.globInto(base, segs, kinds, [i], seen, out);
             out.sortBy(fn(a, b) => Str.compare(a, b));
-            // ("a/**/b" can reach a path two ways)
-            let unique = new Array<string>();
-            for (p in out) { if (unique.isEmpty() || unique[unique.size() - 1] != p) { unique.push(p); } }
-            return unique;
+            return out;
         }
         private static fn isGlob(seg: string) -> bool {
             return Str.contains(seg, "*") || Str.contains(seg, "?") || Str.contains(seg, "[");
@@ -475,35 +592,122 @@ namespace std.io {
         private static fn globJoin(dir: string, name: string) -> string {
             return dir == "." ? name : (dir == "/" ? "/" + name : dir + "/" + name);
         }
-        private static fn globInto(dir: string, segs: Array<string>, i: int, out: Array<string>) {
-            if (i >= segs.size()) { out.push(dir); return; }
-            let seg = segs[i];
-            let last = i == segs.size() - 1;
-            if (seg == "**") {
-                Dir.globInto(dir, segs, i + 1, out);                       // no directory at all
-                for (name in Dir.list(dir)) {
+        // Adds what matches at or under `dir`, where the pattern may stand at any of the
+        // segments `at` (ascending): all of them are followed in one visit, so no directory is
+        // visited twice however many ways the pattern leads there (issue #147).
+        private static fn globInto(dir: string, segs: Array<string>, kinds: Array<int>, at: Array<int>, seen: HashSet<string>?, out: Array<string>) {
+            let n = segs.size();
+            let here = at;
+            if (at.size() > 1 || (at[0] < n && kinds[at[0]] == 3)) {       // ** also stands for no directory
+                here = new Array<int>();
+                let done = -1;
+                for (first in at) {
+                    let i = first;
+                    while (i > done) {
+                        here.push(i);
+                        done = i;
+                        if (i < n && kinds[i] == 3) { i += 1; }
+                    }
+                }
+            }
+            if (seen != null) { here = Dir.globUnseen(dir, here, n, seen); }
+            if (here.size() == 1 && here[0] < n && kinds[here[0]] != 0) {      // one pattern alone
+                let i = here[0];
+                let next: Array<int> = [i + 1];
+                for (name in Dir.globList(dir, seen != null, null)) {
+                    if ((name[0] == 46 && kinds[i] != 2) || !Path.matches(name, segs[i])) { continue; }
                     let p = Dir.globJoin(dir, name);
-                    if (!Str.startsWith(name, ".") && Dir.exists(p) && !Dir.isLink(p)) { Dir.globInto(p, segs, i, out); }
+                    if (i + 1 >= n) { out.push(p); }
+                    else if (Dir.exists(p)) { Dir.globInto(p, segs, kinds, next, seen, out); }
                 }
                 return;
             }
-            if (!Dir.isGlob(seg)) {
-                let p = Dir.globJoin(dir, seg);
-                if (last ? (Dir.isFile(p) || Dir.exists(p)) : Dir.exists(p)) { Dir.globInto(p, segs, i + 1, out); }
-                return;
+            let lists = false;
+            let names = false;
+            for (i in here) {
+                if (i >= n) { out.push(dir); }
+                else if (kinds[i] == 0) { names = true; }
+                else { lists = true; }
             }
-            let hidden = Str.startsWith(seg, ".");
-            for (name in Dir.list(dir)) {
-                if (Str.startsWith(name, ".") && !hidden) { continue; }
-                if (!Path.matches(name, seg)) { continue; }
-                let p = Dir.globJoin(dir, name);
-                if (last || Dir.exists(p)) { Dir.globInto(p, segs, i + 1, out); }
+            let owns = new Array<int>();                                   // whether each is a directory itself
+            let entries = lists ? Dir.globList(dir, seen != null, owns) : new Array<string>();
+            let listed = entries.size();
+            if (names) {
+                // the literal names the listing does not have ("..", or in a directory that can be
+                // entered but not read) come after it: only literal segments match those
+                for (i in here) {
+                    if (i >= n || kinds[i] != 0 || Dir.globHas(entries, listed, segs[i])) { continue; }
+                    let again = false;
+                    for (j in listed..entries.size()) { if (entries[j] == segs[i]) { again = true; } }
+                    if (!again) { entries.push(segs[i]); }
+                }
             }
+            let states = here.size();
+            for (e, name in entries) {
+                let next: Array<int>? = null;
+                let p = "";
+                let hidden = name[0] == 46;
+                let what = -1;      // what p is, through links (-1: not looked at yet), and whether it is a directory itself
+                let own = e < owns.size() ? owns[e] : -1;
+                for (h in 0..states) {
+                    let i = here[h];
+                    if (i >= n) { break; }                                 // (the last one)
+                    let kind = kinds[i];
+                    let to = i + 1;
+                    if (kind == 0) { if (name != segs[i]) { continue; } }
+                    else if (e >= listed || (hidden && kind != 2)) { continue; }
+                    else if (kind != 3 && !Path.matches(name, segs[i])) { continue; }
+                    if (p == "") { p = Dir.globJoin(dir, name); }
+                    if (kind == 3) {
+                        if (own < 0) { own = %{ grav_path_is_dir(p) %} as int; }
+                        if (own == 0) { continue; }
+                        to = i;
+                    } else if (to < n || kind == 0) {
+                        if (what < 0) { what = %{ grav_path_kind(p) %} as int; }
+                        if (what != 2 && (to < n || what != 1)) { continue; }
+                    }
+                    if (next == null) { next = new Array<int>(); }
+                    if (next!.isEmpty() || next![next!.size() - 1] < to) { next!.push(to); }
+                }
+                if (next != null) { Dir.globInto(p, segs, kinds, next!, seen, out); }
+            }
+        }
+        // Dir.list, sorted only when asked (what a glob finds is sorted at its end), else with
+        // what readdir says each entry is added to `owns` (see grav_dir_next_kind).
+        private static fn globList(dir: string, sorted: bool, owns: Array<int>?) -> Array<string> {
+            if (sorted) { return Dir.list(dir); }
+            let out = new Array<string>();
+            let d = %{ (void*)opendir(dir) %} as byte*;
+            if (d == null) { return out; }
+            while (true) {
+                let own = -1;
+                let name = %{ grav_dir_next_kind(d, &own) %} as string;
+                if (%{ name == 0 %} as bool) { break; }
+                out.push(name);
+                if (owns != null) { owns!.push(own); }
+            }
+            %{ closedir((DIR*)d); %};
+            return out;
+        }
+        // Whether one of the first `count` of `names` is `name`.
+        private static fn globHas(names: Array<string>, count: int, name: string) -> bool {
+            for (k in 0..count) { if (names[k] == name) { return true; } }
+            return false;
+        }
+        // The segments of `here` at which the directory `dir` was not searched before.
+        private static fn globUnseen(dir: string, here: Array<int>, n: int, seen: HashSet<string>) -> Array<int> {
+            let dev: long = 0;
+            let ino: long = 0;
+            if (%{ !grav_path_id(dir, &dev, &ino) %} as bool) { return here; }
+            let fresh = new Array<int>();
+            for (i in here) { if (i >= n || seen.add("${dev}:${ino}:${i}")) { fresh.push(i); } }
+            return fresh;
         }
         // Removes a directory and everything in it (like rm -r); whether it worked.
         // Symbolic links are removed, not followed, also when one is swapped in for a
         // directory while it runs: each directory is opened from its parent's
-        // descriptor without following links, never by its path again.
+        // descriptor without following links, never by its path again. The tree may be of
+        // any depth: only a few directories are open at a time.
         static fn removeAll(path: string) -> bool {
             return %{ grav_rm_tree(AT_FDCWD, path) %} as bool;
         }

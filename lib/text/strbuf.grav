@@ -42,6 +42,8 @@ namespace std.text {
         private cap: int
 
         constructor() { self.buf = null; self.len = 0; self.cap = 0; }
+        // After free(x): zeroed fields are this empty builder, still usable through other references.
+        private fn __emptied() { }
         destructor() { free(self.buf); }
 
         // Appends raw bytes (the core every other append funnels through).

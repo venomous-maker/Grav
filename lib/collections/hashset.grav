@@ -11,6 +11,8 @@ namespace std.collections {
     class HashSet<T> implements Iterable<T> {
         private m: HashMap<T, bool>
         constructor() { self.m = new HashMap<T, bool>(); }
+        // After free(x): zeroed fields are this empty set, still usable through other references.
+        private fn __emptied() { self.m = new HashMap<T, bool>() }
         destructor() { free(self.m); }
 
         // Adds `item` unless present; reports whether it was added.

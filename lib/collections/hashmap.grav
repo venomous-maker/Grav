@@ -141,6 +141,8 @@ namespace std.collections {
         private count: int
 
         constructor() { self.count = 0; self.startEmpty(); }
+        // After free(x): zeroed fields are this empty map, still usable through other references.
+        private fn __emptied() { self.startEmpty() }
         // (no table yet: the shared empty one, or a small one when the types do not fit it)
         private fn startEmpty() {
             if (!(%{ GRAV_HM_FITS_ZERO(self) %} as bool)) { self.alloc(8); return; }

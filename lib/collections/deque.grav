@@ -20,6 +20,8 @@ namespace std.collections {
         private len: int
 
         constructor() { self.buf = null; self.cap = 0; self.head = 0; self.len = 0; }
+        // After free(x): zeroed fields are this empty deque, still usable through other references.
+        private fn __emptied() { }
         // One reference per element (reference types), like Array.
         // For the cycle collector: the elements this deque holds.
         private fn __visitRefs() { for (i in 0..self.len) { __visit(self.buf[(self.head + i) & (self.cap - 1)]) } }

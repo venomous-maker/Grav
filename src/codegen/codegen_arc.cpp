@@ -1101,7 +1101,13 @@ bool CodeGen::classStackDisposable(const std::string &fq) const {
     if (!ci || ci->isAbstract || !ci->extraBases.empty()) return false;
     // A promoted instance can never be part of a cycle (nothing heap can point
     // back at stack storage without the object escaping), so owning references
-    // and a destructor are fine: scope-end disposes with grav_free_obj.
+    // and a destructor are fine: scope-end disposes with grav_free_obj. Unless a
+    // destructor in its chain stores or captures `self` (a pool, a registry): the
+    // stack storage would outlive its frame there.
+    for (const ClassInfo *c = ci; c; c = c->baseClass.empty() ? nullptr : reg_->cls(c->baseClass))
+        if (c->destructor &&
+            refEscapes(c->destructor->body, [](const Expr &e) { return as<const SelfExpr>(&e) != nullptr; }, "self"))
+            return false;
     return !classStackTrivial(fq); // the trivial (no refs, no dtor) case is the fast path
 }
 

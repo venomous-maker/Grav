@@ -10,6 +10,7 @@ void CodeGen::emitPrelude() {
     if (!trace_) typedefs_ += "#define GRAV_NO_TRACE 1\n";
     typedefs_ += R"C(#include <stdarg.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -352,6 +353,9 @@ typedef struct GravTypeInfo {
     int nitabs;
     const struct GravClassMeta* meta;           /* reflection (fields, methods, decorators), or 0 */
     long long (*bytes)(void*);                  /* the memory the object owns (Mem.sizeOf), or 0: its block */
+    void (*cleared)(void*);                     /* after the destructor of an object others still hold: zero its
+                                                   raw pointers (a container: every field), or 0 */
+    int reusable;                               /* `cleared` makes it a usable empty one (a container's __emptied) */
 } GravTypeInfo;
 /* An interface a class implements: the interface's marker and the class's table for it. */
 typedef struct GravItab { const char* iface; const void* tbl; } GravItab;
@@ -583,7 +587,42 @@ static void grav_obj_destroy(void* o) {
     grav_destroying = 1;
     for (;;) {
         long long v = __atomic_load_n(&((struct GravObject*)o)->__rc, __ATOMIC_ACQUIRE);
-        if (!(v & GRAV_RC_DEAD)) grav_obj_teardown(o);
+        if (!(v & GRAV_RC_DEAD)) {
+            const GravTypeInfo* t = ((struct GravObject*)o)->__type;
+            if (t && t->drop) {
+                /* A destructor may store or capture `self` (a pool, a registry, a
+                   thread): the object is then alive again, with its fields gone.
+                   It is marked disposed first, so its destructor never runs twice,
+                   and after it its count is read again: held, it keeps its memory,
+                   its fields zeroed, and is freed when that last reference goes. */
+                struct GravObject* g = (struct GravObject*)o;
+                long long held;
+                if (GRAV_LIKELY(!grav_mt)) {   /* one thread: nobody else can see it */
+                    g->__rc |= GRAV_RC_DEAD;
+                    grav_obj_teardown(o);
+#if GRAV_BIASED
+                    held = (long long)g->__local + GRAV_SH_COUNT(g->__shared);
+#else
+                    held = GRAV_RC_COUNT(g->__rc);
+#endif
+                } else {
+                    __atomic_fetch_or(&g->__rc, GRAV_RC_DEAD, __ATOMIC_ACQ_REL);
+                    grav_obj_teardown(o);
+#if GRAV_BIASED
+                    held = (long long)__atomic_load_n(&g->__local, __ATOMIC_ACQUIRE) +
+                           GRAV_SH_COUNT(__atomic_load_n(&g->__shared, __ATOMIC_ACQUIRE));
+#else
+                    held = GRAV_RC_COUNT(__atomic_load_n(&g->__rc, __ATOMIC_ACQUIRE));
+#endif
+                }
+                if (GRAV_UNLIKELY(held > 0)) {
+                    if (t->cleared) t->cleared(o);
+                    if (grav_dead_n == 0) break;
+                    o = grav_dead[--grav_dead_n];
+                    continue;
+                }
+            } else grav_obj_teardown(o);
+        }
         /* Without weak references (none can appear now: a new one is only ever
            copied from another) and outside the collector's list, the memory goes
            at once, with no atomic update. Most candidates die soon after they
@@ -1023,6 +1062,29 @@ static void grav_free_obj(void* o) {
     if (before & GRAV_RC_DEAD) return;
     grav_obj_teardown(o);
 }
+/* `free(obj)` in a program: as grav_free_obj, but other references may remain, and
+   they must see an emptied object, not one whose raw buffer pointers and lengths
+   (Array, Bytes, HashMap...) still name memory its destructor gave back. Its
+   reference fields are null by now; its raw pointers are zeroed too. A class with
+   an __emptied hook (the library's containers) has every field zeroed and becomes
+   a new empty one, alive again: what is added to it later is released by its
+   destructor at its real end. */
+static GRAV_UNUSED void grav_free_user(void* o) {
+    if (!o) return;
+    struct GravObject* g = (struct GravObject*)o;
+    if (GRAV_LIKELY(!grav_mt)) {
+        if (g->__rc & GRAV_RC_DEAD) return;
+        g->__rc |= GRAV_RC_DEAD;
+    } else if (__atomic_fetch_or(&g->__rc, GRAV_RC_DEAD, __ATOMIC_ACQ_REL) & GRAV_RC_DEAD) return;
+    grav_obj_teardown(o);
+    const GravTypeInfo* t = g->__type;
+    if (!t || !t->cleared) return;
+    t->cleared(o);
+    if (t->reusable) {
+        if (GRAV_LIKELY(!grav_mt)) g->__rc &= ~GRAV_RC_DEAD;
+        else __atomic_fetch_and(&g->__rc, ~GRAV_RC_DEAD, __ATOMIC_ACQ_REL);
+    }
+}
 /* Unwinding out of a constructor: its object loses the creator's reference. When
    nobody else took one, its fields are released but its destructor never runs
    (the object was never fully built). */
@@ -1093,6 +1155,18 @@ static void* grav_weak_load(void* o) {
 #endif
 }
 static inline GravFn grav_fn_retain(GravFn f) { grav_retain(f.env); return f; }
+/* A call through a function value that can be replaced while it runs holds its
+   environment (see emitFnCall). Letting go puts the count back as it was, so it
+   skips grav_release's cycle-candidate bookkeeping unless it is the last. */
+static inline void grav_fn_unhold(void* o) {
+    struct GravObject* g = (struct GravObject*)o;
+#if GRAV_BIASED
+    if (GRAV_LIKELY(!grav_mt) && (long long)g->__local + GRAV_SH_COUNT(g->__shared) > 1) { g->__local--; return; }
+#else
+    if (GRAV_LIKELY(!grav_mt) && GRAV_RC_COUNT(g->__rc) > 1) { g->__rc--; return; }
+#endif
+    grav_release(o);
+}
 static inline void grav_fn_release(GravFn f) { grav_release(f.env); }
 static inline struct GravIface grav_iface_retain(struct GravIface i) { grav_retain(i.obj); return i; }
 static inline void grav_iface_release(struct GravIface i) { grav_release(i.obj); }
@@ -2492,23 +2566,49 @@ typedef struct GravFrame { const char* fn; const char* file; int line; } GravFra
 static _Thread_local GravFrame grav_frames[GRAV_MAXFRAMES + 1]; /* last slot absorbs overflow */
 static _Thread_local int grav_nframes = 0;
 static _Thread_local int grav_cur = GRAV_MAXFRAMES; /* the innermost frame */
+/* Stack headroom: a call that finds the stack nearly used up panics here, in
+   Grav code, before the overflow itself can strike inside the C library (in
+   malloc, holding its lock, which unwinding from there would wait on forever).
+   Set per thread by the fault support (0: unknown, no check). */
+static _Thread_local char* grav_stack_floor = 0;
+static _Thread_local int grav_stack_panicking = 0;
+static GRAV_COLD void grav_stack_low(void) {
+    if (grav_stack_panicking) return;          /* (the panic itself may call in: let it) */
+    grav_stack_panicking = 1;
+    grav_panic("stack overflow (is a recursion missing its base case?)");
+}
+static inline void grav_stack_check(void) {
+    char* grav_sp;
+#if defined(__x86_64__)
+    __asm__("mov %%rsp, %0" : "=r"(grav_sp));
+#elif defined(__aarch64__)
+    __asm__("mov %0, sp" : "=r"(grav_sp));
+#else
+    grav_sp = (char*)__builtin_frame_address(0);
+#endif
+    if (GRAV_UNLIKELY(grav_sp < grav_stack_floor)) grav_stack_low();
+}
 #ifdef GRAV_NO_TRACE
 #define grav_enter(fn, file) ((void)0)
 #define grav_leave() ((void)0)
 #define GRAV_LINE(n) ((void)0)
-#define grav_frames_restore(n) ((void)(n))
+#define grav_frames_restore(n) ((void)(n), (void)(grav_stack_panicking = 0))
 #else
 static inline void grav_enter(const char* fn, const char* file) {
+    /* Only past GRAV_MAXFRAMES levels, every 8th: a shallow call pays nothing
+       (a stack used up sooner, by huge frames, still faults as before). */
     int i = grav_nframes < GRAV_MAXFRAMES ? grav_nframes : GRAV_MAXFRAMES;
     grav_frames[i].fn = fn; grav_frames[i].file = file; grav_frames[i].line = 0;
     grav_cur = i;
     grav_nframes++;
 }
-static inline void grav_frames_restore(int n) {
+static inline void grav_frames_set(int n) {
     grav_nframes = n;
     grav_cur = n == 0 ? GRAV_MAXFRAMES : (n <= GRAV_MAXFRAMES ? n - 1 : GRAV_MAXFRAMES);
 }
-static inline void grav_leave(void) { if (grav_nframes > 0) grav_frames_restore(grav_nframes - 1); }
+/* (after a panic or throw was caught: the headroom check is armed again) */
+static inline void grav_frames_restore(int n) { grav_stack_panicking = 0; grav_frames_set(n); }
+static inline void grav_leave(void) { if (grav_nframes > 0) grav_frames_set(grav_nframes - 1); }
 #define GRAV_LINE(n) (grav_frames[grav_cur].line = (n))
 #endif
 

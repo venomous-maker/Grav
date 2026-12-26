@@ -1,0 +1,20 @@
+running 11 tests
+  ok    doubles JSON has no number for are strings in OTLP (issue #146)
+  ok    protobuf messages nest at most maxDepth deep, both ways (issue #157)
+  ok    PINGs and unfinished calls do not keep a full gRPC server's slots (issue #151)
+  ok    PINGs do not extend a connection's time without a call, and a flood ends it (issue #151)
+  ok    a request nested too deep is INVALID_ARGUMENT, and the workers go on (issue #157)
+grav grpc: /t.T/Name: panic: null reference: a field or method was used through a null value (recovered)
+grav grpc: /t.T/Name: panic: null reference: a field or method was used through a null value (recovered)
+grav grpc: /t.T/Name: panic: null reference: a field or method was used through a null value (recovered)
+grav grpc: /t.T/Name: panic: null reference: a field or method was used through a null value (recovered)
+grav grpc: /t.T/Name: panic: null reference: a field or method was used through a null value (recovered)
+grav grpc: /t.T/Trailer: panic: null reference: a field or method was used through a null value (recovered)
+grav grpc: /t.T/Name: panic: null reference: a field or method was used through a null value (recovered)
+  ok    a panic in a gRPC handler is INTERNAL, and the worker goes on (issue #158)
+  ok    a full server closes a silent WebSocket, not the one that chats (issue #152)
+  ok    serveDir serves no hidden file through a link (issue #154)
+  ok    the two forms of an ECDSA token have one canonical text (issue #159)
+  ok    of a cookie sent twice, the first counts (issue #160)
+  ok    Http.printable leaves its argument alone
+result: 11 passed, 0 failed

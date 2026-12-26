@@ -1,0 +1,369 @@
+// What a stranger can send a server, and what it must not cost: a worker, a slot, a
+// file, someone else's session (issues #146, #151, #152, #154, #157, #158, #159, #160).
+import "std"
+import "std/net"
+
+// Waits (at most 5 s) until `ok` holds; whether it did.
+fn soon(ok: fn() -> bool) -> bool {
+    let until = Time.monotonicMs() + 5000
+    while (!ok()) {
+        if (Time.monotonicMs() > until) { return false }
+        Thread.sleepMs(5)
+    }
+    return true
+}
+
+// ── OTLP ─────────────────────────────────────────────────────────────────────
+class Keep implements SpanExporter {
+    public body: string = ""
+    constructor() {}
+    fn export(spans: Array<Span>) { self.body = OtlpExporter.encode(spans, new Array<string>()) }
+    fn shutdown() {}
+}
+
+test "doubles JSON has no number for are strings in OTLP (issue #146)" {
+    let keep = new Keep()
+    let tracer = new Tracer("shop").setExporter(keep)
+    let inf = Json.parse("{\"total\": 1e999}").getFloat("total", 0.0)
+    tracer.span("POST /checkout", fn(s: Span) {
+        s.setAttribute("a", inf).setAttribute("b", -inf).setAttribute("c", inf - inf).setAttribute("d", 19.5).setAttribute("e", 1e300).setAttribute("f", "NaN")
+    })
+    tracer.shutdown()
+    let got = new Array<string>()
+    let doc = Json.parse(keep.body)
+    for (a in doc["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["attributes"]) { got.push(a["value"].toJson()) }
+    assertEq(got.join(" "), "{\"doubleValue\":\"Infinity\"} {\"doubleValue\":\"-Infinity\"} {\"doubleValue\":\"NaN\"} {\"doubleValue\":19.5} {\"doubleValue\":1e+300} {\"stringValue\":\"NaN\"}")
+}
+
+// ── protobuf ─────────────────────────────────────────────────────────────────
+fn nodes() -> ProtoSchema {
+    return ProtoSchema.parse("syntax = \"proto3\"; message Node { int32 v = 1; Node child = 2; repeated Node more = 3; map<string, Node> named = 4; }")
+}
+// A Node with `depth` more inside each other, in field `field`.
+fn nested(depth: int, field: int = 2) -> Bytes {
+    let sizes = new Array<int>()
+    let size = 0
+    let head = fn(n: int) -> int => 1 + (n < 128 ? 1 : (n < 16384 ? 2 : 3))
+    for (i in 0..depth) { sizes.push(size); size += head(size) }
+    let w = new ProtoWriter()
+    for (i in 0..depth) { w.tag(field, 2); w.varint(sizes[depth - 1 - i] as long) }
+    return w.toBytes()
+}
+fn failure(f: fn()) -> string {
+    try { f() } catch (e: Exception) { return e.kind() + ": " + e.message() }
+    return ""
+}
+
+test "protobuf messages nest at most maxDepth deep, both ways (issue #157)" {
+    let s = nodes()
+    assertEq(s.maxDepth, 100)
+    assertEq(s.encode("Node", s.decode("Node", nested(100))).toHex(), nested(100).toHex())
+    let deep = "ValueError: Node: messages nested more than 100 deep"
+    assertEq(failure(fn() { s.decode("Node", nested(101)) }), deep)
+    assertEq(failure(fn() { s.decode("Node", nested(101, 3)) }), deep)
+    assertEq(failure(fn() { s.decode("Node", nested(60000)) }), deep)
+    // through map values, and in JSON to be encoded
+    let m = new ProtoWriter()
+    for (i in 0..101) { m = new ProtoWriter().message(4, new ProtoWriter().string(1, "k").message(2, m)) }
+    assertEq(failure(fn() { s.decode("Node", m.toBytes()) }), deep)
+    let j = Json.object()
+    for (i in 0..101) { let o = Json.object(); o.set("child", j); j = o }
+    assertEq(failure(fn() { s.encode("Node", j) }), deep)
+    // a program that needs more says so
+    s.maxDepth = 300
+    assertEq(s.decode("Node", nested(300)).toJson().length, 2 + 300 * 10)
+    assertEq(failure(fn() { s.decode("Node", nested(301)) }), "ValueError: Node: messages nested more than 300 deep")
+    // unknown fields are passed over, however deep they claim to be
+    assertEq(ProtoSchema.parse("syntax = \"proto3\"; message Other { int32 v = 1; }").decode("Other", nested(5000)).toJson(), "{}")
+    // and so are the types of a .proto file
+    let text = Str.repeat("message M { ", 5000) + Str.repeat("}", 5000)
+    assertEq(failure(fn() { ProtoSchema.parse(text) }), "ValueError: .proto line 1: message types nested more than 100 deep")
+}
+
+// ── gRPC ─────────────────────────────────────────────────────────────────────
+fn frame(type: int, flags: int, id: int, payload: Bytes) -> Bytes {
+    let f = new Bytes()
+    f.appendUint(payload.size() as long, 3).appendByte(type)
+    f.appendByte(flags)
+    f.appendUint(id as long, 4)
+    f.append(payload)
+    return f
+}
+fn h2(s: GrpcServer) -> TcpStream {
+    let t = TcpStream.connect("127.0.0.1", s.port())
+    t.setTimeoutMs(5000)
+    t.write("PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n")
+    t.writeBytes(frame(4, 0, 0, new Bytes()))
+    return t
+}
+// Opens a stream for a call whose request message never comes.
+fn begin(t: TcpStream, id: int) {
+    let h = new Bytes()
+    GrpcConn.hpHeader(h, ":method", "POST")
+    GrpcConn.hpHeader(h, ":path", "/t.T/Small")
+    GrpcConn.hpHeader(h, "content-type", "application/grpc")
+    t.writeBytes(frame(1, 4, id, h))
+}
+fn ping(t: TcpStream) -> bool {
+    try { t.writeBytes(frame(6, 0, 0, Bytes.fromHex("0102030405060708"))); return true } catch (e: NetError) { return false }
+}
+// The payload of the next GOAWAY, in hex; "end" when the connection ends without one.
+fn goAway(t: TcpStream) -> string {
+    while (true) {
+        try {
+            let h = t.readExactly(9)
+            if (h.size() < 9) { return "end" }
+            let p = t.readExactly(h.readUint(0, 3) as int)
+            if (h.get(3) == 7) { return p.toHex() }
+        } catch (e: TimeoutError) { return "timeout" } catch (e: NetError) { return "end" }
+    }
+    return ""
+}
+class Account { public name: string = "Ada" }
+fn find(id: int) -> Account { return id == 1 ? new Account() : null }
+fn grpcServer() -> GrpcServer {
+    let s = new GrpcServer()
+    s.workers = 2
+    s.handle("/t.T/Small", fn(c: GrpcCall, b: Bytes) => Bytes.fromString("small"))
+    let schema = nodes()
+    s.handleJson(schema, "/t.T/Node", "Node", "Node", fn(c: GrpcCall, req: JsonValue) -> JsonValue => req)
+    s.handle("/t.T/Name", fn(c: GrpcCall, b: Bytes) => Bytes.fromString(find(b.size()).name))
+    s.handle("/t.T/Trailer", fn(c: GrpcCall, b: Bytes) -> Bytes { c.trailers.put("x", find(2).name); return b })
+    return s
+}
+fn serve(s: GrpcServer) -> Thread {
+    let t = Thread.spawn(fn() { s.listen("127.0.0.1", 0) })
+    while (s.port() <= 0) { Thread.sleepMs(2) }
+    return t
+}
+fn status(s: GrpcServer, method: string, body: Bytes) -> string {
+    let c = GrpcClient.open(s.address())
+    let out = ""
+    try { out = c.call(method, body, Context.withTimeout(2000)).toString() } catch (e: GrpcError) { out = e.describeStatus() }
+    c.close()
+    return out
+}
+
+test "PINGs and unfinished calls do not keep a full gRPC server's slots (issue #151)" {
+    let s = grpcServer()
+    s.maxConnections = 4
+    let th = serve(s)
+    // an honest client, between calls; then three that hold a slot and make no call
+    let honest = GrpcClient.open(s.address())
+    assertEq(honest.call("/t.T/Small", new Bytes()).toString(), "small")
+    let held = new Array<TcpStream>()
+    for (i in 0..3) { held.push(h2(s)) }
+    begin(held[1], 1)
+    let until = Time.monotonicMs() + 2400
+    while (Time.monotonicMs() < until) { for (t in held) { ping(t) }; Thread.sleepMs(100) }
+    // the ones that never made a call go first, though the honest one is quiet for longer
+    let others = new Array<GrpcClient>()
+    for (i in 0..2) {
+        let c = GrpcClient.open(s.address())
+        assertEq(c.call("/t.T/Small", new Bytes(), Context.withTimeout(3000)).toString(), "small")
+        others.push(c)
+    }
+    assertEq(goAway(held[0]) + " " + goAway(held[2]), "0000000000000000 0000000000000000")
+    assertEq(honest.call("/t.T/Small", new Bytes()).toString(), "small")
+    for (t in held) { t.close() }
+    for (c in others) { c.close() }
+    honest.close()
+    s.stop()
+    th.join()
+}
+
+test "PINGs do not extend a connection's time without a call, and a flood ends it (issue #151)" {
+    let s = grpcServer()
+    s.idleTimeoutMs = 300
+    let th = serve(s)
+    let a = h2(s)                                        // no call at all
+    let b = h2(s)                                        // one opened, and never sent
+    begin(b, 1)
+    let t0 = Time.monotonicMs()
+    while (Time.monotonicMs() - t0 < 600) { ping(a); ping(b); Thread.sleepMs(50) }
+    for (t in [a, b]) { t.setTimeoutMs(150) }            // (gone already: not 300 ms after the last PING)
+    assertEq(goAway(a) + " " + goAway(b), "0000000000000000 0000000000000000")
+    s.idleTimeoutMs = 60000
+    let c = h2(s)
+    let many = new Bytes()
+    for (i in 0..1100) { many.append(frame(2, 0, 1, Bytes.fromHex("0000000010"))) }      // PRIORITY
+    c.writeBytes(many)
+    assertEq(goAway(c), "000000000000000b")              // ENHANCE_YOUR_CALM
+    for (t in [a, b, c]) { t.close() }
+    s.stop()
+    th.join()
+}
+
+test "a request nested too deep is INVALID_ARGUMENT, and the workers go on (issue #157)" {
+    let s = grpcServer()
+    let th = serve(s)
+    for (i in 0..4) {
+        assertEq(status(s, "/t.T/Node", nested(40000)), "INVALID_ARGUMENT: the request is not a valid Node: Node: messages nested more than 100 deep")
+    }
+    assertEq(status(s, "/t.T/Small", new Bytes()), "small")
+    s.stop()
+    th.join()
+}
+
+test "a panic in a gRPC handler is INTERNAL, and the worker goes on (issue #158)" {
+    let s = grpcServer()
+    let keep = new Keep()
+    let tracer = new Tracer("shop").setExporter(keep)
+    s.trace(tracer)
+    let th = serve(s)
+    for (i in 0..5) { assertEq(status(s, "/t.T/Name", new Bytes()), "INTERNAL: internal error") }
+    assertEq(status(s, "/t.T/Trailer", new Bytes()), "INTERNAL: internal error")
+    assertEq(status(s, "/t.T/Name", Bytes.fromString("1")), "Ada")
+    s.showErrors = true
+    assertEq(Str.startsWith(status(s, "/t.T/Name", new Bytes()), "INTERNAL: panic: "), true)
+    s.stop()
+    th.join()
+    tracer.shutdown()
+    assert(Str.contains(keep.body, "INTERNAL: internal error"), "its span ended, and failed")
+}
+
+// ── WebSocket ────────────────────────────────────────────────────────────────
+test "a full server closes a silent WebSocket, not the one that chats (issue #152)" {
+    let s = new HttpServer()
+    s.maxUpgrades = 3
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) { ws.messages(fn(m: WsMessage) { ws.send(m.text()) }) })
+    s.start(0)
+    let url = "ws://127.0.0.1:${s.port()}/ws"
+    let chat = WebSocket.connect(url)                    // the first to connect, and the one that talks
+    let pings = WebSocket.connect(url)                   // sends PINGs and nothing else
+    Thread.sleepMs(50)
+    let silent = WebSocket.connect(url)
+    let until = Time.monotonicMs() + 2300
+    while (Time.monotonicMs() < until) {
+        chat.send("hi")
+        assertEq(chat.receive().text(), "hi")
+        pings.ping()
+        Thread.sleepMs(100)
+    }
+    let next = WebSocket.connect(url)
+    next.send("room")
+    assertEq(next.receive().text(), "room")
+    assert(pings.receive() == null, "the one that only pinged was closed")
+    let last = WebSocket.connect(url)
+    last.send("room")
+    assertEq(last.receive().text(), "room")
+    assert(silent.receive() == null, "then the silent one")
+    chat.send("still here")
+    assertEq(chat.receive().text(), "still here")
+    for (w in [chat, next, last]) { w.close() }
+    s.stop()
+}
+
+// ── serveDir ─────────────────────────────────────────────────────────────────
+test "serveDir serves no hidden file through a link (issue #154)" {
+    let root = Dir.temp() + "/grav-links-" + Hash.randomToken(6)
+    let site = root + "/.site"                           // (a hidden folder may be the one served)
+    for (d in ["/.git", "/.well-known", "/sub", "/shut", "/open"]) { Dir.create(site + d) }
+    Dir.create(root + "/shared/.keys")
+    new File(site + "/.env").write("SECRET")
+    new File(site + "/.git/config").write("TOKEN")
+    new File(site + "/.git/index.html").write("GIT")
+    new File(site + "/.well-known/security.txt").write("contact")
+    new File(site + "/.well-known/.hidden").write("SECRET")
+    new File(site + "/sub/a..b.txt").write("a")
+    new File(root + "/shared/.keys/id").write("KEY")
+    new File(root + "/shared/b.txt").write("b")
+    let links = [("/env.txt", ".env"), ("/notes.txt", ".git/config"), ("/git", ".git"), ("/chain.txt", "env.txt"),
+                 ("/shut/index.html", "../.env"), ("/open/index.html", "../sub/a..b.txt"), ("/contact.txt", ".well-known/security.txt"),
+                 ("/odd.txt", ".well-known/.hidden"), ("/a.txt", "sub/a..b.txt"), ("/shared", "../shared"), ("/key.txt", "../shared/.keys/id"),
+                 ("/keys", "../shared/.keys")]
+    for ((name, target) in links) { assert(Path.symlink(target, site + name), name) }
+    let s = new HttpServer()
+    s.serveDir("/", site).allowLinksInto(root + "/shared")
+    s.start(0)
+    let get = fn(p: string) -> string {
+        let r = HttpClient.fetch(s.baseUrl() + p)
+        return "${r.status} ${r.status == 200 ? r.body() : ""}"
+    }
+    for (p in ["/env.txt", "/notes.txt", "/git", "/git/", "/git/config", "/chain.txt", "/shut", "/shut/", "/odd.txt", "/key.txt", "/keys/id"]) {
+        assertEq(p + " " + get(p), p + " 404 ")
+    }
+    assertEq(get("/a.txt") + get("/open/") + get("/contact.txt") + get("/shared/b.txt"), "200 a200 a200 contact200 b")
+    // a hidden folder is served from when it is the one named
+    s.allowLinksInto(root + "/shared/.keys")
+    assertEq(get("/keys/id"), "200 KEY")
+    s.allowDotfiles(true)
+    assertEq(get("/env.txt") + get("/git/"), "200 SECRET200 GIT")
+    s.stop()
+    Dir.removeAll(root)
+}
+
+// ── JWT ──────────────────────────────────────────────────────────────────────
+// n - s for a token's signature r || s: its other valid form.
+fn otherForm(token: string, order: string) -> string {
+    let dot = Str.lastIndexOf(token, ".")
+    let sig = Base64.decodeBytesUrlStrict(token[dot + 1..])
+    let n = Bytes.fromHex(order)
+    let size = n.size()
+    let borrow = 0
+    let out = sig.slice(0, size)
+    let s = new Array<int>()
+    for (k in 0..size) {
+        let i = size - 1 - k
+        let d = n.get(i) - sig.get(size + i) - borrow
+        borrow = d < 0 ? 1 : 0
+        s.push(d & 255)
+    }
+    for (k in 0..size) { out.appendByte(s[size - 1 - k]) }
+    return token[..dot + 1] + Base64.encodeBytesUrl(out)
+}
+
+test "the two forms of an ECDSA token have one canonical text (issue #159)" {
+    let orders = {"p256": "ffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551",
+                  "p384": "ffffffffffffffffffffffffffffffffffffffffffffffffc7634d81f4372ddf581a0db248b0a77aecec196accc52973",
+                  "p521": "01fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffa51868783bf2f966b7fcc0148f709a5d03bb5c9b8899c47aebb6fb71e91386409"}
+    let strict = new JwtOptions()
+    assert(!strict.requireLowS)
+    strict.requireLowS = true
+    let claims = Json.object()
+    claims.set("exp", Time.now() + 3600)
+    for (curve in ["p256", "p384", "p521"]) {
+        let key = JwtKey.of(CryptoKey.generate(curve))
+        for (i in 0..12) {                                       // (half would be high-S unless signing saw to it)
+            claims.set("sub", "u${i}")
+            let token = Jwt.sign(claims, key)
+            let other = otherForm(token, orders[curve])
+            assert(other != token)
+            assertEq(Jwt.verify(token, key, strict).getString("sub", ""), "u${i}")
+            assertEq(Jwt.verify(other, key).getString("sub", ""), "u${i}")     // (as other signers write half of theirs)
+            assertEq(failure(fn() { Jwt.verify(other, key, strict) }), "JwtException: the signature is in its high-S form")
+            assertEq(Jwt.canonical(token), token)
+            assertEq(Jwt.canonical(other), token)
+        }
+    }
+    // tokens with one form are their own; anything else is not a token
+    let h = Jwt.sign(claims, JwtKey.hmac(Bytes.fromString(Str.repeat("k", 32))))
+    let e = Jwt.sign(claims, JwtKey.of(CryptoKey.generate("ed25519")))
+    assertEq(Jwt.canonical(h) + Jwt.canonical(e), h + e)
+    assertEq(failure(fn() { Jwt.canonical("a.b") }), "JwtException: a JWT has three parts")
+}
+
+// ── cookies ──────────────────────────────────────────────────────────────────
+test "of a cookie sent twice, the first counts (issue #160)" {
+    let req = new HttpRequest("GET", "/", "HTTP/1.1")
+    req.headers.add("Cookie", "a=1; session=mine; session=planted; empty=")
+    req.headers.add("Cookie", " session = later ;b=x=y")
+    assertEq(req.cookie("session"), "mine")
+    assertEq(req.cookies()["session"], "mine")
+    assertEq(req.cookieAll("session").join(","), "mine,planted,later")
+    assertEq(req.cookie("a") + req.cookie("b") + req.cookie("empty") + req.cookie("none"), "1x=y")
+    assertEq(req.cookieAll("none").size(), 0)
+    assertEq(req.cookies().size(), 4)
+}
+
+// ── what goes to the log ─────────────────────────────────────────────────────
+test "Http.printable leaves its argument alone" {
+    let lines = new Array<string>()
+    for (i in 0..200) {
+        let line = "GET /users/${i}: panic: null reference"
+        for (k in 0..3) { assertEq(Http.printable(line).length, line.length) }     // (each once freed it)
+        lines.push("other text of the size ${i} to take its room")
+        assertEq(line, "GET /users/${i}: panic: null reference")
+    }
+    assertEq(Http.printable("a\nb${lines.size()}"), "a\\nb200")
+}

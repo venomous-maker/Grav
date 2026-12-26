@@ -14,6 +14,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Added
 
+- `HttpRequest.cookieAll(name)`: every value of a cookie sent more than once (see
+  Security, #160). `Jwt.canonical(token)` gives one text for both forms of an ECDSA
+  token, and `JwtOptions.requireLowS` refuses the high-S form (#159). `JwtKey.namedCurve`,
+  `ProtoSchema.maxDepth` (100 by default, #157) and `GrpcAnswer`. `Sort.floatOrder`: the
+  order float sorts use, NaN last (#169).
+
 - `File.readIfOwned()`: the contents of a regular file of this user, checked and read
   on one open file, or `null` (see Security).
 - `HttpServer.allowEncodedSlashes(true)`: a path may hold `%2F`/`%5C`, as data inside
@@ -50,6 +56,28 @@ Packages state the compiler versions they need in `grav.toml`
   inline C.
 
 ### Changed
+
+- `File.copyTo` onto the same file (also through a link or `a/../a`) leaves it alone
+  and returns `false`; it used to empty it and return `true` (#153).
+- `Semver`: a number above 2^63-1 is a parse error (`tryParse` gives null), not 0, and
+  `nextMajor/Minor/Patch` at the top throw `ArithmeticError` (#156).
+- `HttpRequest.cookie()` and `cookies()` give the first of duplicate cookies, not the
+  last (#160).
+- `String.format` replaces only the template's own placeholders, never ones inside the
+  values it inserts (#150).
+- `Array<float>.sort()` and `sortDescending()` put NaNs last, in both directions (#169).
+- After `free(x)`, the standard containers (`Array`, `Bytes`, `StringBuilder`, `Deque`,
+  `HashMap`, `HashSet`, `BitSet`, `BloomFilter`, `BigInt`) are empty ones that still work
+  through other references; other classes' raw pointers read `null` (#165).
+- A destructor that stores or captures `self` keeps the object's memory (its fields
+  released) instead of leaving a dangling pointer; the object is freed when that
+  reference goes (#166).
+- The Neovim and JetBrains plugins no longer start a project's own
+  `editors/lsp/server.js`: only the bundled server, or one named with
+  `g:grav_lsp_server` / `$GRAV_LSP_SERVER` (#144).
+- `GrpcServer.answer` is private and `GrpcConn.heardAt` is now `activeAt` (counting
+  calls only). A WebSocket client that only listens may be the one closed when
+  `maxUpgrades` is reached (#151, #152).
 
 - `WebSocket.receive()` returns `null` (`closeCode` 1006) when the connection breaks
   off inside a message; it threw `NetError` there. `WebSocket.close()` waits at most
@@ -103,6 +131,46 @@ Packages state the compiler versions they need in `grav.toml`
 ### Security
 
 Fixes to reports by @Steiner-254:
+
+- **Memory safety.** `free()` on an `Array`, `Bytes`, `StringBuilder`, `Deque` or
+  `HashMap` left its buffer pointer and length behind, so a later append through
+  another reference wrote into freed memory (#165). A destructor that stored or
+  captured `self` had its object freed anyway, so a pool or registry kept a dangling
+  pointer, and a pooled task could run another class's code (#166, #167); classes
+  whose destructor publishes `self` are no longer put on the stack either. A closure
+  that replaced itself in the field it was called through freed what it captured while
+  still running (#168): a closure that captures references and may release one now
+  holds its environment until it returns (closures that only compute cost nothing).
+  `Http.printable` returned a string it did not hold, freed twice on the path that logs
+  handler panics (found while fixing #158).
+- **Stalls and hangs.** A stack overflow inside malloc (a runaway recursion that
+  allocates) deadlocked the unwinding; recursive functions that allocate now check the
+  stack's headroom and panic in Grav code first, and an overflow inside the C library
+  otherwise ends the program instead of hanging. Nested protobuf messages stop at
+  `maxDepth`; 8 requests of 394 KB took an `HttpServer` offline (#157). `Dir.glob` was
+  exponential in consecutive `**` and in `**/../` (#147); `BigInt.parse` (and `toHex`)
+  quadratic in the power-of-two bases (#162); a run of backticks in Markdown quadratic
+  (#163); `\s`, `\w`, `\b` and similar regexes skipped the linear matcher (#164).
+  `BigInt.shiftLeft(-2147483648)` recursed until the stack overflowed (#161).
+  `Dir.removeAll` failed on trees deeper than the descriptor limit (#155).
+- **Network.** gRPC connections stayed open on PINGs alone, past the 10 s, 60 s and
+  eviction limits of #130 (#151); WebSocket eviction closed the connections that chat
+  most (#152). A panic in a gRPC handler killed its worker for good: the call now gets
+  INTERNAL and the worker goes on (#158). `serveDir` served `.env` and `.git/config`
+  through a link with an ordinary name (#154). Duplicate cookies gave the last, an
+  attacker's in cookie tossing (#160). ES256/384/512 tokens had a second valid form
+  (negated `s`): `Jwt.sign` writes low S and `Jwt.canonical` gives both one text (#159).
+  The OTLP exporter wrote NaN and Infinity as bare JSON, losing the whole batch (#146).
+- **Data.** `File.copyTo` emptied a file copied onto itself (#153); `Semver` read a
+  component above 2^63 as 0, so a client version walked around a blocked range (#156);
+  `String.format` substituted inside earlier arguments (#150); float sorts returned
+  unsorted data around a NaN (#169).
+- **Tools.** The Neovim and JetBrains plugins ran `editors/lsp/server.js` from the
+  opened repository, so opening a cloned project ran its code (#144), and the Neovim
+  keymaps passed file names through a shell (#145). The language server's highlights,
+  references and rename took milliseconds per use (#148): now per-file lookups, and
+  `$/cancelRequest` is honoured. A generic struct literal of a name that is no generic
+  struct crashed the compiler (#149).
 
 - `grav fmt` followed symbolic links named `x.grav` out of the tree and rewrote
   their targets, so formatting a cloned repository could rewrite `~/.bashrc` or

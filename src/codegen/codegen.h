@@ -289,6 +289,10 @@ private:
     mutable std::set<std::string> baseClasses_;      // classes that are a base of some class
     mutable bool baseClassesComputed_ = false;
     bool ctorEscapesSelf(const ClassInfo *ci, int ctorIndex) const;
+    void emitStackCheck(Block &body, const std::string &owner, const std::string &method);
+    bool exprMayRelease(const Expr *e) const;
+    bool blockMayRelease(const Block &body) const;
+    mutable std::map<const Block *, int> releaseCache_;   // blockMayRelease of a callee: 1 may, 2 no, 3 in progress
     bool selfEscapes(const MethodInfo *mi) const;
     // Whether the parameter named `paramName` can escape the function/method body
     // (same walk as refEscapes). Lets a non-escaping local be passed as a borrowed

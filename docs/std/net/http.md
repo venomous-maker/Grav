@@ -61,7 +61,8 @@ hello grav
   `queryAll(name)` for repeated fields, `queryParams()`.
 - **Headers:** `header(name)`, and the common ones read for you: `contentType()`,
   `contentLength()`, `host()`, `origin()`, `userAgent()`, `accepts(mime)`,
-  `bearerToken()`, `basicAuth()` (`[user, password]` or `null`), `cookie(name)`.
+  `bearerToken()`, `basicAuth()` (`[user, password]` or `null`), `cookie(name)`,
+  `cookies()`, `cookieAll(name)`.
 - **The body:** `body()`, `bodyBytes`, `json()`, `isJson()`, `form()` and
   `formValue(name)` (url-encoded or multipart), `file(name)` / `files()` /
   `parts()` for uploads (each a `FormPart` with `name`, `filename`,
@@ -110,6 +111,12 @@ can end the event; an event name or id with a line break throws `ValueError`.
   value, path or domain with `;`, `,`, a quote, a backslash, white space or a
   control character (they would add attributes of their own): encode such values
   (`Url.encode`, `Base64`).
+- **A cookie sent twice.** `cookie(name)` and `cookies()` give the first value, and
+  `cookieAll(name)` every one. Browsers send the cookie with the longest path first,
+  then the oldest, so a cookie another host of the same site plants later
+  (`Domain=.example.com`) does not replace yours. One planted with a longer path does
+  come first: name a session cookie `__Host-...` (`secure(true)`, path `/`, no
+  domain), which browsers let no other host set.
 - **`FormData`** collects fields and files (`add`, `addFile`) and turns into a
   multipart body; `FormData.parse(contentType, body)` splits one up.
 
@@ -321,8 +328,9 @@ An incoming request (server side).
 - `fn parts() -> Array<FormPart>` — The parts of a multipart/form-data body (empty for other bodies).
 - `fn file(name: string) -> FormPart` — The uploaded file for form field `name`, or null.
 - `fn files() -> Array<FormPart>` — Every uploaded file.
-- `fn cookies() -> HashMap<string, string>` — The cookies the client sent (from the Cookie header).
-- `fn cookie(name: string) -> string` — The value of cookie `name` ("" when the client did not send it).
+- `fn cookies() -> HashMap<string, string>` — The cookies the client sent (from the Cookie header). Of a name sent more than once, the first value (see cookie).
+- `fn cookie(name: string) -> string` — The value of cookie `name` ("" when the client did not send it). When it was sent more than once, the first: browsers send the cookie with the longest path first, then the oldest, so one that another host of the same site planted later (Domain=.example.com) comes after the site's own. A planted cookie with a longer path still comes first: name a session cookie "__Host-...", which browsers let no other host set, or look for more than one value with cookieAll.
+- `fn cookieAll(name: string) -> Array<string>` — Every value sent for cookie `name`, in the order sent (empty when there is none).
 - `fn ip() -> string` — The client's IP address (without the port).
 - `fn host() -> string` — The Host header ("example.com:8080"), "" when absent.
 - `fn isSecure() -> bool` — Whether the request came over TLS.

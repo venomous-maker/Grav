@@ -31,6 +31,8 @@ namespace std.collections {
         private cap: int
 
         constructor() { self.len = 0; self.cap = 0; self.data = null; }
+        // After free(x): zeroed fields are this empty array, still usable through other references.
+        private fn __emptied() { }
         // Pre-sized: room for `capacity` elements before the first reallocation
         // (ValueError when that much memory cannot be had).
         constructor(capacity: int) {

@@ -16,10 +16,12 @@
 // The server speaks HTTP/2 in the clear (h2c with prior knowledge, as gRPC does
 // behind a proxy or inside a cluster). Each call runs on the async worker pool,
 // so calls on one connection run side by side. A handler's GrpcError becomes the
-// call's status; any other exception is INTERNAL. The `grpc-timeout` a client
+// call's status; any other exception is INTERNAL, and so is a panic (a null
+// reference, say): the call gets its answer and the worker goes on. The `grpc-timeout` a client
 // sends is the call's context (call.context()), and a traced server
 // (trace(tracer)) records a span per call that continues the caller's trace.
 import "../core/exception.grav"
+import "../core/panic.grav"
 import "../text/string.grav"
 import "../text/convert.grav"
 import "../collections/array.grav"
@@ -134,7 +136,7 @@ namespace std.net {
         public headers: HashMap<string, string>
         public body: Bytes
         public sendWindow: long
-        public queued: bool = false               // given to a worker
+        public queued: bool = false               // given to a worker (a running call)
         constructor(id: int, window: long) {
             self.id = id; self.headers = new HashMap<string, string>(); self.body = new Bytes();
             self.sendWindow = window;
@@ -164,8 +166,13 @@ namespace std.net {
         private closed: bool
         private stalls: int                      // answers waiting now for the client's windows
         private stallResets: int                 // answers reset because the windows stayed shut
-        private quietSince: long                 // when a worker was last done with a call
-        public heardAt: long                     // when the client's last frame began
+        private running: int                     // calls the workers have, or that wait for one
+        private connectedAt: long
+        // When the client last did something about a call: sent (part of) a request, or was
+        // answered. Other frames do not count, so PINGs do not make a connection busy.
+        public activeAt: long
+        private chatter: int                     // PINGs and the like since chatterFrom, with no call running
+        private chatterFrom: long
 
         constructor(conn: TcpStream, server: GrpcServer) {
             self.conn = conn; self.server = server; self.peer = conn.peerAddress();
@@ -181,8 +188,11 @@ namespace std.net {
             self.closed = false;
             self.stalls = 0;
             self.stallResets = 0;
-            self.quietSince = 0;
-            self.heardAt = Time.monotonicMs();
+            self.running = 0;
+            self.connectedAt = Time.monotonicMs();
+            self.activeAt = self.connectedAt;
+            self.chatter = 0;
+            self.chatterFrom = self.connectedAt;
         }
         destructor() { %{ if (self->table) grav_hp_free((GravHpTable*)self->table); self->table = 0; %}; }
 
@@ -235,25 +245,42 @@ namespace std.net {
             self.conn.close();
         }
 
-        // Waits for a frame to begin; false once the connection has ended, or none came for
-        // idleTimeoutMs while no worker had a call of it (one whose request the client has
-        // not finished sending does not count: it is the client that is silent).
+        // Waits for a frame to begin; false once the connection has ended, or outstayed its
+        // time without a call (see overdue).
         private fn awaitFrame() -> bool {
             let h = self.conn.handle();
             while (self.conn.bufferedBytes() == 0) {
                 if (self.closed || self.conn.isClosed()) { return false; }
                 let got = %{ grav_grpc_wait((GravSock*)h) %} as int;
-                // (input after a wait: the time is read here, not for every frame)
-                if (got == 1) { self.heardAt = Time.monotonicMs(); return true; }
+                if (got == 1) { return true; }
                 if (got != 2) { return false; }
-                if (self.lastId == 0) { self.goAway(0); return false; }     // (no call in 10 s)
-                self.lock.lock();
-                let unsent = 0;
-                for ((_, st) in self.streams) { if (!st.queued) { unsent += 1; } }
-                let busy = self.calls > unsent || Time.monotonicMs() - self.quietSince < (self.server.idleTimeoutMs as long);
-                self.lock.unlock();
-                if (!busy) { self.goAway(0); return false; }
+                if (self.lastId == 0 || self.overdue(Time.monotonicMs())) { self.goAway(0); return false; }
             }
+            return true;
+        }
+        // Whether the connection has had its time: 10 s from connecting to its first call,
+        // then idleTimeoutMs since the client last did something about one, with none
+        // running. (A request the client has not finished sending is not running.)
+        private fn overdue(now: long) -> bool {
+            let idle = self.server.idleTimeoutMs as long;
+            if (self.lastId == 0) { return now - self.connectedAt >= (idle > 0 && idle < 10000 ? idle : 10000); }
+            if (idle <= 0 || self.running > 0) { return false; }
+            self.lock.lock();
+            let over = self.running == 0 && now - self.activeAt >= idle;
+            self.lock.unlock();
+            return over;
+        }
+        // A frame that brings no call any further came (PING, SETTINGS, WINDOW_UPDATE, ...).
+        // It keeps the connection no longer than silence would, and more than 1000 in 10 s
+        // with no call running end it (ENHANCE_YOUR_CALM; `counted` false for those a client
+        // sends many of as it takes an answer). False when the connection has ended.
+        private fn idleFrame(counted: bool) -> bool {
+            let now = Time.monotonicMs();
+            if (self.overdue(now)) { self.goAway(0); return false; }
+            if (!counted) { return true; }
+            if (self.running > 0 || now - self.chatterFrom > 10000) { self.chatter = 0; self.chatterFrom = now; }
+            self.chatter += 1;
+            if (self.chatter > 1000) { self.goAway(11); return false; }
             return true;
         }
         private fn readFrame() {
@@ -267,6 +294,7 @@ namespace std.net {
             let p = len > 0 ? self.conn.readExactly(len) : new Bytes();
             if (p.size() < len) { self.closed = true; return; }
             if (self.continuing != 0 && type != 9) { self.goAway(1); return; }
+            if (type != 0 && type != 1 && type != 9 && !self.idleFrame(type != 3 && type != 8)) { return; }
             if (type == 0) { self.onData(id, flags, p); }
             else if (type == 1 || type == 9) { self.onHeaders(id, flags, p, type == 1); }
             else if (type == 3) { self.lock.lock(); self.drop(id); self.lock.unlock(); }
@@ -348,7 +376,7 @@ namespace std.net {
                 }
             }
             self.lock.unlock();
-            if (st == null || st.queued) { return; }
+            if (st == null || st.queued) { self.idleFrame(true); return; }
             for (pair in Str.split(text, "\u{2}")) {
                 if (pair == "") { continue; }
                 let sep = Str.indexOf(pair, "\u{1}");
@@ -365,7 +393,13 @@ namespace std.net {
             if (!st.queued) { self.calls -= 1; }
         }
         // For GrpcServer: a worker is done with a call.
-        fn finished() { self.lock.lock(); self.calls -= 1; self.quietSince = Time.monotonicMs(); self.lock.unlock(); }
+        fn finished() {
+            self.lock.lock();
+            self.calls -= 1;
+            self.running -= 1;
+            self.activeAt = Time.monotonicMs();
+            self.lock.unlock();
+        }
         // For GrpcServer: whether the client still waits for the call's answer.
         fn wants(st: GrpcStream) -> bool {
             self.lock.lock();
@@ -384,8 +418,10 @@ namespace std.net {
                 if ((flags & 1) == 0 && st != null) { self.frame(8, 0, id, GrpcConn.u32(p.size() as long)); }
             }
             self.lock.unlock();
-            if (st == null || st.queued) { return; }
+            if (st == null || st.queued) { self.idleFrame(true); return; }
+            if (to <= from && (flags & 1) == 0) { self.idleFrame(true); return; }
             if (to > from) {
+                self.activeAt = Time.monotonicMs();
                 if (st.body.size() + (to - from) > self.server.maxMessageBytes + 5) {
                     self.reply(st, null, GrpcStatus.RESOURCE_EXHAUSTED, "the request is larger than ${self.server.maxMessageBytes} bytes", null);
                     return;
@@ -395,7 +431,14 @@ namespace std.net {
             if ((flags & 1) != 0) { self.dispatch(st); }
         }
         // A whole request: answered by one of the server's workers.
-        private fn dispatch(st: GrpcStream) { st.queued = true; self.server.enqueue(new GrpcJob(self, st)); }
+        private fn dispatch(st: GrpcStream) {
+            self.lock.lock();
+            st.queued = true;
+            self.running += 1;
+            self.activeAt = Time.monotonicMs();
+            self.lock.unlock();
+            self.server.enqueue(new GrpcJob(self, st));
+        }
 
         // Sends the answer: headers, the message (as the windows allow), then the
         // trailers with the status; with `message` null, a trailers-only answer. While the
@@ -524,8 +567,14 @@ namespace std.net {
             }
         }
         // For GrpcServer: whether this connection may make room for a new one, being full:
-        // no call running and no frame from the client for 2 s or more.
-        fn evictable(now: long) -> bool { return !self.closed && self.calls == 0 && now - self.heardAt >= 2000; }
+        // no call running, and for 2 s or more nothing from the client about one.
+        fn evictable(now: long) -> bool { return !self.closed && self.running == 0 && now - self.activeAt >= 2000; }
+        // For GrpcServer: whether this connection goes before `o`: one that never made a
+        // call before one that did, then the one quiet for longer.
+        fn goesBefore(o: GrpcConn) -> bool {
+            if ((self.lastId == 0) != (o.lastId == 0)) { return self.lastId == 0; }
+            return self.activeAt < o.activeAt;
+        }
         // For GrpcServer: closes it for a new connection (GOAWAY, then the socket).
         fn evict() {
             if (self.closed) { return; }
@@ -639,6 +688,16 @@ namespace std.net {
         constructor(conn: GrpcConn, stream: GrpcStream) { self.conn = conn; self.stream = stream; }
     }
 
+    // What a call came to, as a worker answers it.
+    class GrpcAnswer {
+        public code: int = 0
+        public why: string = ""
+        public out: Bytes = null
+        public call: GrpcCall = null
+        public span: Span = null
+        constructor() {}
+    }
+
     // A gRPC server: unary methods, each a function from the request message to
     // the answer, as protobuf bytes (handle) or JSON by a schema (handleJson).
     class GrpcServer {
@@ -651,19 +710,20 @@ namespace std.net {
         // Threads that run calls (set before listen()): calls on every connection
         // share them, and wait in a queue when all are busy. 4 per CPU by default.
         public workers: int
-        // Connections open at once (set before listen()). When it is reached, the one quiet
-        // for longest (no call running, no frame for 2 s) is closed for a new one; with
-        // none like that, new ones are closed as they arrive, so a client cannot use up the
-        // descriptors (each one is a thread). 1024 by default. A connection must start a
-        // call within 10 s of connecting.
+        // Connections open at once (set before listen()). When it is reached, one with no
+        // call running, whose client has sent no part of a call for 2 s, is closed for a new
+        // one: one that never made a call first, then the one quiet for longest. (PINGs and
+        // other frames do not make it busy.) With none like that, new ones are closed as
+        // they arrive, so a client cannot use up the descriptors (each one is a thread).
+        // 1024 by default. A connection must start a call within 10 s of connecting.
         public maxConnections: int
         // Of those, connections open at once from one address; more are closed as they
-        // arrive. 0 (the default): no limit, as clients behind a proxy share its address.
+        // arrive. 0 (the default): no limit, as clients behind a proxy share its address. Set
+        // it where clients connect directly: one that keeps making calls is never quiet.
         public maxConnectionsPerAddress: int
-        // A connection that sends no frame for this many milliseconds, with none of its
-        // calls running, is told so (GOAWAY) and closed; it stays open at least as long
-        // after its last call. Clients connect again when they next call. 60000 by default;
-        // 0 = never.
+        // A connection with no call running for this many milliseconds, and no part of one
+        // sent, is told so (GOAWAY) and closed, PINGs or not. Clients connect again when they
+        // next call. 60000 by default; 0 = never.
         public idleTimeoutMs: int
         // How long an answer waits for a client that does not take it: past this many
         // milliseconds without room for 16 KB more in the client's flow-control windows,
@@ -757,13 +817,13 @@ namespace std.net {
                 let g = new GrpcConn(c, self);
                 self.connsLock.lock();
                 let full = self.conns.size() >= (self.maxConnections < 1 ? 1 : self.maxConnections);
-                // full: the connection quiet for longest (no call, no frame for 2 s) makes
-                // room, so clients that hold connections and say nothing are the ones to go
+                // full: the connection quiet for longest makes room (see maxConnections), so
+                // clients that hold connections and make no calls are the ones to go
                 let victim: GrpcConn = null;
                 if (full) {
                     let now = Time.monotonicMs();
                     for (o in self.conns) {
-                        if (o.evictable(now) && (victim == null || o.heardAt < victim.heardAt)) { victim = o; }
+                        if (o.evictable(now) && (victim == null || o.goesBefore(victim))) { victim = o; }
                     }
                     if (victim != null) { full = false; self.conns.remove(victim); }
                 }
@@ -816,23 +876,31 @@ namespace std.net {
             while (true) {
                 let j: GrpcJob = null;
                 try { j = self.jobs.receive(); } catch (e: StateError) { return; }   // (closed: stopping)
-                if (j.conn.wants(j.stream)) { self.answer(j.conn, j.stream); }   // (reset while it waited: not run)
+                // (reset while it waited: not run)
+                if (j.conn.wants(j.stream)) { self.answer(j.conn, j.stream); }
                 j.conn.finished();
             }
         }
 
-        // For GrpcConn: runs the call and sends its answer.
-        fn answer(c: GrpcConn, st: GrpcStream) {
+        // Runs the call and sends its answer. A recovery point: a panic in the handler (or in
+        // encoding what it gave) is the call's INTERNAL, and never the worker's end.
+        private fn answer(c: GrpcConn, st: GrpcStream) {
+            let a = new GrpcAnswer();
             let path = st.headers.getOr(":path", "");
-            let span: Span = null;
+            let failure = Panic.recover(fn() { self.run(c, st, path, a); self.send(c, st, a); });
+            if (failure == "") { return; }
+            IO.eprint("grav grpc: " + Http.printable(path + ": " + failure) + " (recovered)");
+            a.code = GrpcStatus.INTERNAL;
+            a.why = self.showErrors ? failure : "internal error";
+            a.out = null;
+            a.call = null;                          // (its trailers may be what failed)
+            self.send(c, st, a);
+        }
+        private fn run(c: GrpcConn, st: GrpcStream, path: string, a: GrpcAnswer) {
             if (self.tracer != null && self.tracer.isEnabled()) {
-                span = self.tracer.startFrom(path[1..], "server", st.headers.getOr("traceparent", ""));
-                span.setAttribute("rpc.system", "grpc").setAttribute("rpc.method", path).setAttribute("client.address", c.peer);
+                a.span = self.tracer.startFrom(Str.startsWith(path, "/") ? path[1..] : path, "server", st.headers.getOr("traceparent", ""));
+                a.span.setAttribute("rpc.system", "grpc").setAttribute("rpc.method", path).setAttribute("client.address", c.peer);
             }
-            let code = GrpcStatus.OK;
-            let why = "";
-            let out: Bytes = null;
-            let call: GrpcCall = null;
             try {
                 if (st.headers.getOr(":method", "") != "POST") { throw new GrpcError(GrpcStatus.UNIMPLEMENTED, "gRPC calls are POSTs"); }
                 if (!Str.startsWith(st.headers.getOr("content-type", ""), "application/grpc")) {
@@ -849,28 +917,33 @@ namespace std.net {
                 let ctx = timeout >= 0 ? self.life.childWithTimeout(timeout) : self.life.child();
                 let md = new HashMap<string, string>();
                 for ((k, v) in st.headers) { if (!Str.startsWith(k, ":")) { md.put(k, v); } }
-                call = new GrpcCall(path, md, c.peer, ctx);
-                out = h(call, body.slice(5, body.size()));
-                if (out == null) { out = new Bytes(); }
-                if (out.size() > self.maxMessageBytes) {
-                    out = null;
+                a.call = new GrpcCall(path, md, c.peer, ctx);
+                a.out = h(a.call, body.slice(5, body.size()));
+                if (a.out == null) { a.out = new Bytes(); }
+                if (a.out.size() > self.maxMessageBytes) {
                     throw new GrpcError(GrpcStatus.RESOURCE_EXHAUSTED, "the answer is larger than ${self.maxMessageBytes} bytes");
                 }
-            } catch (e: GrpcError) { code = e.code; why = e.message(); }
-            catch (e: TimeoutError) { code = GrpcStatus.DEADLINE_EXCEEDED; why = e.message(); }
-            catch (e: CancelledError) { code = GrpcStatus.CANCELLED; why = e.message(); }
+            } catch (e: GrpcError) { a.code = e.code; a.why = e.message(); }
+            catch (e: TimeoutError) { a.code = GrpcStatus.DEADLINE_EXCEEDED; a.why = e.message(); }
+            catch (e: CancelledError) { a.code = GrpcStatus.CANCELLED; a.why = e.message(); }
             catch (e: Exception) {
-                code = GrpcStatus.INTERNAL;
-                why = e.kind() + ": " + e.message();
-                IO.eprint("grav grpc: " + Http.printable(path + ": " + why));
-                if (!self.showErrors) { why = "internal error"; }
+                a.code = GrpcStatus.INTERNAL;
+                a.why = e.kind() + ": " + e.message();
+                IO.eprint("grav grpc: " + Http.printable(path + ": " + a.why));
+                if (!self.showErrors) { a.why = "internal error"; }
             }
-            if (span != null) {
-                span.setAttribute("rpc.grpc.status_code", code);
-                if (code != GrpcStatus.OK) { span.setError(GrpcStatus.name(code) + ": " + why); }
+            if (a.code != GrpcStatus.OK) { a.out = null; }
+        }
+        // Ends the call's span and sends its answer.
+        private fn send(c: GrpcConn, st: GrpcStream, a: GrpcAnswer) {
+            if (a.span != null) {
+                let span = a.span;
+                a.span = null;                      // (once, whatever happens next)
+                span.setAttribute("rpc.grpc.status_code", a.code);
+                if (a.code != GrpcStatus.OK) { span.setError(GrpcStatus.name(a.code) + ": " + a.why); }
                 span.end();
             }
-            c.reply(st, code == GrpcStatus.OK ? out : null, code, why, call == null ? null : call.trailers, call == null ? null : call.context());
+            c.reply(st, a.out, a.code, a.why, a.call == null ? null : a.call.trailers, a.call == null ? null : a.call.context());
         }
     }
 

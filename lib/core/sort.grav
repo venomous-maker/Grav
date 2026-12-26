@@ -1,8 +1,11 @@
 // lib/core/sort.grav — sorting and searching arrays (namespace std.core, next to Math).
 //
-// Sorting is TimSort (lib/core/timsort.grav): stable (equal elements keep their
-// order), O(n log n) in the worst case and close to O(n) on input that is already
-// sorted, reversed, or made of a few sorted stretches.
+// `sortBy` (any type, by a comparison) is TimSort (lib/core/timsort.grav): stable
+// (equal elements keep their order), O(n log n) in the worst case and close to O(n)
+// on input that is already sorted, reversed, or made of a few sorted stretches.
+// int, long, float and string arrays in natural order use the C library's sort,
+// which needs no stability for them. NaNs in a float array go last, in either
+// direction, and the other values are sorted around them.
 //
 //   Sort.sort(nums)                                   // int, long, float, string arrays
 //   Sort.sortDescending(nums)
@@ -25,9 +28,18 @@ namespace std.core {
     static int grav_cmp_int(const void* a, const void* b) { int x = *(const int*)a, y = *(const int*)b; return (x > y) - (x < y); }
     static int grav_cmp_ll(const void* a, const void* b) { long long x = *(const long long*)a, y = *(const long long*)b; return (x > y) - (x < y); }
     static int grav_cmp_dbl(const void* a, const void* b) { double x = *(const double*)a, y = *(const double*)b; return (x > y) - (x < y); }
+    static int grav_rcmp_dbl(const void* a, const void* b) { return grav_cmp_dbl(b, a); }
+    /* NaN compares "equal" to every number, so qsort's result with one in it was not
+       sorted at all. Move the NaNs to the end first (keeping the numbers' order), then
+       sort the numbers alone: NaN last in both directions. */
+    static void grav_sort_dbl(double* p, size_t n, int desc) {
+        size_t k = 0;
+        for (size_t i = 0; i < n; i++) if (p[i] == p[i]) p[k++] = p[i];
+        if (k < n) { double q = __builtin_nan(""); for (size_t i = k; i < n; i++) p[i] = q; }
+        if (k > 1) qsort(p, k, sizeof(double), desc ? grav_rcmp_dbl : grav_cmp_dbl);
+    }
     static int grav_rcmp_int(const void* a, const void* b) { return grav_cmp_int(b, a); }
     static int grav_rcmp_ll(const void* a, const void* b) { return grav_cmp_ll(b, a); }
-    static int grav_rcmp_dbl(const void* a, const void* b) { return grav_cmp_dbl(b, a); }
     static int grav_cmp_str(const void* a, const void* b) { return strcmp(*(const char* const*)a, *(const char* const*)b); }
     static int grav_rcmp_str(const void* a, const void* b) { return grav_cmp_str(b, a); }
     %}
@@ -50,14 +62,19 @@ namespace std.core {
         static fn isSorted(xs: Array<long>) -> bool { return Sort.isSortedBy(xs, fn(a: long, b: long) -> int { return a < b ? -1 : (a > b ? 1 : 0); }) }
         // In a sorted array: the index of key, or -(insertion point) - 1.
         static fn binarySearch(xs: Array<long>, key: long) -> int { return Sort.binarySearchBy(xs, key, fn(a: long, b: long) -> int { return a < b ? -1 : (a > b ? 1 : 0); }) }
-        // Sorts in place, smallest first.
-        static fn sort(xs: Array<float>) { let p = xs.__buffer(); let n = xs.size(); %{ if (n > 1) qsort(p, (size_t)n, sizeof(double), grav_cmp_dbl); %}; }
-        // Sorts in place, largest first.
-        static fn sortDescending(xs: Array<float>) { let p = xs.__buffer(); let n = xs.size(); %{ if (n > 1) qsort(p, (size_t)n, sizeof(double), grav_rcmp_dbl); %}; }
+        // Sorts in place, smallest first; NaNs go last.
+        static fn sort(xs: Array<float>) { let p = xs.__buffer(); let n = xs.size(); %{ grav_sort_dbl(p, (size_t)n, 0); %}; }
+        // Sorts in place, largest first; NaNs go last.
+        static fn sortDescending(xs: Array<float>) { let p = xs.__buffer(); let n = xs.size(); %{ grav_sort_dbl(p, (size_t)n, 1); %}; }
         // Whether the elements are in ascending order.
-        static fn isSorted(xs: Array<float>) -> bool { return Sort.isSortedBy(xs, fn(a: float, b: float) -> int { return a < b ? -1 : (a > b ? 1 : 0); }) }
+        static fn isSorted(xs: Array<float>) -> bool { return Sort.isSortedBy(xs, Sort.floatOrder) }
         // In a sorted array: the index of key, or -(insertion point) - 1.
-        static fn binarySearch(xs: Array<float>, key: float) -> int { return Sort.binarySearchBy(xs, key, fn(a: float, b: float) -> int { return a < b ? -1 : (a > b ? 1 : 0); }) }
+        static fn binarySearch(xs: Array<float>, key: float) -> int { return Sort.binarySearchBy(xs, key, Sort.floatOrder) }
+        // The order `sort` puts floats in: ascending, NaN after every number.
+        static fn floatOrder(a: float, b: float) -> int {
+            if (a != a || b != b) { return (a != a ? 1 : 0) - (b != b ? 1 : 0) }
+            return a < b ? -1 : (a > b ? 1 : 0)
+        }
         // Sorts in place, smallest first (strings byte by byte).
         static fn sort(xs: Array<string>) { let p = xs.__buffer(); let n = xs.size(); %{ if (n > 1) qsort((void*)p, (size_t)n, sizeof(const char*), grav_cmp_str); %}; }
         // Sorts in place, largest first.

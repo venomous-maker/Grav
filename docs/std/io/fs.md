@@ -65,7 +65,10 @@ read failed: true
   removes an empty directory and `Dir.removeAll` a whole tree. `removeAll` never
   follows a symbolic link, also one swapped in for a directory while it runs (it
   opens each directory from its parent's descriptor), so it is safe on a tree
-  another account can write to.
+  another account can write to. The tree can be of any depth: only a few
+  directories are open at a time.
+- `copyTo` onto the file itself (its path spelled any way, or a symbolic or hard
+  link to it) copies nothing, leaves the file as it is and returns `false`.
 - **Permissions.** Files are created `0o666` and folders `0o777`, less the
   process's umask (usually readable by every account). For a secret,
   `f.write(data, 0o600)`, `f.writeBinary(data, 0o600)` and `Dir.create(path,
@@ -145,8 +148,13 @@ or `null` at the end of the file.
 `Dir.glob("src/**/*.grav")` returns the paths matching a pattern, sorted: `*` is
 any text within one name, `?` one character, `[abc]` one of, and `**` any number
 of directories. As in a shell, `*` and `?` skip names starting with "." (write
-`.*` for those), and links to directories are not followed. `Dir.find(dir,
+`.*` for those), and `**` does not follow links to directories. `Dir.find(dir,
 "*.grav")` matches names only, anywhere under `dir`.
+
+However many `**` a pattern has, each directory is read once. In a pattern with two
+or more `..` after a wildcard (`**/../**/../x`), whose paths would multiply, a
+directory reached again by another path is not searched again. `..` does lead out of
+the folder a pattern starts in, so refuse it in a pattern that comes from outside.
 
 ## API
 
@@ -188,7 +196,7 @@ of directories. As in a shell, `*` and `?` skip names starting with "." (write
 - `fn writeBinary(data: binary, mode: int) -> bool` — writeBinary, with the file's permission bits set to `mode` first (as write).
 - `fn appendBinary(data: binary) -> bool` — Adds raw bytes at the end of the file; whether it worked.
 - `fn delete() -> bool` — Deletes the file; whether it worked.
-- `fn copyTo(dest: string) -> bool` — Byte-for-byte copy (works for binary files); whether it worked. The copy gets this file's permission bits before any data goes in, so a copy of a 0600 file is 0600 too, also over an existing file with looser ones.
+- `fn copyTo(dest: string) -> bool` — Byte-for-byte copy (works for binary files); whether it worked. The copy gets this file's permission bits before any data goes in, so a copy of a 0600 file is 0600 too, also over an existing file with looser ones. When `dest` is this same file (its path spelled any way, or a link to it), nothing is copied, the file keeps its contents and the result is false.
 - `fn moveTo(dest: string) -> bool` — Renames or moves the file to `dest`; whether it worked.
 
 ### class Dir
@@ -210,8 +218,8 @@ Directory operations on paths.
 - `static fn files(path: string) -> DirFiles` — Every file under `path`, recursively, one at a time (unsorted, as paths starting with `path`): walk() without holding them all.
 - `static fn walk(path: string) -> Array<string>` — Every file under `path`, recursively, as paths starting with `path`, sorted.
 - `static fn find(path: string, pattern: string) -> Array<string>` — The files under `path` (recursively) whose name matches a glob pattern such as "*.grav" or "test_?.txt" (* any text, ? one character, [abc] one of).
-- `static fn glob(pattern: string) -> Array<string>` — The paths matching a glob pattern, sorted: `*` any text within one name, `?` one character, `[abc]` one of, and `**` any number of directories ("src/**/*.grav", "logs/*.log", "/etc/*.conf"). As in a shell, `*` and `?` do not match a leading "." (write ".*" for hidden files), and links to directories are not followed.
-- `static fn removeAll(path: string) -> bool` — Removes a directory and everything in it (like rm -r); whether it worked. Symbolic links are removed, not followed, also when one is swapped in for a directory while it runs: each directory is opened from its parent's descriptor without following links, never by its path again.
+- `static fn glob(pattern: string) -> Array<string>` — The paths matching a glob pattern, sorted: `*` any text within one name, `?` one character, `[abc]` one of, and `**` any number of directories ("src/**/*.grav", "logs/*.log", "/etc/*.conf"). As in a shell, `*` and `?` do not match a leading "." (write ".*" for hidden files), and links to directories are not followed by `**`. Each directory is read once, however many `**` the pattern has. In a pattern with two or more ".." after a wildcard, a directory reached again by another path is not searched again.
+- `static fn removeAll(path: string) -> bool` — Removes a directory and everything in it (like rm -r); whether it worked. Symbolic links are removed, not followed, also when one is swapped in for a directory while it runs: each directory is opened from its parent's descriptor without following links, never by its path again. The tree may be of any depth: only a few directories are open at a time.
 - `static fn isLink(path: string) -> bool` — Whether `path` is a symbolic link.
 - `static fn size(path: string) -> long` — The total size in bytes of the files under `path`.
 

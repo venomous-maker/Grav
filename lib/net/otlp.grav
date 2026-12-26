@@ -136,11 +136,18 @@ namespace std.net {
             sb.append("]}]}]}");
             return sb.toString();
         }
-        // An OTLP KeyValue; t: 's' string, 'i' integer, 'd' double, 'b' bool.
+        // An OTLP KeyValue; t: 's' string, 'i' integer, 'd' double, 'b' bool. A double JSON
+        // has no number for is a string ("NaN", "Infinity", "-Infinity"), as protobuf's
+        // JSON mapping writes it: a bare one makes the collector refuse the whole batch.
         private static fn kv(sb: StringBuilder, k: string, v: string, t: int) {
             sb.append("{\"key\":").append(Json.quote(k)).append(",\"value\":{");
             if (t == 105) { sb.append("\"intValue\":\"").append(v).append("\"}}"); return; }
-            if (t == 100) { sb.append("\"doubleValue\":").append(v).append("}}"); return; }
+            if (t == 100) {
+                let last = %{ v[0] ? (unsigned char)v[strlen(v) - 1] : 0 %} as int;
+                let finite = last >= 48 && last <= 57;      // (every finite one ends in a digit)
+                sb.append("\"doubleValue\":").append(finite ? v : "\"" + v + "\"").append("}}");
+                return;
+            }
             if (t == 98) { sb.append("\"boolValue\":").append(v).append("}}"); return; }
             sb.append("\"stringValue\":").append(Json.quote(v)).append("}}");
         }

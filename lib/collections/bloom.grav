@@ -140,6 +140,13 @@ namespace std.collections {
             return p;
         }
         destructor() { %{ free(self->bits); self->bits = 0; %}; }
+        // After free(x): a new empty filter of 64 bits, still usable through other references.
+        private fn __emptied() {
+            self.bitCount = 64; self.hashCount = 1; self.bits = BloomFilter.alloc(64)
+            let id = %{ __atomic_add_fetch(&grav_bloom_made, 1, __ATOMIC_RELAXED) %} as long;
+            self.seed0 = keyedHashOf("bloom ${id} a") | 1;
+            self.seed1 = keyedHashOf("bloom ${id} b");
+        }
 
         // Adds an item; whether it was new (false when it probably was there).
         fn add(item: string) -> bool {

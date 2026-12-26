@@ -1,0 +1,159 @@
+// Batch 13 (#165, #166, #168, #169): memory safety around free(), destructors
+// that keep `self`, closures that replace themselves, and NaN in float sorts.
+import "std"
+
+// ── #169: NaN sorts last, both ways, and the numbers stay sorted ────────────────
+test "float sorts put NaN last and keep the numbers in order" {
+    let nan = 0.0 / 0.0
+    let a: Array<float> = [2.0, 3.0, 5.0, nan, 1.0, 7.0, 9.0]
+    a.sort()
+    assertEq(a[0], 1.0)
+    assertEq(a[5], 9.0)
+    assert(a[6] != a[6])
+    assert(Sort.isSorted(a))
+    assertEq(Sort.binarySearch(a, 1.0), 0)
+    assertEq(Sort.binarySearch(a, 7.0), 4)
+    let d: Array<float> = [5.0, nan, 1.0, 9.0, 2.0, 7.0, 3.0, nan]
+    d.sortDescending()
+    assertEq(d[0], 9.0)
+    assertEq(d[5], 1.0)
+    assert(d[6] != d[6] && d[7] != d[7])
+    let front: Array<float> = [nan, 30.0, 10.0, 20.0]
+    front.sort()
+    assertEq(front[0], 10.0)
+    assertEq(front[2], 30.0)
+}
+
+// ── #165: free() empties a container, other references see an empty one ────────
+class Upload { public data: Bytes; constructor(d: Bytes) { self.data = d } }
+
+test "free() on containers leaves other references an empty, usable one" {
+    let pending = new Array<Upload>()
+    let buf = new Bytes()
+    buf.append(Bytes.fromString("header:"))
+    pending.push(new Upload(buf))
+    free(buf)
+    assertEq(pending[0].data.size(), 0)
+    pending[0].data.append(Bytes.fromString("chunk"))
+    assertEq(pending[0].data.toString(), "chunk")
+
+    let a = new Array<int>(); for (i in 0..10) { a.push(i) }
+    let a2 = a; free(a)
+    assertEq(a2.size(), 0); a2.push(5); assertEq(a2[0], 5)
+    let s = new Array<string>(); s.push("x"); let s2 = s; free(s); s2.push("y")
+    assertEq(s2.size(), 1); assertEq(s2[0], "y")
+    let sb = new StringBuilder(); sb.append("abc"); let sb2 = sb; free(sb)
+    assertEq(sb2.toString(), ""); sb2.append("de"); assertEq(sb2.toString(), "de")
+    let d = new Deque<int>(); d.pushBack(1); let d2 = d; free(d)
+    assertEq(d2.size(), 0); d2.pushBack(3); d2.pushFront(4); assertEq(d2.popFront(), 4)
+    let m = new HashMap<string, int>(); m.put("a", 1); let m2 = m; free(m)
+    assertEq(m2.size(), 0); assertEq(m2.getOr("a", -1), -1); m2.put("b", 2); assertEq(m2.getOr("b", -1), 2)
+    let h = new HashSet<int>(); h.add(1); let h2 = h; free(h)
+    assertEq(h2.contains(1), false); h2.add(7); assert(h2.contains(7))
+    let bs = new BitSet(); bs.set(100); let bs2 = bs; free(bs)
+    assertEq(bs2.get(100), false); bs2.set(5); assert(bs2.get(5))
+    let bf = new BloomFilter(100); bf.add("x"); let bf2 = bf; free(bf)
+    assertEq(bf2.mightContain("x"), false); bf2.add("y"); assert(bf2.mightContain("y"))
+    let bi = BigInt.parse("123456789012345678901234567890"); let bi2 = bi; free(bi)
+    assertEq(bi2.toString(), "0")
+    free(a2); free(a2)
+}
+
+// ── #166: a destructor that keeps `self` does not leave a dangling pointer ──────
+class Task {
+    public label: string
+    constructor(label: string) { self.label = label }
+    fn run() -> string { return "base" }
+}
+class Pool { public static idle: Array<Task> = new Array<Task>() }
+class Report extends Task {
+    public static drops: int = 0
+    constructor(label: string) { super(label) }
+    fn run() -> string { return "report" }
+    destructor() { Report.drops += 1; Pool.idle.push(self) }
+}
+class Purge extends Task {
+    constructor(label: string) { super(label) }
+    fn run() -> string { return "PURGE " + self.label }
+}
+class Handle {
+    public name: string
+    constructor(n: string) { self.name = n }
+    destructor() { Registry.all.push(self) }
+}
+class Registry { public static all: Array<Handle> = new Array<Handle>() }
+
+fn makeReport() { let t = new Report("weekly"); assertEq(t.run(), "report") }
+fn makeHandle() { let h = new Handle("on the stack"); assertEq(h.name, "on the stack") }
+
+test "a destructor that stores self keeps the object, and runs once" {
+    makeReport()
+    let p = new Purge("tenant-42")
+    assertEq(Pool.idle.size(), 1)
+    assertEq(Pool.idle[0].run(), "report")
+    assertEq(p.run(), "PURGE tenant-42")
+    makeHandle()
+    assertEq(Registry.all.size(), 1)
+    assertEq(Registry.all[0].name, "")            // its fields were released
+    Pool.idle.clear()
+    Registry.all.clear()
+    assertEq(Report.drops, 1)
+}
+
+// ── #168: a closure that replaces itself keeps what it captured until it returns ─
+class Node { public s: string; constructor(s: string) { self.s = s } }
+class Holder {
+    public cb: fn() -> string
+    constructor() { self.cb = fn() => "none" }
+    fn fire() -> string { return self.cb() }
+}
+class Outer { public inner: Holder = new Holder(); fn go() -> string { return self.inner.cb() } }
+
+fn arm(h: Holder, label: string) {
+    let cap = new Node(label)
+    h.cb = fn() -> string {
+        h.cb = fn() => "installed"
+        let junk = new Array<string>()
+        for (i in 0..300) { junk.push("pad" + str(i)) }
+        return cap.s
+    }
+}
+
+// (the replacing done by a helper, or by dropping the holder kept in a static)
+fn reinstall(h: Holder) { h.cb = fn() => "installed" }
+fn pad() -> int { let junk = new Array<string>(); for (i in 0..300) { junk.push("pad" + str(i)) }; return junk.size() }
+class Keeper { public static h: Holder = new Holder() }
+
+fn armIndirect(h: Holder, label: string) {
+    let cap = new Node(label)
+    h.cb = fn() -> string { reinstall(h); pad(); return cap.s }
+}
+fn armStatic(label: string) {
+    let cap = new Node(label)
+    Keeper.h.cb = fn() -> string { Keeper.h = new Holder(); pad(); return cap.s }
+}
+
+test "a closure that replaces itself in its field still reads its captures" {
+    let h = new Holder()
+    arm(h, "node-7")
+    assertEq(h.cb(), "node-7")
+    assertEq(h.cb(), "installed")
+    arm(h, "via method")
+    assertEq(h.fire(), "via method")
+    let o = new Outer()
+    arm(o.inner, "via inner")
+    assertEq(o.go(), "via inner")
+    armIndirect(h, "via helper")
+    assertEq(h.cb(), "via helper")
+    assertEq(h.cb(), "installed")
+    armStatic("via static")
+    assertEq(Keeper.h.cb(), "via static")
+    assertEq(Keeper.h.cb(), "none")
+    let caught = 0
+    for (i in 0..100) {
+        let cap = new Node("n${i}")
+        h.cb = fn() -> string { h.cb = fn() => "x"; throw new ValueError(cap.s) }
+        try { h.cb() } catch (e: ValueError) { if (e.message() == "n${i}") { caught += 1 } }
+    }
+    assertEq(caught, 100)
+}

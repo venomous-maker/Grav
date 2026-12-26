@@ -12,6 +12,10 @@
 // Verifying checks the signature with the key's own algorithm (a token whose
 // header names another, such as "none" or HS256 against an RSA key, is
 // refused), then exp and nbf (with leeway) and, when set, iss and aud.
+//
+// To revoke a token before it expires, keep its jti claim. A deny list keyed by the
+// token's text has to hold and look up Jwt.canonical(token): an ECDSA signature has two
+// valid forms, and anyone who has a token can write the other.
 import "../core/exception.grav"
 import "../text/string.grav"
 import "../collections/array.grav"
@@ -22,6 +26,47 @@ import "json.grav"
 import "crypto.grav"
 
 namespace std.data {
+
+    %{
+    /* The order n of the curve ES256, ES384 or ES512 signs with, `size` bytes, big-endian. */
+    static const unsigned char* grav_jwt_order(int size) {
+        static const unsigned char p256[32] =
+            {0xFF,0xFF,0xFF,0xFF,0x00,0x00,0x00,0x00,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xBC,0xE6,0xFA,0xAD,0xA7,0x17,
+             0x9E,0x84,0xF3,0xB9,0xCA,0xC2,0xFC,0x63,0x25,0x51};
+        static const unsigned char p384[48] =
+            {0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+             0xFF,0xFF,0xC7,0x63,0x4D,0x81,0xF4,0x37,0x2D,0xDF,0x58,0x1A,0x0D,0xB2,0x48,0xB0,0xA7,0x7A,0xEC,0xEC,0x19,0x6A,
+             0xCC,0xC5,0x29,0x73};
+        static const unsigned char p521[66] =
+            {0x01,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,
+             0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFF,0xFA,0x51,0x86,0x87,0x83,0xBF,0x2F,0x96,0x6B,0x7F,0xCC,
+             0x01,0x48,0xF7,0x09,0xA5,0xD0,0x3B,0xB5,0xC9,0xB8,0x89,0x9C,0x47,0xAE,0xBB,0x6F,0xB7,0x1E,0x91,0x38,0x64,0x09};
+        return size == 32 ? p256 : (size == 48 ? p384 : p521);
+    }
+    /* Whether s, the second half of the ECDSA signature r || s, is over half the order: r || n - s
+       is the same signature's other form then (written over it when `flip`). */
+    static int grav_jwt_high_s(unsigned char* raw, int size, int flip) {
+        const unsigned char* n = grav_jwt_order(size);
+        unsigned char* s = raw + size;
+        unsigned char t[66];
+        int borrow = 0;
+        for (int i = size - 1; i >= 0; i--) {
+            int d = (int)n[i] - s[i] - borrow;
+            borrow = d < 0;
+            t[i] = (unsigned char)(d & 255);
+        }
+        if (borrow) return 1;                                  /* (s > n: no signature at all) */
+        if (memcmp(s, t, (size_t)size) <= 0) return 0;
+        if (flip) memcpy(s, t, (size_t)size);
+        return 1;
+    }
+    /* Whether an EC key is on the curve its algorithm names (assumed before OpenSSL 3, which can't say). */
+    static int grav_jwt_on_curve(const void* k, int size) {
+        unsigned char n[128];
+        if (!grav_cr_v3()) return 1;
+        return grav_cr_bn_param(k, "order", size, n, sizeof n) == size && memcmp(n, grav_jwt_order(size), (size_t)size) == 0;
+    }
+    %}
 
     // A token was malformed, its signature did not check, or a claim refused it.
     class JwtException extends Exception {
@@ -37,6 +82,8 @@ namespace std.data {
         public kid: string = ""
         public secret: Bytes = null
         public key: CryptoKey = null
+        // For Jwt.sign: whether this is an EC key on the curve its algorithm names.
+        public namedCurve: bool = false
         private constructor(alg: string) { self.alg = alg; }
         // A shared secret (at least as long as the hash: 32 bytes for HS256).
         static fn hmac(secret: Bytes, alg: string = "HS256") -> JwtKey {
@@ -61,6 +108,10 @@ namespace std.data {
             if (!ok) { throw new ValueError("a ${kind} key cannot use ${a}"); }
             let k = new JwtKey(a);
             k.key = key;
+            if (kind == "ec") {
+                let size = a == "ES256" ? 32 : (a == "ES384" ? 48 : 66);
+                k.namedCurve = %{ grav_jwt_on_curve((void*)(intptr_t)key->h, size) %} as bool;
+            }
             return k;
         }
         // A public key from a JWK (its "alg" and "kid" kept when present).
@@ -124,6 +175,11 @@ namespace std.data {
         public audience: string = ""
         // Whether a token without exp is refused.
         public requireExpiry: bool = true
+        // Whether an ES256, ES384 or ES512 token is refused when its signature is in the
+        // high-S form. Jwt.sign writes the low one, but most other signers (OpenSSL, cloud
+        // key services, identity providers) write either, half the time each, so turn this
+        // on only when every token comes from a signer known to write low S.
+        public requireLowS: bool = false
         constructor() {}
     }
 
@@ -163,6 +219,21 @@ namespace std.data {
                 throw new JwtException("a JWT's parts are Base64 JSON");
             }
         }
+        // The token written its one way, to key a deny list or a replay cache by (store it
+        // and look it up like this; the jti claim is better, when there is one). An ECDSA
+        // signature (r, s) is as valid as (r, n - s), so without the key anyone can turn an
+        // ES256, ES384 or ES512 token into a second one that verifies; both give the same
+        // text here, with the lower s. Other tokens have one form already. Checks nothing:
+        // JwtException only when it is not a token.
+        static fn canonical(token: string) -> string {
+            let p = Jwt.decode(token);
+            let alg = p.header.getString("alg", "");
+            if (!Jwt.isHighS(alg, p.signature)) { return token; }
+            let raw = p.signature.rawData();
+            let size = Jwt.coordinateSize(alg);
+            %{ grav_jwt_high_s(raw, size, 1); %};
+            return p.signed + "." + Base64.encodeBytesUrl(p.signature);
+        }
         // The claims of a token signed by `key`; JwtException when anything is wrong.
         static fn verify(token: string, key: JwtKey, options: JwtOptions = null) -> JsonValue {
             let p = Jwt.decode(token);
@@ -179,6 +250,7 @@ namespace std.data {
         private static fn check(p: JwtParts, key: JwtKey, o: JwtOptions) -> JsonValue {
             // (the key decides the algorithm: "none", or HS256 against a public key, never passes)
             if (p.header.getString("alg", "") != key.alg) { throw new JwtException("the token's algorithm is not the key's"); }
+            if (o.requireLowS && Jwt.isHighS(key.alg, p.signature)) { throw new JwtException("the signature is in its high-S form"); }
             if (!Jwt.verifies(p.signed, p.signature, key)) { throw new JwtException("the signature does not match"); }
             let now = Time.now();
             let c = p.claims;
@@ -208,8 +280,19 @@ namespace std.data {
             if (key.secret != null) { return Crypto.hmac(key.hashName(), key.secret, data); }
             if (!key.key.isPrivate()) { throw new StateError("signing needs a private key"); }
             let sig = key.key.sign(data, key.hashName());
-            if (Str.startsWith(key.alg, "ES")) { return Jwt.derToRaw(sig, Jwt.coordinateSize(key.alg)); }
-            return sig;
+            if (!Str.startsWith(key.alg, "ES")) { return sig; }
+            let size = Jwt.coordinateSize(key.alg);
+            let out = Jwt.derToRaw(sig, size);
+            if (key.namedCurve) { let raw = out.rawData(); %{ grav_jwt_high_s(raw, size, 1); %}; }
+            return out;
+        }
+        // Whether this is an ECDSA signature with the higher of its two values of s.
+        private static fn isHighS(alg: string, sig: Bytes) -> bool {
+            if (alg != "ES256" && alg != "ES384" && alg != "ES512") { return false; }
+            let size = Jwt.coordinateSize(alg);
+            if (sig.size() != size * 2) { return false; }
+            let raw = sig.rawData();
+            return %{ grav_jwt_high_s(raw, size, 0) %} as bool;
         }
         private static fn verifies(signed: string, sig: Bytes, key: JwtKey) -> bool {
             let data = Bytes.fromString(signed);

@@ -37,7 +37,8 @@ traced: false
   (`key=value,key2=value2`).
 - **Failures.** A batch the collector refuses, or cannot be reached for, is
   reported on standard error and dropped (`spansFailed()`). Tracing never holds
-  the program up.
+  the program up. A `NaN` or infinite attribute is sent as the string `"NaN"`,
+  `"Infinity"` or `"-Infinity"`, as OTLP's JSON has it, so it cannot spoil a batch.
 - **Servers and clients.** `server.trace(tracer)` records a `server` span per
   request, named by its route (`GET /users/:id`), with the method, path, route,
   status and client address, failed on a 5xx. It continues the trace in a

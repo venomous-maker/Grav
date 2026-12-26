@@ -153,6 +153,30 @@ void CodeGen::emitEnter(const std::string &displayName, int declLine) {
     line("grav_enter(\"" + displayName + "\", \"" + escapeC(origin(declLine).file) + "\");");
 }
 
+// A function or method that calls itself checks the stack's headroom as it
+// starts, so a runaway recursion panics in Grav code, not inside a C library
+// call (in malloc, holding its lock, unwinding would wait on it forever).
+void CodeGen::emitStackCheck(Block &body, const std::string &owner, const std::string &method) {
+    // (A recursion that only computes and calls itself overflows in its own
+    // code, which unwinds safely: it is left as fast as before.)
+    bool self = false, other = false;
+    visitBlockExprs(body, [&](Expr &e) {
+        if (as<NewExpr>(&e) || as<CBlockExpr>(&e)) { other = true; return; }
+        if (auto *b = as<BinaryExpr>(&e); b && (b->type.kind == TypeRef::Kind::String || !b->overloadMethod.empty())) {
+            other = true;
+            return;
+        }
+        auto *c = as<CallExpr>(&e);
+        if (!c) return;
+        bool me = method.empty() ? c->kind == CallKind::FreeFunction && c->targetName == owner
+                                 : (c->kind == CallKind::InstanceMethod || c->kind == CallKind::StaticMethod) &&
+                                       c->methodName == method && (c->ownerClass == owner || c->slotOwner == owner);
+        if (me) self = true;
+        else other = true;
+    });
+    if (self && other) line("grav_stack_check();");
+}
+
 void CodeGen::emitFunction(const FunctionDecl &fn) {
     resetLocalNames();
     if (fn.fqName == "main") hasMain_ = true;
@@ -164,6 +188,7 @@ void CodeGen::emitFunction(const FunctionDecl &fn) {
     currentReturnType_ = fn.returnType;
     beginBody(fn.body);
     emitEnter(fn.fqName, fn.line);
+    emitStackCheck(const_cast<Block &>(fn.body), fn.fqName, "");
     ownAssignedParams(fn.body, fn.params);
     emitBlock(fn.body);
     emitBodyEndCleanups();
@@ -285,6 +310,7 @@ void CodeGen::emitMethod(const ClassDecl &cls, const MethodDecl &m) {
     beginBody(m.body);
     curMethodBorrowsSelf_ = !m.isStatic && returnsSelfBorrowed(cls.fqName, m.name);
     emitEnter(cls.fqName + "." + m.name, m.line);
+    emitStackCheck(const_cast<Block &>(m.body), cls.fqName, m.name);
     ownAssignedParams(m.body, m.params);
     emitBlock(m.body);
     emitBodyEndCleanups();

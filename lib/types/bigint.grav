@@ -220,6 +220,22 @@ namespace std.types {
     // Digits in base 2 to 36 (lowercase).
     static const char* grav_big_to_string(const gb_l* a, int an, int neg, int base) {
         if (an == 0) return grav_str_retain("0");
+        static const char* dig = "0123456789abcdefghijklmnopqrstuvwxyz";
+        if ((base & (base - 1)) == 0) {      // a power of two: each digit is some of the bits
+            int bits = __builtin_ctz((unsigned)base);
+            size_t total = (size_t)(an - 1) * 32 + (size_t)(32 - __builtin_clz(a[an - 1]));
+            size_t len = (total + (size_t)bits - 1) / (size_t)bits;
+            char* out = grav_str_new(len + (size_t)neg);
+            char* p = out + len + (size_t)neg;
+            *p = 0;
+            gb_w acc = 0; int have = 0, i = 0;
+            for (size_t k = 0; k < len; k++) {
+                if (have < bits && i < an) { acc |= (gb_w)a[i++] << have; have += 32; }
+                *--p = dig[acc & (gb_w)(base - 1)]; acc >>= bits; have -= bits;
+            }
+            if (neg) out[0] = '-';
+            return out;
+        }
         // the largest power of base that fits in a limb, and its digit count
         gb_l chunk = (gb_l)base; int per = 1;
         while ((gb_w)chunk * (gb_w)base < ((gb_w)1 << 32)) { chunk *= (gb_l)base; per++; }
@@ -228,7 +244,6 @@ namespace std.types {
         int tn = an;
         size_t cap = (size_t)an * 32 + 2, len = 0;
         char* buf = (char*)malloc(cap);
-        static const char* dig = "0123456789abcdefghijklmnopqrstuvwxyz";
         while (tn > 0) {
             gb_w r = 0;
             for (int i = tn - 1; i >= 0; i--) { gb_w cur = (r << 32) | t[i]; t[i] = (gb_l)(cur / chunk); r = cur % chunk; }
@@ -243,6 +258,46 @@ namespace std.types {
         free(buf); free(t);
         return out;
     }
+    static int gb_digit(int c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'z') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'Z') return c - 'A' + 10;
+        return 99;
+    }
+    // r (len limbs in use, room for one more) = r * m + add; the new length
+    static int gb_muladd(gb_l* r, int len, gb_l m, gb_l add) {
+        gb_w carry = add;
+        for (int k = 0; k < len; k++) { carry += (gb_w)r[k] * m; r[k] = (gb_l)carry; carry >>= 32; }
+        if (carry) r[len++] = (gb_l)carry;
+        return len;
+    }
+    // The value of c[0..m), limbs of `per` digits each, most significant first, in base
+    // `chunk` (below 2^32), into r (m + 1 limbs, zeroed); the length. In halves, so the cost
+    // is that of the multiplications (Karatsuba), not the square of m: pw[j] is
+    // chunk^(GB_LEAF * 2^j), of pn[j] limbs.
+    #define GB_LEAF 64
+    static int gb_from_chunks(const gb_l* c, int m, gb_l chunk, gb_l** pw, const int* pn, int j, gb_l* r) {
+        if (m <= GB_LEAF) {
+            int len = 0;
+            for (int i = 0; i < m; i++) len = gb_muladd(r, len, chunk, c[i]);
+            return len;
+        }
+        while ((long long)GB_LEAF << j >= m) j--;
+        int low = GB_LEAF << j, high = m - low;       // low: the digits below, a power we have
+        gb_l* h = gb_alloc(high + 1);
+        int hn = gb_from_chunks(c, high, chunk, pw, pn, j, h);
+        gb_l* t = gb_alloc(hn + pn[j] + 1);
+        gb_mul(h, hn, pw[j], pn[j], t);
+        free(h);
+        gb_l* l = gb_alloc(low + 1);
+        int ln = gb_from_chunks(c + high, low, chunk, pw, pn, j, l);
+        gb_add_into(t, hn + pn[j] + 1, l, ln);
+        free(l);
+        int tn = gb_trim(t, hn + pn[j] + 1);
+        memcpy(r, t, sizeof(gb_l) * (size_t)tn);
+        free(t);
+        return tn;
+    }
     // Parses digits in base 2 to 36 (an optional sign, '_' between digits allowed); 0 when bad.
     static int grav_big_parse(const char* s, int base, gb_l** rd, int* rn, int* rneg) {
         while (*s == ' ' || *s == '\t' || *s == '\n') s++;
@@ -250,30 +305,63 @@ namespace std.types {
         if (*s == '-' || *s == '+') { neg = *s == '-'; s++; }
         size_t n = strlen(s);
         while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\n')) n--;
-        if (n == 0) return 0;
-        int cap = (int)(n * 6 / 32) + 2;     // base 36 is under 6 bits a digit
-        gb_l* r = gb_alloc(cap);
-        int len = 0, digits = 0;
-        for (size_t i = 0; i < n; i++) {
-            int c = (unsigned char)s[i], d;
-            if (c == '_' && digits > 0 && i + 1 < n) continue;
-            if (c >= '0' && c <= '9') d = c - '0';
-            else if (c >= 'a' && c <= 'z') d = c - 'a' + 10;
-            else if (c >= 'A' && c <= 'Z') d = c - 'A' + 10;
-            else { free(r); return 0; }
-            if (d >= base) { free(r); return 0; }
-            digits++;
-            gb_w carry = (gb_w)d;
-            for (int k = 0; k < len; k++) { carry += (gb_w)r[k] * (gb_w)base; r[k] = (gb_l)carry; carry >>= 32; }
-            if (carry) r[len++] = (gb_l)carry;
+        if (n == 0 || s[0] == '_' || s[n - 1] == '_') return 0;
+        if ((base & (base - 1)) == 0) {      // a power of two: the digits' bits, packed from the end
+            int bits = __builtin_ctz((unsigned)base), at = 0, len = 0;
+            gb_l* r = gb_alloc((int)(((gb_w)n * (gb_w)bits + 31) / 32));
+            gb_w acc = 0;
+            for (size_t i = n; i-- > 0;) {
+                if (s[i] == '_') continue;
+                int d = gb_digit((unsigned char)s[i]);
+                if (d >= base) { free(r); return 0; }
+                acc |= (gb_w)d << at; at += bits;
+                if (at >= 32) { r[len++] = (gb_l)acc; acc >>= 32; at -= 32; }
+            }
+            if (acc) r[len++] = (gb_l)acc;
+            *rn = gb_trim(r, len); *rneg = *rn ? neg : 0; *rd = r;
+            return 1;
         }
-        if (!digits) { free(r); return 0; }
-        *rn = gb_trim(r, len); *rneg = *rn ? neg : 0; *rd = r;
+        // the largest power of base that fits in a limb, and its digit count
+        gb_l chunk = (gb_l)base; int per = 1;
+        while ((gb_w)chunk * (gb_w)base < ((gb_w)1 << 32)) { chunk *= (gb_l)base; per++; }
+        size_t digits = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (s[i] == '_') continue;
+            if (gb_digit((unsigned char)s[i]) >= base) return 0;
+            digits++;
+        }
+        int m = (int)((digits + (size_t)per - 1) / (size_t)per);
+        gb_l* r = gb_alloc(m + 1);
+        gb_l small[GB_LEAF];
+        gb_l* c = m <= GB_LEAF ? small : gb_alloc(m);
+        int left = (int)(digits - (size_t)(m - 1) * (size_t)per);      // digits in the first limb
+        size_t i = 0;
+        for (int k = 0; k < m; k++, left = per) {
+            gb_l v = 0;
+            while (left > 0) { int ch = (unsigned char)s[i++]; if (ch != '_') { v = v * (gb_l)base + (gb_l)gb_digit(ch); left--; } }
+            c[k] = v;
+        }
+        gb_l* pw[32]; int pn[32], np = 0;
+        for (; (long long)GB_LEAF << np < m; np++) {
+            if (np == 0) {
+                pw[0] = gb_alloc(GB_LEAF + 1); pw[0][0] = 1; pn[0] = 1;
+                for (int k = 0; k < GB_LEAF; k++) pn[0] = gb_muladd(pw[0], pn[0], chunk, 0);
+            } else {
+                pw[np] = gb_alloc(2 * pn[np - 1]);
+                gb_mul(pw[np - 1], pn[np - 1], pw[np - 1], pn[np - 1], pw[np]);
+                pn[np] = gb_trim(pw[np], 2 * pn[np - 1]);
+            }
+        }
+        *rn = gb_from_chunks(c, m, chunk, pw, pn, np - 1, r);
+        for (int k = 0; k < np; k++) free(pw[k]);
+        if (c != small) free(c);
+        *rneg = *rn ? neg : 0; *rd = r;
         return 1;
     }
     // |a| << k (mode 0) or |a| >> k (mode 1, rounding toward -infinity when neg).
-    static void grav_big_shift(const gb_l* a, int an, int neg, int k, int right, gb_l** rd, int* rn) {
-        int w = k / 32, b = k % 32;
+    static void grav_big_shift(const gb_l* a, int an, int neg, long long k, int right, gb_l** rd, int* rn) {
+        if (an == 0) k = 0;
+        int w = (int)(k >> 5), b = (int)(k & 31);
         if (!right) {
             gb_l* r = gb_alloc(an + w + 1);
             for (int i = an - 1; i >= 0; i--) {
@@ -360,6 +448,8 @@ namespace std.types {
         private neg: bool
 
         constructor() { self.d = null; self.n = 0; self.neg = false; }
+        // After free(x): zeroed fields are this empty zero, still usable through other references.
+        private fn __emptied() { }
         destructor() { free(self.d); }
 
         private static fn wrap(d: uint*, n: int, neg: bool) -> BigInt {
@@ -384,9 +474,11 @@ namespace std.types {
         static fn one() -> BigInt { return BigInt.of(1); }
         // Parses digits in `base` (2 to 36; an optional sign; '_' between digits allowed);
         // ValueError when the text is not a number, or has more than 10000 digits in a base
-        // that is not a power of two: converting from one takes time with the square of the
-        // digits, so text from outside could keep a thread busy for seconds (as Python's
-        // int() limit). parse(text, base, maxDigits) allows more.
+        // that is not a power of two: what is then done with such a number, printing it in
+        // decimal first of all, takes time with the square of the digits, so text from outside
+        // could keep a thread busy for seconds (as Python's int() limit).
+        // parse(text, base, maxDigits) allows more. Parsing itself is linear in the power of
+        // two bases (2, 4, 8, 16, 32) and well under the square in the others.
         static fn parse(text: string, base: int = 10) -> BigInt { return BigInt.parse(text, base, 10000); }
         // parse, allowing at most `maxDigits` digits (in any base that is not a power of two).
         static fn parse(text: string, base: int, maxDigits: int) -> BigInt {
@@ -455,13 +547,13 @@ namespace std.types {
         fn fitsLong() -> bool { return %{ grav_big_fits_ll(self->d, self->n, self->neg) %} as bool; }
         // The value as a long; ArithmeticError when it does not fit.
         fn toLong() -> long {
-            if (!self.fitsLong()) { throw new ArithmeticError("${self.toString()} does not fit in a long"); }
+            if (!self.fitsLong()) { throw new ArithmeticError("${self.brief()} does not fit in a long"); }
             return %{ grav_big_to_ll(self->d, self->n, self->neg) %} as long;
         }
         // The value as an int; ArithmeticError when it does not fit.
         fn toInt() -> int {
             let v = self.toLong();
-            if (v < -2147483648 || v > 2147483647) { throw new ArithmeticError("${self.toString()} does not fit in an int"); }
+            if (v < -2147483648 || v > 2147483647) { throw new ArithmeticError("${self.brief()} does not fit in an int"); }
             return v as int;
         }
         // The nearest double (infinity past its range).
@@ -562,7 +654,7 @@ namespace std.types {
                 a = b;
                 b = qr[1];
             }
-            if (!(a == 1)) { throw new ArithmeticError("${self.toString()} has no inverse mod ${m.toString()}"); }
+            if (!(a == 1)) { throw new ArithmeticError("${self.brief()} has no inverse mod ${m.brief()}"); }
             return x0.mod(m);
         }
         // The greatest common divisor (never negative).
@@ -618,20 +710,21 @@ namespace std.types {
         }
 
         // ── bits ─────────────────────────────────────────────────────────────
-        // self * 2^k.
+        // self * 2^k (a negative k shifts right).
         fn shiftLeft(k: int) -> BigInt {
-            if (k < 0) { return self.shiftRight(-k); }
             let rd: uint* = null;
             let rn = 0;
-            %{ grav_big_shift(self->d, self->n, self->neg, k, 0, &rd, &rn); %};
+            // (as a long long: the opposite of the least int is not an int)
+            %{ if (k >= 0) grav_big_shift(self->d, self->n, self->neg, k, 0, &rd, &rn);
+               else grav_big_shift(self->d, self->n, self->neg, -(long long)k, 1, &rd, &rn); %};
             return BigInt.wrap(rd, rn, rn != 0 && self.neg);
         }
-        // self / 2^k, rounded toward negative infinity (as >> on a long).
+        // self / 2^k, rounded toward negative infinity (as >> on a long); a negative k shifts left.
         fn shiftRight(k: int) -> BigInt {
-            if (k < 0) { return self.shiftLeft(-k); }
             let rd: uint* = null;
             let rn = 0;
-            %{ grav_big_shift(self->d, self->n, self->neg, k, 1, &rd, &rn); %};
+            %{ if (k >= 0) grav_big_shift(self->d, self->n, self->neg, k, 1, &rd, &rn);
+               else grav_big_shift(self->d, self->n, self->neg, -(long long)k, 0, &rd, &rn); %};
             return BigInt.wrap(rd, rn, rn != 0 && self.neg);
         }
         // Bitwise and, or and xor of non-negative values; ValueError for negative ones.
@@ -686,6 +779,8 @@ namespace std.types {
             %{ grav_big_bits(self->d, self->n, o->d, o->n, op, &rd, &rn); %};
             return BigInt.wrap(rd, rn, false);
         }
+        // The number for an error message: one too long to read (and slow to print) by its size.
+        private fn brief() -> string { return self.n <= 128 ? self.toString() : "a number of ${self.bitLength()} bits"; }
         private fn copyDigits() -> uint* {
             let c: uint* = null;
             %{ c = gb_alloc(self->n); if (self->n) memcpy(c, self->d, sizeof(gb_l) * (size_t)self->n); %};

@@ -1,0 +1,13 @@
+running 11 tests
+  ok    Dir.glob reads each directory once, however many ** the pattern has (issue #147)
+  ok    Dir.glob finds what it did: names, hidden files, links, literals and ..
+  ok    File.copyTo leaves a file copied onto itself as it is (issue #153)
+  ok    Dir.removeAll removes a tree deeper than the descriptor limit, and no more (issue #155)
+  ok    String.format replaces only the template's own placeholders (issue #150)
+  ok    Semver takes no number that does not fit in a long (issue #156)
+  ok    BigInt shifts by the least int (issue #161)
+  ok    BigInt.parse is not quadratic, in any base (issue #162)
+  ok    Markdown takes a long run of backticks or closing #s in one step (issue #163)
+  ok    Regex: \s, \w and the other escapes take the linear search (issue #164)
+  ok    Regex: the escapes match the same in a long text as in a short one
+result: 11 passed, 0 failed

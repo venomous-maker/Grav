@@ -739,19 +739,49 @@ namespace std.net {
         public fn files() -> Array<FormPart> { return self.parts().filter(fn(p: FormPart) => p.isFile()); }
 
         // ── who is asking ──────────────────────────────────────────────────────
-        // The cookies the client sent (from the Cookie header).
+        // The cookies the client sent (from the Cookie header). Of a name sent more than
+        // once, the first value (see cookie).
         public fn cookies() -> HashMap<string, string> {
             let out = new HashMap<string, string>();
             for (line in self.headers.getAll("Cookie")) {
-                for (part in Str.split(line, ";")) {
-                    let eq = Str.indexOf(part, "=");
-                    if (eq > 0) { out[Str.trim(part[..eq])] = Str.trim(part[eq + 1..]); }
+                let at = 0;
+                let eq = -1;
+                let len = line.length;
+                while (at < len) {
+                    let end = Str.indexOf(line, ";", at);
+                    if (end < 0) { end = len; }
+                    if (eq < at) { eq = Str.indexOf(line, "=", at); }   // (kept while it is further on)
+                    if (eq < 0) { break; }                  // (nothing more has a name)
+                    if (eq > at && eq < end) { out.putIfAbsent(Str.trim(line[at..eq]), Str.trim(line[eq + 1..end])); }
+                    at = end + 1;
                 }
             }
             return out;
         }
-        // The value of cookie `name` ("" when the client did not send it).
-        public fn cookie(name: string) -> string { return self.cookies().getOr(name, ""); }
+        // The value of cookie `name` ("" when the client did not send it). When it was sent
+        // more than once, the first: browsers send the cookie with the longest path first,
+        // then the oldest, so one that another host of the same site planted later
+        // (Domain=.example.com) comes after the site's own. A planted cookie with a longer
+        // path still comes first: name a session cookie "__Host-...", which browsers let no
+        // other host set, or look for more than one value with cookieAll.
+        public fn cookie(name: string) -> string {
+            let all = self.cookieValues(name, true);
+            return all.size() > 0 ? all[0] : "";
+        }
+        // Every value sent for cookie `name`, in the order sent (empty when there is none).
+        public fn cookieAll(name: string) -> Array<string> { return self.cookieValues(name, false); }
+        private fn cookieValues(name: string, firstOnly: bool) -> Array<string> {
+            let out = new Array<string>();
+            for (line in self.headers.getAll("Cookie")) {
+                for (part in Str.split(line, ";")) {
+                    let eq = Str.indexOf(part, "=");
+                    if (eq <= 0 || Str.trim(part[..eq]) != name) { continue; }
+                    out.push(Str.trim(part[eq + 1..]));
+                    if (firstOnly) { return out; }
+                }
+            }
+            return out;
+        }
         // The client's IP address (without the port).
         public fn ip() -> string {
             let r = self.remote;
@@ -1149,8 +1179,9 @@ namespace std.net {
                     if (grav_l) { grav_x = 1; grav_n += 9; grav_k += (size_t)grav_l; }
                     else { int grav_m = grav_utf8_seq(grav_p + grav_k, 4); grav_n += (size_t)grav_m; grav_k += (size_t)grav_m; }
                 }
-                const char* grav_r = s;
-                if (grav_x) {                           /* (nothing to escape: the same string) */
+                const char* grav_r = 0;
+                if (!grav_x) grav_r = grav_str_retain(s);   /* (nothing to escape: the same string, held once more) */
+                else {
                     char* grav_o = grav_str_new(grav_n); size_t grav_j = 0;
                     for (grav_k = 0; grav_p[grav_k];) {
                         unsigned grav_c = grav_p[grav_k];

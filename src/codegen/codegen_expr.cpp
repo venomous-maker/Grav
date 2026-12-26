@@ -616,7 +616,7 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
                 // Class instances run their destructor chain before release.
                 const TypeRef &ft = call.args[0]->type;
                 if (ft.isNamed() && reg_->isClass(ft.name))
-                    return "grav_free_obj((void*)(" + emitExpr(*call.args[0]) + "))";
+                    return "grav_free_user((void*)(" + emitExpr(*call.args[0]) + "))";
                 if (ft.isFuture()) // waits for the task (its record goes with its last future)
                     return "grav_task_wait(" + emitExpr(*call.args[0]) + ")";
                 if (ft.isFunction() || ft.kind == TypeRef::Kind::String) // counted: released with their last reference

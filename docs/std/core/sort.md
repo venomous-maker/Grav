@@ -4,8 +4,12 @@
 
 Sorting and binary search for `Array`s. `Sort.sort` sorts arrays of numbers and
 strings in their natural order; `Sort.sortBy` sorts anything with a comparison
-function. All sorts are stable (equal elements keep their order) and use TimSort,
-which is especially fast on data that is already partly sorted.
+function. `sortBy` is stable (equal elements keep their order) and uses TimSort,
+which is especially fast on data that is already partly sorted; `sort` and
+`sortDescending` on numbers and strings use the C library's sort, where equal
+elements cannot be told apart anyway. NaNs in a float array go last, in both
+directions, with the numbers sorted before them; `isSorted` and `binarySearch` use
+the same order (`Sort.floatOrder`).
 
 A comparison function `cmp(a, b)` returns a negative number when `a` comes first,
 a positive number when `b` comes first, and 0 when they are equal.
@@ -71,10 +75,11 @@ is not consistent (it says `a < b` and `b < a`) can make the sort throw a
 - `static fn sortDescending(xs: Array<long>)` — Sorts in place, largest first.
 - `static fn isSorted(xs: Array<long>) -> bool` — Whether the elements are in ascending order.
 - `static fn binarySearch(xs: Array<long>, key: long) -> int` — In a sorted array: the index of key, or -(insertion point) - 1.
-- `static fn sort(xs: Array<float>)` — Sorts in place, smallest first.
-- `static fn sortDescending(xs: Array<float>)` — Sorts in place, largest first.
+- `static fn sort(xs: Array<float>)` — Sorts in place, smallest first; NaNs go last.
+- `static fn sortDescending(xs: Array<float>)` — Sorts in place, largest first; NaNs go last.
 - `static fn isSorted(xs: Array<float>) -> bool` — Whether the elements are in ascending order.
 - `static fn binarySearch(xs: Array<float>, key: float) -> int` — In a sorted array: the index of key, or -(insertion point) - 1.
+- `static fn floatOrder(a: float, b: float) -> int` — The order `sort` puts floats in: ascending, NaN after every number.
 - `static fn sort(xs: Array<string>)` — Sorts in place, smallest first (strings byte by byte).
 - `static fn sortDescending(xs: Array<string>)` — Sorts in place, largest first.
 - `static fn isSorted(xs: Array<string>) -> bool` — Whether the elements are in ascending order.
