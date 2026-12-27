@@ -919,14 +919,127 @@ namespace std.net {
         public fn retry(ms: int) { self.out.write("retry: ${ms}\n\n"); }
     }
 
+    %{
+    #include <errno.h>
+    #include <fcntl.h>
+    #include <sys/stat.h>
+    #include <unistd.h>
+    /* When a file last changed, in nanoseconds. */
+    static long long grav_http_file_stamp(const struct stat* st) {
+    #ifdef __APPLE__
+        return (long long)st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
+    #else
+        return (long long)st->st_mtim.tv_sec * 1000000000LL + st->st_mtim.tv_nsec;
+    #endif
+    }
+    /* Opens the ordinary file at `path` for reading: its descriptor, or -1 (errno says why).
+       Not blocking: a named pipe would wait for a writer. */
+    static int grav_http_file_open(const char* path, long long* size, long long* modified, long long* stamp) {
+        struct stat st;
+        int fd;
+        do { fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK); } while (fd < 0 && errno == EINTR);
+        if (fd < 0) return -1;
+        int e = fstat(fd, &st) != 0 ? errno : S_ISDIR(st.st_mode) ? EISDIR : !S_ISREG(st.st_mode) ? EINVAL : 0;
+        if (e) { close(fd); errno = e; return -1; }
+        *size = (long long)st.st_size; *modified = (long long)st.st_mtime; *stamp = grav_http_file_stamp(&st);
+        return fd;
+    }
+    /* Reads n bytes at `at`: how many there were (fewer at the file's end), or -1. */
+    static long long grav_http_file_read(int fd, unsigned char* out, long long n, long long at) {
+        long long got = 0;
+        while (got < n) {
+            ssize_t r = pread(fd, out + got, (size_t)(n - got), (off_t)(at + got));
+            if (r < 0 && errno == EINTR) continue;
+            if (r < 0) return -1;
+            if (r == 0) break;
+            got += r;
+        }
+        return got;
+    }
+    /* Whether what was just read may not be the file of `size` and `stamp` any more. One
+       that only grew (a log) still starts with the same bytes. */
+    static int grav_http_file_changed(int fd, long long size, long long stamp) {
+        struct stat st;
+        if (fstat(fd, &st) != 0 || (long long)st.st_size < size) return 1;
+        return (long long)st.st_size == size && grav_http_file_stamp(&st) != stamp;
+    }
+    %}
+
+    // A file, or a range of it, as a response's body: opened and measured, but read only
+    // as it is sent, 64 KB at a time, so it takes no more memory for a large file than for
+    // a small one (see HttpResponse.file). The file is closed with its last reference.
+    class FileBody {
+        private fd: int
+        private path: string
+        private stamp: long
+        // The whole file's size when it was opened.
+        public size: long
+        // When the file was last modified (unix seconds).
+        public modified: long
+        // Where the part to send starts (0: at the beginning).
+        public offset: long
+        // How many bytes to send from there (the whole file at first).
+        public length: long
+
+        // Opens the file at `path`: IOError when it cannot be read or is not an ordinary file.
+        constructor(path: string) {
+            self.path = path; self.fd = -1; self.stamp = 0; self.size = 0; self.modified = 0; self.offset = 0; self.length = 0;
+            %{ long long grav_sz = 0, grav_md = 0, grav_st = 0;
+               self->fd = grav_http_file_open(path, &grav_sz, &grav_md, &grav_st);
+               self->size = self->length = grav_sz; self->modified = grav_md; self->stamp = grav_st; %};
+            if (self.fd < 0) {
+                let why = %{ strerror(errno) %} as string;
+                throw new IOError("cannot read '${path}': ${why}");
+            }
+        }
+        destructor() { %{ if (self->fd >= 0) close(self->fd); self->fd = -1; %}; }
+
+        // The part to send, in memory: IOError when it is larger than a Bytes can be, or the
+        // file has been cut short since it was opened.
+        public fn read() -> Bytes {
+            if (self.length > 2147483647) { throw new IOError("${self.path} holds more than the 2147483647 bytes a Bytes can"); }
+            let out = new Bytes();
+            if (self.length <= 0) { return out; }
+            out.reserve(self.length as int);
+            let ok = %{ ({ long long grav_n = grav_http_file_read(self->fd, out->data, self->length, self->offset);
+                           if (grav_n > 0) out->len = (int)grav_n;
+                           grav_n == self->length; }) %} as bool;
+            if (!ok) { throw new IOError("${self.path} changed while it was read"); }
+            return out;
+        }
+        // Sends the part on `conn` in pieces of 64 KB. When the file is cut short or rewritten
+        // meanwhile it stops with an IOError, fewer bytes sent than announced: the caller must
+        // close the connection, which tells the client that the body is not whole. A file that
+        // only grows (a log) is sent up to the size it had.
+        public fn sendTo(conn: TcpStream) {
+            let piece = new Bytes();
+            piece.reserve((self.length < 65536 ? self.length : 65536) as int);
+            let at = self.offset;
+            let left = self.length;
+            while (left > 0) {
+                let n = (left < 65536 ? left : 65536) as int;
+                let ok = %{ ({ int grav_ok = grav_http_file_read(self->fd, piece->data, n, at) == n &&
+                                             !grav_http_file_changed(self->fd, self->size, self->stamp);
+                               piece->len = grav_ok ? n : 0; grav_ok; }) %} as bool;
+                if (!ok) { throw new IOError("${self.path} changed while it was sent"); }
+                conn.writeBytes(piece);
+                at += n;
+                left -= n;
+            }
+        }
+    }
+
     // A response: built by server handlers, or returned by HttpClient.
     class HttpResponse {
         // The status code (200, 404, ...).
         public status: int
         // The response headers.
         public headers: Headers
-        // The body.
+        // The body (empty for a large file: see fileBody).
         public bodyBytes: Bytes
+        // The file sent as the body while `bodyBytes` stays empty (see file), or null. To
+        // replace such a body use withBody, or set this to null.
+        public fileBody: FileBody
         // For a streamed body (see stream): called to write it, chunk by chunk.
         public streamer: fn(ResponseWriter)
         // Milliseconds the request took (set by HttpClient).
@@ -938,6 +1051,7 @@ namespace std.net {
             self.status = status;
             self.headers = new Headers();
             self.bodyBytes = new Bytes();
+            self.fileBody = null;
             self.streamer = null;
             self.elapsedMs = 0;
             self.wasCompressed = false;
@@ -1016,11 +1130,28 @@ namespace std.net {
             return r;
         }
         // A 200 response with the file at `path` (Content-Type from its extension),
-        // or 404 when it cannot be read.
+        // or 404 when there is none. A file up to 1 MiB is read into bodyBytes; a larger one
+        // is opened as fileBody and read as it is sent, in pieces, so it may be of any size.
+        // IOError when it cannot be read.
         static fn file(path: string) -> HttpResponse {
-            if (!new File(path).exists()) { return HttpResponse.notFound(); }
-            let data = new File(path).readBytes();
-            return HttpResponse.bytes(Http.contentType(path), data);
+            let f = new File(path);
+            if (!f.exists()) { return HttpResponse.notFound(); }
+            if (f.size() > 1048576) { return HttpResponse.fromFile(path); }
+            return HttpResponse.bytes(Http.contentType(path), f.readBytes());
+        }
+        // A 200 response with the file at `path` as its fileBody, whatever its size: only
+        // opened now, and read as it is sent. 404 when there is none; IOError when it cannot
+        // be read.
+        static fn fromFile(path: string) -> HttpResponse {
+            let r = new HttpResponse(200);
+            try {
+                r.fileBody = new FileBody(path);
+            } catch (e: IOError) {
+                if (!new File(path).exists()) { return HttpResponse.notFound(); }
+                throw e;
+            }
+            r.headers.set("Content-Type", Http.contentType(path));
+            return r;
         }
         // A response whose body `write` produces piece by piece (sent with chunked
         // encoding as it is written: large or slow bodies, progress, live data).
@@ -1070,6 +1201,7 @@ namespace std.net {
         // Replaces the body with text; returns this response.
         public fn withBody(text: string) -> HttpResponse {
             self.bodyBytes = Bytes.fromString(text);
+            self.fileBody = null;
             return self;
         }
 
@@ -1082,8 +1214,22 @@ namespace std.net {
         public fn isClientError() -> bool { return self.status >= 400 && self.status < 500; }
         // Whether the status is 5xx.
         public fn isServerError() -> bool { return self.status >= 500; }
-        // The body as text.
-        public fn body() -> string { return self.bodyBytes.toString(); }
+        // The body as text (a fileBody is read for it).
+        public fn body() -> string {
+            if (self.fileBody != null && self.bodyBytes.isEmpty()) { return self.fileBody.read().toString(); }
+            return self.bodyBytes.toString();
+        }
+        // The body's size in bytes, in memory or in a file (0 for a streamed one).
+        public fn bodySize() -> long {
+            if (self.fileBody != null && self.bodyBytes.isEmpty()) { return self.fileBody.length; }
+            return self.bodyBytes.size() as long;
+        }
+        // Reads a fileBody into bodyBytes.
+        public fn loadFile() {
+            if (self.fileBody == null) { return; }
+            if (self.bodyBytes.isEmpty()) { self.bodyBytes = self.fileBody.read(); }
+            self.fileBody = null;
+        }
         // The body parsed as JSON (ValueError when it is not JSON).
         public fn json() -> JsonValue { return Json.parse(self.body()); }
         // The value of response header `name` ("" when absent).

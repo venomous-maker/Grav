@@ -47,6 +47,10 @@ cannot run 'no-such-program': No such file or directory
 - `spawn()` starts the program and returns a `Child` at once: `pid()`,
   `isRunning()`, `kill()`, `signal(n)`, and `wait()` for the result.
 - `inheritOutput()` lets the program write straight to your terminal.
+- A `Child` dropped without `wait()` keeps running in the background: its input is
+  still fed to it, its output is read and thrown away (so it neither blocks on a full
+  pipe nor dies writing to a closed one), its timeout still applies, and it is reaped
+  when it exits, so it leaves no open descriptors and no zombie process.
 - A program that cannot be started throws `IOError`.
 
 ## Limits: output and timeouts
@@ -119,7 +123,9 @@ What a finished command produced.
 
 ### class Child
 
-A running program started by Command.spawn().
+A running program started by Command.spawn(). Dropped without wait(), it runs on
+in the background: its output is read and discarded, its timeout applies, and it
+is reaped when it exits (no descriptor or zombie is left).
 
 **Constructors**
 

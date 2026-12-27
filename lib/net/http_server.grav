@@ -58,7 +58,7 @@ namespace std.net {
                 if (lstat(p, &st) != 0) kind = 0;
                 else if (S_ISLNK(st.st_mode)) kind = 3;
                 else if (S_ISDIR(st.st_mode)) kind = 2;
-                else kind = j >= rn ? 1 : 0;          /* (a file with more after it: nothing) */
+                else kind = j >= rn && S_ISREG(st.st_mode) ? 1 : 0;   /* (a file with more after it, a pipe: nothing) */
             }
             i = j + 1;
         }
@@ -622,6 +622,10 @@ namespace std.net {
         // Responses at least this large (bytes) are compressed for clients that
         // accept it; 0 turns compression off (see compress).
         public compressMinBytes: int
+        // The largest file compress() compresses (serveDir's, and HttpResponse.file's over
+        // 1 MiB): it takes the whole file in memory. A larger one is sent as it is. 8 MiB by
+        // default; 0 compresses none.
+        public maxStaticCompressBytes: int
         // The codings responses are compressed with, best first: the first one the
         // client accepts (and whose library could be loaded) is used. By default
         // "zstd" (fastest, and small), "br" (Brotli: smallest, slower) and "gzip".
@@ -681,6 +685,7 @@ namespace std.net {
             self.loopLock = new Mutex();
             self.workers = 0;
             self.compressMinBytes = 0;
+            self.maxStaticCompressBytes = 8388608;
             self.encodings = ["zstd", "br", "gzip"];
             self.recoverPanics = true;
         }
@@ -742,7 +747,8 @@ namespace std.net {
         // that points outside it (a link within it is followed). So does a hidden file or
         // folder, a name starting with "." (.env, .git/config), asked for by its name or
         // reached through a link, unless allowDotfiles(true); /.well-known/ is served. Files get an ETag, so repeat visits are answered
-        // 304 Not Modified, and Range requests work.
+        // 304 Not Modified, and Range requests work. A file may be of any size: it is sent in
+        // pieces of 64 KB, and HEAD, 304 and Range answers read no more than they send.
         public fn serveDir(prefix: string, dir: string) -> HttpServer {
             let base = Str.endsWith(prefix, "/") ? prefix : prefix + "/";
             let rootNow = Path.realPath(dir);                     // (worked out once, if dir is there yet)
@@ -777,9 +783,10 @@ namespace std.net {
                     kind = 1;
                 }
                 if (kind != 1) { return HttpResponse.notFound(); }
-                let f = new File(path);
-                let res = HttpResponse.file(path);
-                res.etag("${f.size()}-${f.modified()}");
+                // Opened and measured, not read: finishResponse decides how much of it is needed.
+                let res = HttpResponse.fromFile(path);
+                if (res.fileBody == null) { return res; }         // (deleted just now)
+                res.etag("${res.fileBody.size}-${res.fileBody.modified}");
                 return res;
             });
         }
@@ -1297,9 +1304,11 @@ namespace std.net {
             // it: the thread sending it holds the server.)
             if (res.streamer == null) { req.bindContext(null, 0); }
             self.finishResponse(req, res);
+            self.settleFile(req, res);
             let keepOpen = req.keepAlive() && !res.headers.hasToken("Connection", "close") && self.running.get() == 1 &&
                            (self.maxRequestsPerConnection == 0 || count < self.maxRequestsPerConnection);
-            if (pooled != null && (res.streamer != null || res.bodyBytes.size() > 65536)) {
+            if (pooled != null && (res.streamer != null || res.bodyBytes.size() > 65536 ||
+                                   (res.fileBody != null && !HttpServer.bodiless(res, req.method)))) {
                 // A stream may run for long, and a big body may meet a slow reader:
                 // either is sent off the loop.
                 self.detach(pooled);
@@ -1531,6 +1540,8 @@ namespace std.net {
         // CORS headers, after-hooks, conditional GET (ETag) and byte ranges.
         private fn finishResponse(req: HttpRequest, res: HttpResponse) {
             if (self.corsPolicy != null) { self.corsPolicy.decorate(req, res); }
+            // (after-hooks find a file up to 1 MiB in bodyBytes, as HttpResponse.file has it)
+            if (!self.afterware.isEmpty() && res.fileBody != null && res.fileBody.length <= 1048576) { res.loadFile(); }
             for (f in self.afterware) {
                 try { f(req, res); } catch (e: Exception) {}
             }
@@ -1540,6 +1551,7 @@ namespace std.net {
             if (tag != "" && HttpServer.etagMatches(req.header("If-None-Match"), tag)) {
                 res.status = 304;
                 res.bodyBytes = new Bytes();
+                res.fileBody = null;
                 res.headers.remove("Content-Type");
                 return;
             }
@@ -1548,9 +1560,16 @@ namespace std.net {
             if (res.headers.has("ETag")) { res.headers.setDefault("Accept-Ranges", "bytes"); }
             self.maybeCompress(req, res);
         }
+        // What is left to do for a file's body: one that a hook replaced is dropped, and up
+        // to 64 KB of it is read now, to go out with the head. More is sent in pieces.
+        private fn settleFile(req: HttpRequest, res: HttpResponse) {
+            if (res.fileBody == null) { return; }
+            if (res.streamer != null || !res.bodyBytes.isEmpty()) { res.fileBody = null; return; }
+            if (res.fileBody.length <= 65536 && !HttpServer.bodiless(res, req.method)) { res.loadFile(); }
+        }
         // Compressed for a client that accepts it, when the body is large and compressible.
         private fn maybeCompress(req: HttpRequest, res: HttpResponse) {
-            if (self.compressMinBytes <= 0 || res.bodyBytes.size() < self.compressMinBytes) { return; }
+            if (self.compressMinBytes <= 0 || res.bodySize() < self.compressMinBytes) { return; }
             if (res.headers.has("Content-Encoding") || !Http.isCompressible(res.headers.get("Content-Type"))) { return; }
             res.headers.add("Vary", "Accept-Encoding");          // (uncompressed too: a cache must tell them apart)
             let accept = req.header("Accept-Encoding");
@@ -1560,6 +1579,10 @@ namespace std.net {
                 if (Http.acceptsEncoding(accept, c) && Http.canEncode(c)) { coding = c; break; }
             }
             if (coding == "") { return; }
+            if (res.fileBody != null) {
+                if (res.bodySize() > self.maxStaticCompressBytes) { return; }
+                res.loadFile();
+            }
             let packed = Http.encode(coding, res.bodyBytes);
             if (packed.size() >= res.bodyBytes.size()) { return; }   // not worth it
             res.bodyBytes = packed;
@@ -1581,22 +1604,22 @@ namespace std.net {
         }
         // "bytes=start-end" (one range): 206 with that slice, or 416.
         private static fn applyRange(range: string, res: HttpResponse) {
-            let total = res.bodyBytes.size();
+            let total = res.bodySize();
             if (!Str.startsWith(range, "bytes=") || Str.contains(range, ",")) { return; }
             let spec = Str.trim(range[6..]);
             let dash = Str.indexOf(spec, "-");
             if (dash < 0) { return; }
             let a = Str.trim(spec[..dash]);
             let b = Str.trim(spec[dash + 1..]);
-            let start = 0;
+            let start: long = 0;
             let end = total - 1;
             if (a == "") {                                   // the last b bytes
-                let n = Format.toIntOr(b, -1);
+                let n = Format.toLongOr(b, -1);
                 if (n <= 0) { return; }
                 start = total - n < 0 ? 0 : total - n;
             } else {
-                start = Format.toIntOr(a, -1);
-                if (b != "") { end = Format.toIntOr(b, -1); }
+                start = Format.toLongOr(a, -1);
+                if (b != "") { end = Format.toLongOr(b, -1); }
                 if (start < 0 || end < 0) { return; }
             }
             if (end >= total) { end = total - 1; }
@@ -1604,11 +1627,17 @@ namespace std.net {
                 res.status = 416;
                 res.headers.set("Content-Range", "bytes */${total}");
                 res.bodyBytes = new Bytes();
+                res.fileBody = null;
                 return;
             }
             res.status = 206;
             res.headers.set("Content-Range", "bytes ${start}-${end}/${total}");
-            res.bodyBytes = res.bodyBytes.slice(start, end + 1);
+            if (res.fileBody != null && res.bodyBytes.isEmpty()) {
+                res.fileBody.offset += start;
+                res.fileBody.length = end + 1 - start;
+                return;
+            }
+            res.bodyBytes = res.bodyBytes.slice(start as int, (end + 1) as int);
         }
 
         private fn send(conn: TcpStream, res: HttpResponse, keepOpen: bool, method: string) {
@@ -1619,6 +1648,11 @@ namespace std.net {
                 let w = new ResponseWriter(conn);
                 res.streamer(w);
                 w.finish();
+                return;
+            }
+            if (res.fileBody != null && !noBody) {
+                Http.writeHead(conn, first, res.headers);
+                res.fileBody.sendTo(conn);
                 return;
             }
             Http.writeMessage(conn, first, res.headers, noBody ? new Bytes() : res.bodyBytes);
@@ -1644,9 +1678,9 @@ namespace std.net {
                 h.remove("Content-Length");
                 h.set("Transfer-Encoding", "chunked");
             } else if (res.status != 204 && res.status != 304 && res.status >= 200) {
-                h.set("Content-Length", Http.intText(res.bodyBytes.size() as long));
+                h.set("Content-Length", Http.intText(res.bodySize()));
             }
-            if (!h.has("Content-Type") && res.bodyBytes.size() > 0) { h.set("Content-Type", "text/plain; charset=utf-8"); }
+            if (!h.has("Content-Type") && res.bodySize() > 0) { h.set("Content-Type", "text/plain; charset=utf-8"); }
             h.set("Connection", keepOpen ? "keep-alive" : "close");
             h.setDefault("Date", Http.date());
             h.setDefault("Server", "grav");

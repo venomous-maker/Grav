@@ -1,0 +1,4 @@
+running 2 tests
+  ok    Process output stops at maxOutputBytes
+  ok    a Child dropped without wait() closes its pipes and is reaped
+result: 2 passed, 0 failed

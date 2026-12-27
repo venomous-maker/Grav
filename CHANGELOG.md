@@ -14,6 +14,13 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Added
 
+- `HttpResponse.fromFile(path)`, `HttpResponse.fileBody`, `bodySize()` and `loadFile()`, the
+  class `FileBody` (a file sent in 64 KB pieces), and `HttpServer.maxStaticCompressBytes`
+  (8 MiB) (see Security, #174).
+
+- `Process.run(cmd, maxOutputBytes)` and `Process.execOutput(cmd, maxOutputBytes)`, and
+  `ProcessResult.outputTruncated`: 16 MB by default (see Security, #175).
+
 - `Command.maxOutputBytes(n)` and `CommandResult.outputTruncated`: at most 16 MB of a
   program's stdout, and of its stderr, by default (see Security, #170).
 
@@ -59,6 +66,18 @@ Packages state the compiler versions they need in `grav.toml`
   inline C.
 
 ### Changed
+
+- `serveDir` streams files of any size in 64 KB pieces, and answers HEAD, 304 and Range
+  without reading more than it sends; `HttpResponse.file` does the same for files over 1 MiB,
+  whose `bodyBytes` is then empty (an `after` hook blanks one with `withBody("")`). With
+  `compress(true)`, files over `maxStaticCompressBytes` (8 MiB) go out uncompressed. A file
+  cut short or rewritten while it is sent closes the connection before its Content-Length.
+  Ranges past 2 GB work. Small files are up to 25% faster (#174).
+- `Process.run` and `execOutput` stop a command that prints more than 16 MB (`run` sets
+  `outputTruncated`, `execOutput` throws `IOError`); pass `-1` for no limit. They read in
+  64 KB pieces instead of a byte at a time: large output is about 3.5 times faster (#175).
+- A `Child` dropped without `wait()` runs on in the background with its output read and
+  discarded, and is reaped when it exits (#176).
 
 - HTTP/2 and gRPC: a malformed request is reset (PROTOCOL_ERROR) where it used to run: a
   header value with NUL, CR or LF, a bad header name, a repeated, unknown or misplaced
@@ -162,6 +181,18 @@ Packages state the compiler versions they need in `grav.toml`
 ### Security
 
 Fixes to reports by @Steiner-254:
+
+- **Static files.** `serveDir` read a whole file into memory before looking at the
+  request, so HEAD, 304 or a one-byte Range on a 300 MB file each took 580 MB to 1 GB, a few
+  parallel requests killed the server, and a file over 2 GB was answered 500. Every one of
+  them now peaks at about 17 MB (#174).
+
+- **Processes.** `Process.run` and `execOutput` kept a command's whole output, and
+  grew their buffer to about 2.5 times it, so a 6 MB upload a decompressor expanded to
+  1.5 GB killed the service; they now stop at 16 MB, as `Command` does (#175). A `Child`
+  dropped without `wait()` kept three descriptors and left a zombie, so a hook that
+  starts background jobs ran out of descriptors after about 330 calls; it now closes
+  them and is reaped (#176).
 
 - **HTTP/2 headers.** The HPACK decoder returned a request's headers as one text
   separated by bytes 0x01 and 0x02, which a header value may hold, so one value

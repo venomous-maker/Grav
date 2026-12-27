@@ -15,20 +15,68 @@ namespace std.sys {
     #include <unistd.h>
     #include <stdio.h>
     #include <sys/wait.h>
+    #include <spawn.h>
+    extern char** environ;
+    #include <errno.h>
+    #include <fcntl.h>
+    #include <signal.h>
     static int grav_exit_code(int status) {
         if (status == -1) return -1;
         if (WIFEXITED(status)) return WEXITSTATUS(status);
         if (WIFSIGNALED(status)) return 128 + WTERMSIG(status);
         return status;
     }
-    static const char* grav_exec_capture(const char* cmd, int* code) {
-        FILE* p = popen(cmd, "r"); if (!p) { *code = -1; return ""; }
-        size_t cap = 4096, n = 0; char* b = grav_str_alloc(cap); int c;
-        while ((c = fgetc(p)) != EOF) {
-            if (n + 1 >= cap) { cap *= 2; b = grav_str_grow(b, cap); }
-            b[n++] = (char)c;
+    int pipe2(int fds[2], int flags);   /* Linux; hidden without _GNU_SOURCE */
+    /* As popen(cmd, "r"), with the pid kept: /bin/sh -c cmd, stdin and stderr inherited,
+       stdout read in 64 KB pieces. At most `max` bytes are kept (< 0: no limit); past
+       them the pipe is closed (what is still writing gets SIGPIPE), the shell is killed
+       and *cut is set. The buffer never grows past max + 1 bytes. */
+    static const char* grav_exec_capture(const char* cmd, long long max, int* code, int* cut) {
+        int fd[2];
+        *cut = 0;
+        if (pipe2(fd, O_CLOEXEC) != 0) { *code = -1; return ""; }
+        /* (posix_spawn, as popen: glibc starts it without copying this process's memory) */
+        if (fd[1] == 1) { int m = fcntl(1, F_DUPFD_CLOEXEC, 3); close(1); fd[1] = m; if (m < 0) { close(fd[0]); *code = -1; return ""; } }
+        posix_spawn_file_actions_t fa;
+        pid_t pid;
+        char* av[] = { (char*)"sh", (char*)"-c", (char*)cmd, 0 };
+        int bad = posix_spawn_file_actions_init(&fa);
+        if (!bad) bad = posix_spawn_file_actions_adddup2(&fa, fd[1], 1);
+        if (!bad) bad = posix_spawn(&pid, "/bin/sh", &fa, 0, av, environ);
+        posix_spawn_file_actions_destroy(&fa);
+        close(fd[1]);
+        if (bad) { close(fd[0]); *code = -1; return ""; }
+        size_t cap = 4096, n = 0;
+        if (max >= 0 && cap > (size_t)max + 1) cap = (size_t)max + 1;
+        char* b = grav_str_alloc(cap);
+        for (;;) {
+            if (n + 1 >= cap) {
+                if (max >= 0 && n >= (size_t)max) {           /* full: is there more? */
+                    char probe;
+                    ssize_t r;
+                    do { r = read(fd[0], &probe, 1); } while (r < 0 && errno == EINTR);
+                    if (r > 0) *cut = 1;
+                    break;
+                }
+                size_t want = cap * 2;
+                if (max >= 0 && want > (size_t)max + 1) want = (size_t)max + 1;
+                b = grav_str_grow(b, want); cap = want;
+            }
+            size_t room = cap - 1 - n;
+            if (room > 65536) room = 65536;
+            ssize_t r = read(fd[0], b + n, room);
+            if (r < 0 && errno == EINTR) continue;
+            if (r <= 0) break;
+            n += (size_t)r;
         }
-        b[n] = 0; *code = grav_exit_code(pclose(p)); return b;
+        close(fd[0]);
+        if (*cut) kill(pid, SIGKILL);
+        int st = 0;
+        while (waitpid(pid, &st, 0) < 0) { if (errno != EINTR) { st = -1; break; } }
+        b[n] = 0;
+        if (cap > 4096 && n + 1 < cap - cap / 4) b = grav_str_grow(b, n + 1);   /* (give back the slack) */
+        *code = grav_exit_code(st);
+        return b;
     }
     #include <signal.h>
     #include <string.h>
@@ -128,21 +176,37 @@ namespace std.sys {
     class ProcessResult {
         readonly code: int
         readonly output: string
-        constructor(code: int, output: string) { self.code = code; self.output = output; }
-        // Whether the command exited with status 0.
-        public fn ok() -> bool { return self.code == 0; }
+        // True when the command printed more than the limit and was stopped (output then
+        // holds what came before).
+        readonly outputTruncated: bool
+        constructor(code: int, output: string, outputTruncated: bool = false) {
+            self.code = code; self.output = output; self.outputTruncated = outputTruncated;
+        }
+        // Whether the command exited with status 0 (and did not print too much).
+        public fn ok() -> bool { return self.code == 0 && !self.outputTruncated; }
     }
 
     class Process {
         // Runs a shell command; returns its exit code (output goes to the terminal).
         static fn exec(cmd: string) -> int { return %{ grav_exit_code(system(cmd)) %} as int; }
-        // Runs a shell command and captures its standard output.
-        static fn execOutput(cmd: string) -> string { let c = 0; return %{ grav_exec_capture(cmd, &c) %} as string; }
-        // Runs a shell command, capturing its output and exit status.
-        static fn run(cmd: string) -> ProcessResult {
+        // Runs a shell command and captures its standard output: at most maxOutputBytes
+        // (16 MB by default, -1 for no limit), else the command is stopped and IOError
+        // thrown.
+        static fn execOutput(cmd: string, maxOutputBytes: int = 16777216) -> string {
+            let r = Process.run(cmd, maxOutputBytes);
+            if (r.outputTruncated) {
+                throw new IOError("the command printed more than ${maxOutputBytes} bytes");
+            }
+            return r.output;
+        }
+        // Runs a shell command, capturing its output and exit status. At most
+        // maxOutputBytes of output are kept (16 MB by default, -1 for no limit): a command
+        // that prints more is stopped, with outputTruncated set.
+        static fn run(cmd: string, maxOutputBytes: int = 16777216) -> ProcessResult {
             let c = 0;
-            let out = %{ grav_exec_capture(cmd, &c) %} as string;
-            return new ProcessResult(c, out);
+            let cut = 0;
+            let out = %{ grav_exec_capture(cmd, maxOutputBytes, &c, &cut) %} as string;
+            return new ProcessResult(c, out, cut != 0);
         }
         // This process's id.
         static fn pid() -> int { return %{ (int)getpid() %} as int; }

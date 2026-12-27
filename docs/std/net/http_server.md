@@ -79,6 +79,12 @@ https://app.example
   for what it points at too (`config.txt` linked to `.env` is a 404). For Laravel's layout, where
   `public/storage` links to `storage/app/public`:
   `serveDir("/", "public").allowLinksInto("storage/app/public")`.
+  Files may be of any size, over 2 GB too: one is sent in pieces of 64 KB rather than
+  read into memory, and a `HEAD`, `304` or range answer reads no more than it sends.
+  When a file is cut short or rewritten while it is sent, the connection is closed
+  before the announced `Content-Length` is reached, so the client knows that what it
+  has is not whole; one that only grows (a log) is sent up to the size it had. To
+  replace a site's files safely, move the new ones over them.
 - `upgrade(path, handler)` hands the connection over for other protocols
   ([`WebSocket.route`](websocket.md) uses it).
 
@@ -116,7 +122,9 @@ and a line over 16 KB 431.
   WASM responses of 1 KiB or more (`compressMinBytes`) for clients that send
   `Accept-Encoding: gzip`, with `Vary: Accept-Encoding` and a weak ETag. Ranges
   and streams are sent uncompressed, and so are images and archives, which are
-  compressed already.
+  compressed already. Compressing a file takes the whole of it in memory, so
+  `serveDir` sends one over `maxStaticCompressBytes` (8 MiB) as it is; 0 compresses
+  no files.
 
 ## Running
 
@@ -302,6 +310,7 @@ An HTTP/1.1 server with a router.
 - `maxUpgradesPerAddress: int` — Of those, at most this many from one address (0, the default: no limit, as clients behind a proxy share its address). Past it, 503.
 - `maxRequestsPerConnection: int` — Requests served on one connection before it is closed (0 = no limit).
 - `compressMinBytes: int` — Responses at least this large (bytes) are compressed for clients that accept it; 0 turns compression off (see compress).
+- `maxStaticCompressBytes: int` — The largest file compress() compresses (serveDir's, and HttpResponse.file's over 1 MiB): it takes the whole file in memory. A larger one is sent as it is. 8 MiB by default; 0 compresses none.
 - `encodings: Array<string>` — The codings responses are compressed with, best first: the first one the client accepts (and whose library could be loaded) is used. By default "zstd" (fastest, and small), "br" (Brotli: smallest, slower) and "gzip".
 - `recoverPanics: bool` — A panic in a handler (or middleware, or WebSocket handler) is recovered: the client gets a 500, the panic is logged, and the server keeps running. false: panics on this server's threads stop the program. Panic.setRecovery(false) turns recovery off everywhere.
 - `showErrors: bool` — Whether the 500 a thrown exception or a panic gives tells the client what it was (for development). false by default: messages hold paths, SQL and addresses, so they go to the server's error output only.
@@ -326,7 +335,7 @@ An HTTP/1.1 server with a router.
 - `fn onError(h: fn(HttpRequest, string) -> HttpResponse) -> HttpServer` — Builds the response when a handler throws (gets the error's description).
 - `fn cors(policy: Cors) -> HttpServer` — Applies a CORS policy to every route; returns this server.
 - `fn corsPolicyOrNull() -> Cors` — The policy set with cors(), or null.
-- `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` get 404: with "..", and through a symbolic link that points outside it (a link within it is followed). So does a hidden file or folder, a name starting with "." (.env, .git/config), asked for by its name or reached through a link, unless allowDotfiles(true); /.well-known/ is served. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work.
+- `fn serveDir(prefix: string, dir: string) -> HttpServer` — Serves the files under `dir` at URLs starting with `prefix` ("/static" maps /static/css/site.css to dir/css/site.css; a folder serves its index.html). Paths that try to leave `dir` get 404: with "..", and through a symbolic link that points outside it (a link within it is followed). So does a hidden file or folder, a name starting with "." (.env, .git/config), asked for by its name or reached through a link, unless allowDotfiles(true); /.well-known/ is served. Files get an ETag, so repeat visits are answered 304 Not Modified, and Range requests work. A file may be of any size: it is sent in pieces of 64 KB, and HEAD, 304 and Range answers read no more than they send.
 - `fn compress(on: bool) -> HttpServer` — Compresses text, JSON and other compressible responses of 1 KiB or more for clients that accept it (Accept-Encoding: zstd, br or gzip; see encodings); returns this server.
 - `fn allowEncodedSlashes(on: bool) -> HttpServer` — Whether a path may hold an encoded slash or backslash (%2F, %5C); returns this server. Off (the default), such a request is answered 400. On, the path is split on its real slashes and each segment decoded afterwards: an encoded slash is part of its segment, so "/files/a%2Fb" matches "/files/:name" with the parameter "a/b" (check it before using it as a file name), and req.path shows it as "%2F". serveDir answers 404 for one.
 - `fn allowDotfiles(on: bool) -> HttpServer` — Whether serveDir serves hidden files and folders, names starting with "." (off by default: .env, .git and .npmrc stay private); returns this server.

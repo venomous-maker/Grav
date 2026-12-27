@@ -83,6 +83,15 @@ hello grav
 `attachment(filename)`, `setCookie(...)`, `clearCookie(name)`, `withStatus(code)`,
 `withBody(text)`.
 
+`file(path)` reads a file up to 1 MiB into `bodyBytes`. A larger one is only opened:
+`bodyBytes` stays empty, `fileBody` (a `FileBody`) holds the file, and the server reads
+it in pieces of 64 KB as it sends it, so a handler can return a file of any size.
+`bodySize()` is the size either way, `body()` reads the file, and `loadFile()` moves it
+into `bodyBytes`. To replace such a body, in an `after` hook say, use `withBody(text)`,
+give `bodyBytes` something, or set `fileBody` to null: emptying `bodyBytes` alone leaves
+the file in place. `fromFile(path)` opens a file of any size this way. Build a new
+response for each request rather than keeping one.
+
 Reading one (on the client side): `status`, `ok()`, `isRedirect()`,
 `isClientError()`, `isServerError()`, `body()`, `json()`, `getHeader(name)`,
 `mediaType()`, `cookies()`, `elapsedMs`, and `ensureOk()` to throw on a
@@ -373,6 +382,28 @@ Server-sent events (text/event-stream) on a streamed response.
 - `fn comment(text: string)` — Sends a comment (keeps idle connections open through proxies); each of its lines is a comment line.
 - `fn retry(ms: int)` — Tells the client how long to wait before reconnecting.
 
+### class FileBody
+
+A file, or a range of it, as a response's body: opened and measured, but read only
+as it is sent, 64 KB at a time, so it takes no more memory for a large file than for
+a small one (see HttpResponse.file). The file is closed with its last reference.
+
+**Constructors**
+
+- `new FileBody(path: string)` — Opens the file at `path`: IOError when it cannot be read or is not an ordinary file.
+
+**Fields**
+
+- `size: long` — The whole file's size when it was opened.
+- `modified: long` — When the file was last modified (unix seconds).
+- `offset: long` — Where the part to send starts (0: at the beginning).
+- `length: long` — How many bytes to send from there (the whole file at first).
+
+**Methods**
+
+- `fn read() -> Bytes` — The part to send, in memory: IOError when it is larger than a Bytes can be, or the file has been cut short since it was opened.
+- `fn sendTo(conn: TcpStream)` — Sends the part on `conn` in pieces of 64 KB. When the file is cut short or rewritten meanwhile it stops with an IOError, fewer bytes sent than announced: the caller must close the connection, which tells the client that the body is not whole. A file that only grows (a log) is sent up to the size it had.
+
 ### class HttpResponse
 
 A response: built by server handlers, or returned by HttpClient.
@@ -408,7 +439,8 @@ A response: built by server handlers, or returned by HttpClient.
 - `static fn noContent() -> HttpResponse` — 204 No Content (no body).
 - `static fn notModified() -> HttpResponse` — 304 Not Modified (no body).
 - `static fn bytes(contentType: string, data: Bytes) -> HttpResponse` — A 200 response with raw bytes and the given Content-Type.
-- `static fn file(path: string) -> HttpResponse` — A 200 response with the file at `path` (Content-Type from its extension), or 404 when it cannot be read.
+- `static fn file(path: string) -> HttpResponse` — A 200 response with the file at `path` (Content-Type from its extension), or 404 when there is none. A file up to 1 MiB is read into bodyBytes; a larger one is opened as fileBody and read as it is sent, in pieces, so it may be of any size. IOError when it cannot be read.
+- `static fn fromFile(path: string) -> HttpResponse` — A 200 response with the file at `path` as its fileBody, whatever its size: only opened now, and read as it is sent. 404 when there is none; IOError when it cannot be read.
 - `static fn stream(contentType: string, write: fn(ResponseWriter)) -> HttpResponse` — A response whose body `write` produces piece by piece (sent with chunked encoding as it is written: large or slow bodies, progress, live data).
 - `static fn eventStream(events: fn(EventStream)) -> HttpResponse` — Server-sent events: `events` runs with the stream open; the response ends when it returns (browsers read it with EventSource).
 - `static fn reason(code: int) -> string` — The reason phrase for a status code ("Not Found" for 404).
@@ -417,7 +449,8 @@ A response: built by server handlers, or returned by HttpClient.
 
 - `status: int` — The status code (200, 404, ...).
 - `headers: Headers` — The response headers.
-- `bodyBytes: Bytes` — The body.
+- `bodyBytes: Bytes` — The body (empty for a large file: see fileBody).
+- `fileBody: FileBody` — The file sent as the body while `bodyBytes` stays empty (see file), or null. To replace such a body use withBody, or set this to null.
 - `streamer: fn(ResponseWriter)` — For a streamed body (see stream): called to write it, chunk by chunk.
 - `elapsedMs: long` — Milliseconds the request took (set by HttpClient).
 - `wasCompressed: bool` — Whether HttpClient decompressed the body (it came gzip- or deflate-encoded).
@@ -440,7 +473,9 @@ A response: built by server handlers, or returned by HttpClient.
 - `fn isRedirect() -> bool` — Whether the status is a redirect (3xx with a Location).
 - `fn isClientError() -> bool` — Whether the status is 4xx.
 - `fn isServerError() -> bool` — Whether the status is 5xx.
-- `fn body() -> string` — The body as text.
+- `fn body() -> string` — The body as text (a fileBody is read for it).
+- `fn bodySize() -> long` — The body's size in bytes, in memory or in a file (0 for a streamed one).
+- `fn loadFile()` — Reads a fileBody into bodyBytes.
 - `fn json() -> JsonValue` — The body parsed as JSON (ValueError when it is not JSON).
 - `fn getHeader(name: string) -> string` — The value of response header `name` ("" when absent).
 - `fn mediaType() -> string` — The Content-Type without parameters, lower case.

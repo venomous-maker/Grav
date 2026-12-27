@@ -1,0 +1,254 @@
+// Files served over HTTP (security batch 15, issue #174): what a request costs in memory
+// does not depend on the file's size, files over 2 GB work, and one that changes while it
+// is sent ends the connection instead of a body that looks whole.
+import "std"
+import "std/net"
+
+fn rig(name: string) -> string {
+    let dir = Dir.temp() + "/grav-b15a-" + name + "-" + Hash.randomToken(6)
+    Dir.create(dir)
+    return dir
+}
+// Makes `path` `size` bytes long (a hole where nothing was written, so it takes no room).
+fn resize(path: string, size: long) { assert(%{ truncate(path, (off_t)size) == 0 %} as bool) }
+fn put(path: string, at: long, text: string) {
+    assert(%{ ({ int grav_fd = open(path, O_WRONLY); int grav_ok = pwrite(grav_fd, text, strlen(text), (off_t)at) == (ssize_t)strlen(text); close(grav_fd); grav_ok; }) %} as bool)
+}
+fn sparse(path: string, size: long) { new File(path).write(""); resize(path, size) }
+// Bytes that differ from piece to piece.
+fn pattern(n: int) -> Bytes {
+    let b = new Bytes()
+    b.reserve(n + 8)
+    let i = 0
+    while (b.size() < n) { b.appendUint((i * 2654435761) & 4294967295, 4); i += 1 }
+    return b.slice(0, n)
+}
+fn peakMb() -> long { return Process.peakMemoryUsage() / 1048576 }
+// How many files under `dir` this process has open.
+fn openFiles(dir: string) -> int {
+    let n = 0
+    for (f in Dir.list("/proc/self/fd")) { if (Str.startsWith(Path.realPath("/proc/self/fd/" + f), dir + "/")) { n += 1 } }
+    return n
+}
+
+// One request on its own connection, read no further than its head.
+class Reply {
+    public conn: TcpStream
+    public status: int
+    public headers: Headers
+    constructor(s: HttpServer, method: string, path: string, extra: string = "") {
+        self.conn = TcpStream.connect("127.0.0.1", s.port())
+        self.conn.setTimeoutMs(20000)
+        self.conn.write(method + " " + path + " HTTP/1.1\r\nHost: x\r\nConnection: close\r\n" + extra + "\r\n")
+        self.status = Format.toInt(Str.split(self.conn.readLine(), " ")[1])
+        self.headers = new Headers()
+        Http.readHeaders(self.conn, self.headers)
+    }
+    public fn head(name: string) -> string { return self.headers.get(name) }
+    public fn length() -> long { return Format.toLongOr(self.head("Content-Length"), -1) }
+    // How many bytes come until the server closes (kept nowhere).
+    public fn drain() -> long {
+        let h = self.conn.handle()
+        let n = %{ ({ int grav_got = 0; grav_sock_consume((GravSock*)h, 0, 1 << 30, &grav_got); grav_got; }) %} as long
+        self.conn.close()
+        return n
+    }
+}
+fn site(dir: string) -> HttpServer {
+    let s = new HttpServer()
+    s.serveDir("/f", dir)
+    s.get("/one/:name", fn(req: HttpRequest) => HttpResponse.file(dir + "/" + req.param("name")).etag("v1"))
+    s.start("127.0.0.1", 0)
+    return s
+}
+
+test "HEAD, 304, ranges and whole files take no memory for the file's size (issue #174)" {
+    let dir = rig("mem")
+    let size: long = 200000000
+    sparse(dir + "/big.bin", size)
+    let s = site(dir)
+    new Reply(s, "GET", "/f/none").drain()
+    let before = peakMb()
+    for (at in ["/f/big.bin", "/one/big.bin"]) {
+        let h = new Reply(s, "HEAD", at)
+        assertEq("${h.status} ${h.length()} ${h.head("Accept-Ranges")} ${h.drain()}", "200 ${size} bytes 0")
+        let same = new Reply(s, "GET", at, "If-None-Match: " + h.head("ETag") + "\r\n")
+        assertEq("${same.status} ${same.length()} ${same.drain()}", "304 -1 0")
+        let one = new Reply(s, "GET", at, "Range: bytes=0-0\r\n")
+        assertEq("${one.status} ${one.head("Content-Range")} ${one.drain()}", "206 bytes 0-0/${size} 1")
+        let none = new Reply(s, "GET", at, "Range: bytes=${size}-\r\n")
+        assertEq("${none.status} ${none.head("Content-Range")} ${none.drain()}", "416 bytes */${size} 0")
+        let all = new Reply(s, "GET", at)
+        assertEq("${all.status} ${all.length()} ${all.drain()}", "200 ${size} ${size}")
+    }
+    assert(peakMb() - before < 60, "peak memory grew by ${peakMb() - before} MB")
+    s.stop()
+    Dir.removeAll(dir)
+}
+
+test "a file over 2 GB is served, whole or in ranges (issue #174)" {
+    let dir = rig("huge")
+    let size: long = 5000000000
+    let path = dir + "/huge.iso"
+    sparse(path, size)
+    put(path, 4999999990, "0123456789")
+    put(path, 0, "start")
+    let s = site(dir)
+    let before = peakMb()
+    assertEq(new Reply(s, "HEAD", "/f/huge.iso").length(), size)
+    let get = fn(range: string) -> string {
+        let r = new Reply(s, "GET", "/f/huge.iso", "Range: bytes=" + range + "\r\n")
+        return "${r.status} ${r.head("Content-Range")} ${r.length() < 100 ? r.conn.readAll() : ""}"
+    }
+    assertEq(get("4999999992-4999999994"), "206 bytes 4999999992-4999999994/5000000000 234")
+    assertEq(get("4999999998-"), "206 bytes 4999999998-4999999999/5000000000 89")
+    assertEq(get("-3"), "206 bytes 4999999997-4999999999/5000000000 789")
+    assertEq(get("4999999999-9999999999"), "206 bytes 4999999999-4999999999/5000000000 9")
+    assertEq(get("5000000000-"), "416 bytes */5000000000 ")
+    assertEq(get("-9999999999"), "206 bytes 0-4999999999/5000000000 ")
+    let all = new Reply(s, "GET", "/f/huge.iso")
+    assertEq("${all.status} ${all.length()} ${all.conn.readText(5)}", "200 5000000000 start")
+    all.conn.close()                                       // (the client goes away: the server goes on)
+    assertEq(new Reply(s, "GET", "/f/none").status, 404)
+    assert(peakMb() - before < 60, "peak memory grew by ${peakMb() - before} MB")
+    s.stop()
+    Dir.removeAll(dir)
+}
+
+test "a file cut short or rewritten while it is sent ends the connection (issue #174)" {
+    let dir = rig("change")
+    let path = dir + "/a.bin"
+    let size: long = 64000000
+    let s = site(dir)
+    let during = fn(change: fn()) -> long {
+        sparse(path, size)
+        let r = new Reply(s, "GET", "/f/a.bin")
+        assertEq(r.length(), size)
+        Time.sleepMs(100)                                  // (the server waits for this slow reader)
+        change()
+        return r.drain()
+    }
+    let cut = during(fn() { resize(path, 1000) })
+    assert(cut > 0 && cut < size, "cut short: ${cut}")
+    let rewritten = during(fn() { put(path, 0, "other") })
+    assert(rewritten > 0 && rewritten < size, "rewritten: ${rewritten}")
+    // one that only grows (a log) is sent up to the size it had
+    assertEq(during(fn() { new File(path).append("one more line\n") }), size)
+    // one replaced by another (as a deploy does) is sent as it was
+    assertEq(during(fn() { new File(dir + "/b").write("new"); new File(dir + "/b").moveTo(path) }), size)
+    assertEq(HttpClient.fetch(s.baseUrl() + "/f/a.bin").body(), "new")
+    s.stop()
+    Dir.removeAll(dir)
+}
+
+test "every size and range of a file arrives byte for byte, and its file is closed" {
+    let dir = rig("bytes")
+    let data = pattern(1500000)
+    let sizes = [0, 1, 65535, 65536, 65537, 131072, 1048576, 1048577, 1500000]
+    for (n in sizes) { new File(dir + "/${n}.bin").writeBinary(data.slice(0, n).toBinary()) }
+    let s = site(dir)
+    let http = new HttpClient()
+    for (at in ["/f", "/one"]) {
+        for (n in sizes) {
+            let url = s.baseUrl() + at + "/${n}.bin"
+            let r = http.get(url)
+            assertEq("${n} ${r.status} ${r.getHeader("Content-Length")} ${r.bodyBytes.toHex() == data.slice(0, n).toHex()}", "${n} 200 ${n} true")
+            for ((a, b) in [(0, 65535), (1, 65536), (65535, 65536), (65530, 140000), (1000000, 1499999)]) {
+                let part = http.send("GET", url, null, "", new Headers().set("Range", "bytes=${a}-${b}"))
+                let end = b + 1 < n ? b + 1 : n
+                assertEq("${n}: ${a}-${b} ${part.status}", "${n}: ${a}-${b} ${a < n ? 206 : 416}")
+                if (a < n) { assert(part.bodyBytes.toHex() == data.slice(a, end).toHex(), "${n}: ${a}-${b}") }
+            }
+        }
+    }
+    let tries = 0
+    let real = Path.realPath(dir)
+    while (openFiles(real) > 0 && tries < 200) { Time.sleepMs(10); tries += 1 }
+    assertEq(openFiles(real), 0)
+    http.close()
+    s.stop()
+    Dir.removeAll(dir)
+}
+
+test "a large file arrives whole over TLS" {
+    let dir = rig("tls")
+    let data = pattern(1500000)
+    new File(dir + "/a.bin").writeBinary(data.toBinary())
+    let s = new HttpServer()
+    s.serveDir("/f", dir)
+    s.startTls(0, TlsContext.selfSigned("localhost"))
+    let http = new HttpClient()
+    http.tls = TlsContext.insecureClient()
+    let r = http.get("https://localhost:${s.port()}/f/a.bin")
+    assertEq("${r.status} ${r.bodyBytes.toHex() == data.toHex()}", "200 true")
+    let part = http.send("GET", "https://localhost:${s.port()}/f/a.bin", null, "", new Headers().set("Range", "bytes=70000-270000"))
+    assertEq("${part.status} ${part.bodyBytes.toHex() == data.slice(70000, 270001).toHex()}", "206 true")
+    http.close()
+    s.stop()
+    Dir.removeAll(dir)
+}
+
+test "files are compressed up to maxStaticCompressBytes and sent as they are above it" {
+    let dir = rig("pack")
+    new File(dir + "/a.txt").write(Str.repeat("grav ", 60000))
+    new File(dir + "/b.txt").write(Str.repeat("grav ", 60001))
+    sparse(dir + "/big.txt", 200000000)
+    let s = site(dir)
+    s.compress(true)
+    let get = fn(method: string, name: string) -> string {
+        let r = new Reply(s, method, "/f/" + name, "Accept-Encoding: gzip\r\n")
+        let n = r.length()
+        let got = r.drain()
+        assertEq(got, method == "HEAD" ? 0 as long : n)
+        return "${r.head("Content-Encoding")} ${r.head("Vary")} ${Str.startsWith(r.head("ETag"), "W/")} ${n >= 200000 ? n : 0}"
+    }
+    let before = peakMb()
+    assertEq(get("HEAD", "big.txt"), " Accept-Encoding false 200000000")
+    assertEq(get("GET", "big.txt"), " Accept-Encoding false 200000000")
+    assert(peakMb() - before < 60, "peak memory grew by ${peakMb() - before} MB")
+    s.maxStaticCompressBytes = 300000
+    assertEq(get("GET", "a.txt"), "gzip Accept-Encoding true 0")
+    assertEq(get("HEAD", "a.txt"), "gzip Accept-Encoding true 0")
+    assertEq(get("GET", "b.txt"), " Accept-Encoding false 300005")
+    s.stop()
+    Dir.removeAll(dir)
+}
+
+test "hooks and handlers see and replace a file's body" {
+    let dir = rig("hooks")
+    new File(dir + "/small.txt").write("small")
+    sparse(dir + "/big.bin", 2000000)
+    let seen = new Array<string>()
+    let s = site(dir)
+    s.after(fn(req: HttpRequest, res: HttpResponse) {
+        seen.push("${res.bodySize()} ${res.bodyBytes.size()}")
+        if (req.query("x") == "text") { res.withBody("replaced") }
+        if (req.query("x") == "empty") { res.withBody("") }
+        if (req.query("x") == "bytes") { res.bodyBytes = Bytes.fromString("bytes") }
+        if (req.query("x") == "gone") { res.status = 410 }
+    })
+    let get = fn(p: string) -> string { let r = HttpClient.fetch(s.baseUrl() + p); return "${r.status} ${r.bodyBytes.size() < 100 ? r.body() : "${r.bodyBytes.size()}"}" }
+    assertEq(get("/f/small.txt"), "200 small")
+    assertEq(get("/f/big.bin"), "200 2000000")
+    for (at in ["/f/small.txt", "/f/big.bin", "/one/big.bin"]) {
+        assertEq(get(at + "?x=text") + "|" + get(at + "?x=empty") + "|" + get(at + "?x=bytes"), "200 replaced|200 |200 bytes")
+    }
+    assertEq(get("/f/big.bin?x=gone"), "410 2000000")
+    assertEq(seen[0] + ", " + seen[1], "5 5, 2000000 0")
+    s.stop()
+    let r = HttpResponse.file(dir + "/big.bin")
+    assertEq("${r.bodyBytes.size()} ${r.bodySize()} ${r.fileBody.read().size()}", "0 2000000 2000000")
+    r.loadFile()
+    assertEq("${r.bodyBytes.size()} ${r.fileBody == null}", "2000000 true")
+    Dir.removeAll(dir)
+}
+
+test "serveDir answers at once for what is not an ordinary file" {
+    let dir = rig("pipe")
+    let pipe = dir + "/pipe"
+    assert(%{ mkfifo(pipe, 0600) == 0 %} as bool)
+    let s = site(dir)
+    assertEq(new Reply(s, "GET", "/f/pipe").status, 404)
+    s.stop()
+    Dir.removeAll(dir)
+}

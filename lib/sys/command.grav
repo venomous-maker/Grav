@@ -30,6 +30,7 @@ namespace std.sys {
     #include <sys/types.h>
     #include <sys/wait.h>
     #include <unistd.h>
+    #include <pthread.h>
     #include <sys/syscall.h>
     int pipe2(int fds[2], int flags);   /* Linux; hidden without _GNU_SOURCE */
     extern char** environ;
@@ -145,7 +146,7 @@ namespace std.sys {
     /* Feed `input`, collect stdout/stderr, and wait (killing the child after
        timeoutMs when >= 0). Returns 1 if the timeout fired. */
     static int grav_child_finish(GravChild* ch, const char* input, long long timeoutMs, long long maxOut,
-                                 const char** outS, const char** errS, int* cut) {
+                                 const char** outS, const char** errS, int* cut, int keep) {
         GravBuf ob = {0, 0, 0}, eb = {0, 0, 0};
         if (!grav_buf_add(&ob, "", 0, -1) || !grav_buf_add(&eb, "", 0, -1)) abort();
         *cut = 0;
@@ -178,12 +179,12 @@ namespace std.sys {
             }
             if (oo >= 0 && (fds[oo].revents & (POLLIN | POLLHUP | POLLERR))) {
                 ssize_t r = read(ch->out_fd, buf, sizeof buf);
-                if (r > 0) { if (!grav_buf_add(&ob, buf, (size_t)r, maxOut)) { *cut = 1; break; } }
+                if (r > 0 && keep) { if (!grav_buf_add(&ob, buf, (size_t)r, maxOut)) { *cut = 1; break; } }
                 else if (r == 0 || errno != EINTR) { close(ch->out_fd); ch->out_fd = -1; }
             }
             if (eo >= 0 && (fds[eo].revents & (POLLIN | POLLHUP | POLLERR))) {
                 ssize_t r = read(ch->err_fd, buf, sizeof buf);
-                if (r > 0) { if (!grav_buf_add(&eb, buf, (size_t)r, maxOut)) { *cut = 1; break; } }
+                if (r > 0 && keep) { if (!grav_buf_add(&eb, buf, (size_t)r, maxOut)) { *cut = 1; break; } }
                 else if (r == 0 || errno != EINTR) { close(ch->err_fd); ch->err_fd = -1; }
             }
         }
@@ -210,6 +211,51 @@ namespace std.sys {
         *outS = ob.p; *errS = eb.p;
         return timedOut;
     }
+
+    /* A Child dropped without wait(): one that has exited is reaped at once; one still
+       running is handed to a detached thread that feeds its input, reads and discards
+       its output (so it neither blocks on a full pipe nor dies of SIGPIPE), applies its
+       timeout and reaps it. No descriptor or zombie outlives the program's own end. */
+    typedef struct { GravChild* ch; char* input; long long timeout; } GravOrphan;
+    static void* grav_orphan_main(void* arg) {
+        GravOrphan* o = (GravOrphan*)arg;
+        const char *out, *err;
+        int cut;
+        grav_child_finish(o->ch, o->input, o->timeout, -1, &out, &err, &cut, 0);
+        free((void*)out); free((void*)err);
+        free(o->input); free(o->ch); free(o);
+        return 0;
+    }
+    static void grav_child_drop(GravChild* ch, const char* input, long long timeout) {
+        if (!ch->pid || (ch->exited && ch->in_fd < 0 && ch->out_fd < 0 && ch->err_fd < 0)) { free(ch); return; }
+        if (!grav_child_running(ch)) {
+            if (ch->in_fd >= 0) close(ch->in_fd);
+            if (ch->out_fd >= 0) close(ch->out_fd);
+            if (ch->err_fd >= 0) close(ch->err_fd);
+            if (ch->group) kill(-ch->pid, SIGKILL);
+            free(ch);
+            return;
+        }
+        GravOrphan* o = (GravOrphan*)malloc(sizeof *o);
+        char* in = input ? strdup(input) : 0;
+        pthread_attr_t at;
+        pthread_t t;
+        int started = 0;
+        if (o && (in || !input) && pthread_attr_init(&at) == 0) {
+            o->ch = ch; o->input = in; o->timeout = timeout;
+            pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+            pthread_attr_setstacksize(&at, 256 * 1024);
+            started = pthread_create(&t, &at, grav_orphan_main, o) == 0;
+            pthread_attr_destroy(&at);
+        }
+        if (started) return;
+        /* no thread: let go of the pipes, at least (it may die of SIGPIPE) */
+        free(o); free(in);
+        if (ch->in_fd >= 0) close(ch->in_fd);
+        if (ch->out_fd >= 0) close(ch->out_fd);
+        if (ch->err_fd >= 0) close(ch->err_fd);
+        free(ch);
+    }
     %}
 
     // What a finished command produced.
@@ -235,7 +281,9 @@ namespace std.sys {
         }
     }
 
-    // A running program started by Command.spawn().
+    // A running program started by Command.spawn(). Dropped without wait(), it runs on
+    // in the background: its output is read and discarded, its timeout applies, and it
+    // is reaped when it exits (no descriptor or zombie is left).
     class Child {
         private h: byte*        // GravChild*
         private input: string
@@ -244,7 +292,8 @@ namespace std.sys {
         constructor(h: byte*, input: string, timeout: int, maxOut: int = 16777216) {
             self.h = h; self.input = input; self.timeout = timeout; self.maxOut = maxOut;
         }
-        destructor() { %{ free(self->h); %}; }
+        // (dropped without wait(): see grav_child_drop)
+        destructor() { %{ grav_child_drop((GravChild*)self->h, self->input, self->timeout); %}; }
         // The child process's id.
         public fn pid() -> int { return %{ ((GravChild*)self->h)->pid %} as int; }
         // Whether the program is still running.
@@ -262,7 +311,7 @@ namespace std.sys {
             let out = "";
             let err = "";
             let cut = 0;
-            let timedOut = %{ grav_child_finish((GravChild*)self->h, self->input, self->timeout, self->maxOut, &out, &err, &cut) %} as bool;
+            let timedOut = %{ grav_child_finish((GravChild*)self->h, self->input, self->timeout, self->maxOut, &out, &err, &cut, 1) %} as bool;
             let code = %{ grav_status_code(((GravChild*)self->h)->status) %} as int;
             return new CommandResult(code, out, err, timedOut, cut != 0);
         }

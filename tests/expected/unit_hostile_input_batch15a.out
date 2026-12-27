@@ -1,0 +1,10 @@
+running 8 tests
+  ok    HEAD, 304, ranges and whole files take no memory for the file's size (issue #174)
+  ok    a file over 2 GB is served, whole or in ranges (issue #174)
+  ok    a file cut short or rewritten while it is sent ends the connection (issue #174)
+  ok    every size and range of a file arrives byte for byte, and its file is closed
+  ok    a large file arrives whole over TLS
+  ok    files are compressed up to maxStaticCompressBytes and sent as they are above it
+  ok    hooks and handlers see and replace a file's body
+  ok    serveDir answers at once for what is not an ordinary file
+result: 8 passed, 0 failed

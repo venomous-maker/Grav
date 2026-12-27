@@ -34,6 +34,12 @@ true
 - `run(cmd)` returns a `ProcessResult` with the exit `code` and the standard `output` (standard error still goes to the terminal).
 - `exec(cmd)` returns only the exit code, with the output going to your terminal.
 - `execOutput(cmd)` returns only the output.
+- `run` and `execOutput` keep at most 16 MB of output (`maxOutputBytes`, the second
+  argument; `-1` for no limit). A command that prints more is stopped (its pipe is
+  closed and the shell killed): `run` sets `outputTruncated` and `ok()` is `false`,
+  `execOutput` throws `IOError`. A command whose output depends on outside data (a
+  decompressor fed an upload) needs that limit. For a timeout, separate stderr or
+  arguments without a shell, use [`Command`](command.md).
 - `args()` is the command line as an `Array<string>`; `sleepMs`, `exit` and `pid`
   do what their names say.
 - `executable()` is the running program's absolute path (from `/proc/self/exe` on
@@ -84,24 +90,25 @@ The result of Process.run: the exit code and everything the command printed.
 
 **Constructors**
 
-- `new ProcessResult(code: int, output: string)`
+- `new ProcessResult(code: int, output: string, outputTruncated: bool = false)`
 
 **Fields**
 
 - `readonly code: int`
 - `readonly output: string`
+- `readonly outputTruncated: bool` — True when the command printed more than the limit and was stopped (output then holds what came before).
 
 **Methods**
 
-- `fn ok() -> bool` — Whether the command exited with status 0.
+- `fn ok() -> bool` — Whether the command exited with status 0 (and did not print too much).
 
 ### class Process
 
 **Static members**
 
 - `static fn exec(cmd: string) -> int` — Runs a shell command; returns its exit code (output goes to the terminal).
-- `static fn execOutput(cmd: string) -> string` — Runs a shell command and captures its standard output.
-- `static fn run(cmd: string) -> ProcessResult` — Runs a shell command, capturing its output and exit status.
+- `static fn execOutput(cmd: string, maxOutputBytes: int = 16777216) -> string` — Runs a shell command and captures its standard output: at most maxOutputBytes (16 MB by default, -1 for no limit), else the command is stopped and IOError thrown.
+- `static fn run(cmd: string, maxOutputBytes: int = 16777216) -> ProcessResult` — Runs a shell command, capturing its output and exit status. At most maxOutputBytes of output are kept (16 MB by default, -1 for no limit): a command that prints more is stopped, with outputTruncated set.
 - `static fn pid() -> int` — This process's id.
 - `static fn setUmask(mask: int) -> int` — Sets the process's umask, the permission bits taken away from every file and directory it creates from now on (0o077: nothing for anyone else); returns the one before.
 - `static fn executable() -> string` — The running program's absolute path ("/home/ada/app/server"): to start more copies of itself (workers), or find files installed beside it.

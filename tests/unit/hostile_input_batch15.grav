@@ -1,0 +1,55 @@
+// Batch 15 (#175, #176): Process keeps at most maxOutputBytes of a command's output,
+// and a Child dropped without wait() leaves no descriptors or zombies behind.
+import "std"
+
+fn sh(line: string) -> string { return Str.trim(new Command("sh").arg("-c").arg(line).run().stdout) }
+fn openFds() -> int { return Format.toIntOr(sh("ls /proc/${Process.pid()}/fd | wc -l"), -1) }
+fn zombies() -> int { return Format.toIntOr(sh("ps -o stat= --ppid ${Process.pid()} | grep -c Z"), -1) }
+fn alive(tag: string) -> bool { return new Command("sh").arg("-c").arg("pgrep -f '" + tag + "' >/dev/null").run().code == 0 }
+
+test "Process output stops at maxOutputBytes" {
+    let r = Process.run("yes")
+    assertEq(r.output.length, 16777216)
+    assert(r.outputTruncated)
+    assertEq(r.ok(), false)
+    let exact = Process.run("yes | head -c 5000", 5000)
+    assertEq(exact.output.length, 5000)
+    assertEq(exact.outputTruncated, false)
+    assert(exact.ok())
+    let over = Process.run("yes | head -c 5001", 5000)
+    assertEq(over.output.length, 5000)
+    assert(over.outputTruncated)
+    assertEq(Process.run("yes abc | head -c 20000000", -1).output.length, 20000000)
+    let caught = ""
+    try { Process.execOutput("yes", 10) } catch (e: IOError) { caught = e.message() }
+    assertEq(caught, "the command printed more than 10 bytes")
+    assertEq(Str.trim(Process.execOutput("echo hello | tr a-z A-Z")), "HELLO")
+    let failed = Process.run("echo out; exit 3")
+    assertEq(failed.code, 3)
+    assertEq(failed.output, "out\n")
+    assertEq(Process.run("true", 0).outputTruncated, false)
+    assert(Process.run("echo x", 0).outputTruncated)
+}
+
+test "a Child dropped without wait() closes its pipes and is reaped" {
+    let before = openFds()
+    for (i in 0..600) { new Command("true").arg("deploy").spawn() }
+    Time.sleepMs(300)
+    assertEq(openFds(), before)
+    assertEq(zombies(), 0)
+    // a dropped child that prints more than a pipe holds still runs to its end
+    let mark = OS.getEnvOr("TMPDIR", "/tmp") + "/grav-b15-${Process.pid()}.done"
+    new File(mark).delete()
+    new Command("sh").arg("-c").arg("yes | head -c 1000000; echo ok > " + mark).spawn()
+    let t0 = Time.nowMs()
+    while (!new File(mark).exists() && Time.nowMs() - t0 < 10000) { Time.sleepMs(20) }
+    assert(new File(mark).exists())
+    new File(mark).delete()
+    // and its timeout still applies, to its whole group
+    new Command("sh").arg("-c").arg("sleep 881 & sleep 881").timeoutMs(200).spawn()
+    new Command("cat").stdin("x".repeat(300000)).spawn()
+    Time.sleepMs(1000)
+    assertEq(alive("sleep [8]81"), false)
+    assertEq(openFds(), before)
+    assertEq(zombies(), 0)
+}
