@@ -228,13 +228,24 @@ run_quick() {
   if [ ! -x /usr/bin/tcc ] && { ! grep -q "quick needs TinyCC" <<<"$out" || ! grep -q "passed, 0 failed" <<<"$out"; }; then
     echo "FAIL (quick)   --quick without TinyCC"; echo "$out" | tail -5 | sed 's/^/    /'; res fail; return
   fi
-  if command -v tcc >/dev/null 2>&1; then
-    out="$(GRAV_CACHE="$J/qcache2" "$GRAV" test --quick tests/unit/decimal.grav 2>&1)"
-    if grep -q "building with cc" <<<"$out" || ! grep -q "passed, 0 failed" <<<"$out"; then
-      echo "FAIL (quick)   --quick with TinyCC"; echo "$out" | tail -5 | sed 's/^/    /'; res fail; return
-    fi
+  # TinyCC on PATH, else the one install.sh --with-tcc put beside an installed grav
+  # (the compiler under test is not installed, so it would not find that one itself).
+  local tccdir=""
+  if command -v tcc >/dev/null 2>&1; then tccdir="$(dirname "$(command -v tcc)")"
+  elif command -v grav >/dev/null 2>&1 && [ -x "$(dirname "$(command -v grav)")/../share/grav/tcc/bin/tcc" ]; then
+    tccdir="$(dirname "$(command -v grav)")/../share/grav/tcc/bin"; fi
+  if [ -n "$tccdir" ]; then
+    # Programs that use the std's 128-bit arithmetic, checked arithmetic and NaN: TinyCC
+    # has none of them, and must build them all (no "building with cc").
+    local t
+    for t in decimal sys_math types; do
+      out="$(PATH="$tccdir:$PATH" GRAV_CACHE="$J/qcache2" "$GRAV" test --quick tests/unit/$t.grav 2>&1)"
+      if grep -q "building with cc" <<<"$out" || ! grep -q "passed, 0 failed" <<<"$out"; then
+        echo "FAIL (quick)   --quick with TinyCC: tests/unit/$t.grav"; echo "$out" | tail -5 | sed 's/^/    /'; res fail; return
+      fi
+    done
     echo "ok   --quick (TinyCC, and the fallback to cc)"
-  else echo "ok   --quick (the fallback to cc; no tcc on PATH)"; fi
+  else echo "ok   --quick (the fallback to cc; no TinyCC found)"; fi
   res pass
 }
 run_docs() {
