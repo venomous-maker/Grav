@@ -1,0 +1,255 @@
+// One TLS connection used by several threads at once: one reading while another
+// writes (OpenSSL allows only one call on a session at a time), and a close from
+// a third. Plain TCP where it applies too.
+import "std"
+import "std/net"
+
+// A TLS server on a free port: each accepted connection, after its handshake, goes
+// to `serve` on a thread of its own.
+class TlsPeer {
+    public port: int
+    public trust: TlsContext
+    private l: TcpListener
+    constructor(serve: fn(TcpStream)) {
+        let ctx = TlsContext.selfSigned("localhost");
+        self.trust = TlsContext.client().trustPem(ctx.certificatePem());
+        self.l = TcpListener.bind("127.0.0.1", 0);
+        self.port = self.l.port();
+        let l = self.l;
+        Thread.spawn(fn() {
+            while (true) {
+                let c: TcpStream = null;
+                try { c = l.accept(); } catch (e: Exception) { return; }
+                Thread.spawn(fn() {
+                    try { Tls.startServer(c, ctx); serve(c); } catch (e: Exception) {
+                        // (the client went away: what several tests do)
+                    }
+                    c.close();
+                }).detach();
+            }
+        }).detach();
+    }
+    public fn connect() -> TcpStream { return Tls.connect("localhost", self.port, self.trust, 5000); }
+    public fn stop() { self.l.close(); }
+}
+
+// A plain TCP server the same way.
+class PlainPeer {
+    public port: int
+    private l: TcpListener
+    constructor(serve: fn(TcpStream)) {
+        self.l = TcpListener.bind("127.0.0.1", 0);
+        self.port = self.l.port();
+        let l = self.l;
+        Thread.spawn(fn() {
+            while (true) {
+                let c: TcpStream = null;
+                try { c = l.accept(); } catch (e: Exception) { return; }
+                Thread.spawn(fn() {
+                    try { serve(c); } catch (e: Exception) {
+                        // (the client went away)
+                    }
+                    c.close();
+                }).detach();
+            }
+        }).detach();
+    }
+    public fn connect() -> TcpStream { return TcpStream.connect("127.0.0.1", self.port, 5000); }
+    public fn stop() { self.l.close(); }
+}
+
+fn line(tag: string, i: int) -> string { return "${tag} ${i} " + Str.repeat(tag, (i * 37) % 9000); }
+
+// Reads a line on another thread; returns what happened ("line:...", or the
+// exception's kind) and how long it took, once it is over.
+class Waiter {
+    public result: string = ""
+    public ms: long = -1
+    private t: Thread
+    constructor(c: TcpStream) {
+        let start = Time.monotonicMs();
+        self.t = Thread.spawn(fn() {
+            let r = "";
+            try { r = "line:" + c.readLine(); } catch (e: Exception) { r = e.kind(); }
+            self.result = r;
+            self.ms = Time.monotonicMs() - start;
+        });
+    }
+    public fn join() { self.t.join(); }
+}
+
+test "a TLS reader that is waiting holds up no write on the same connection" {
+    // The server answers only once it has every line.
+    let peer = new TlsPeer(fn(c: TcpStream) {
+        for (i in 0..300) { if (c.readLine() != line("w", i)) { c.writeLine("wrong at ${i}"); return; } }
+        c.writeLine("all 300");
+    });
+    let c = peer.connect();
+    let w = new Waiter(c);
+    Time.sleepMs(50);                                        // (the reader is waiting by now)
+    let start = Time.monotonicMs();
+    for (i in 0..300) { c.writeLine(line("w", i)); }
+    let took = Time.monotonicMs() - start;
+    w.join();
+    assertEq(w.result, "line:all 300");
+    assertEq(took < 3000, true);
+    c.close();
+    peer.stop();
+}
+
+test "both directions at once over TLS, on both sides, every byte checked" {
+    let n = 1500;
+    let peer = new TlsPeer(fn(c: TcpStream) {
+        let bad = new AtomicInt(0);
+        let pusher = Thread.spawn(fn() { for (i in 0..n) { c.writeLine(line("s", i)); } });
+        for (i in 0..n) { if (c.readLine() != line("c", i)) { bad.increment(); } }
+        pusher.join();
+        c.writeLine("server saw ${bad.get()} bad");
+    });
+    let c = peer.connect();
+    let bad = new AtomicInt(0);
+    let reader = Thread.spawn(fn() { for (i in 0..n) { if (c.readLine() != line("s", i)) { bad.increment(); } } });
+    for (i in 0..n) { c.writeLine(line("c", i)); }
+    reader.join();
+    assertEq(c.readLine(), "server saw 0 bad");
+    assertEq(bad.get(), 0);
+    c.close();
+    peer.stop();
+}
+
+test "WebSockets over TLS: receive on one thread, send on others, on both sides" {
+    let ctx = TlsContext.selfSigned("localhost");
+    let s = new HttpServer();
+    let n = 600;
+    WebSocket.route(s, "/ws", fn(ws: WebSocket) {
+        let pusher = Thread.spawn(fn() {
+            for (i in 0..n) { try { ws.send(line("p", i)); } catch (e: Exception) { return; } }
+        });
+        ws.messages(fn(m: WsMessage) { ws.send("echo " + m.text()); });
+        pusher.join();
+    });
+    s.startTls(0, ctx);
+    let ws = WebSocket.connect("wss://localhost:${s.port()}/ws", 5000, TlsContext.client().trustPem(ctx.certificatePem()));
+    let echoes = new AtomicInt(0);
+    let pushes = new AtomicInt(0);
+    let bad = new AtomicInt(0);
+    let reader = Thread.spawn(fn() {
+        while (echoes.get() < (n as long) || pushes.get() < (n as long)) {
+            let m = ws.receive();
+            if (m == null) { break; }
+            let t = m.text();
+            if (Str.startsWith(t, "echo ")) {
+                if (t != "echo " + line("m", echoes.get() as int)) { bad.increment(); }
+                echoes.increment();
+            } else {
+                if (t != line("p", pushes.get() as int)) { bad.increment(); }
+                pushes.increment();
+            }
+        }
+    });
+    for (i in 0..n) { ws.send(line("m", i)); }
+    reader.join();
+    assertEq("${echoes.get()} ${pushes.get()} ${bad.get()}", "${n} ${n} 0");
+    ws.close();
+    s.stop();
+}
+
+test "close() on another thread wakes a reader at once, plain and TLS" {
+    let silent = fn(c: TcpStream) { Time.sleepMs(6000); };
+    let tls = new TlsPeer(silent);
+    let plain = new PlainPeer(silent);
+    for (kind in ["plain", "tls"]) {
+        let c = kind == "tls" ? tls.connect() : plain.connect();
+        c.setTimeoutMs(5000);
+        let w = new Waiter(c);
+        Time.sleepMs(100);
+        c.close();
+        w.join();
+        assertEq("${kind} ${w.result}", "${kind} NetError");
+        assertEq("${kind} ${w.ms < 1500}", "${kind} true");
+        assertEq(c.isClosed(), true);
+    }
+    tls.stop();
+    plain.stop();
+}
+
+test "closing while other threads read and write: no crash, every thread ends" {
+    let peer = new TlsPeer(fn(c: TcpStream) {
+        Thread.spawn(fn() { try { while (true) { c.writeLine(Str.repeat("z", 500)); } } catch (e: Exception) {
+            // (the client closed)
+        } }).detach();
+        while (true) { c.readLine(); }
+    });
+    for (round in 0..40) {
+        let c = peer.connect();
+        let wg = new WaitGroup();
+        wg.add(2);
+        Thread.spawn(fn() { try { while (true) { c.readLine(); } } catch (e: Exception) { wg.done(); } }).detach();
+        Thread.spawn(fn() { try { while (true) { c.writeLine(Str.repeat("y", 700)); } } catch (e: Exception) { wg.done(); } }).detach();
+        Time.sleepMs(round % 7);
+        c.close();
+        assertEq(wg.waitFor(5000), true);
+    }
+    peer.stop();
+}
+
+test "a TLS wait is still bounded by setTimeoutMs, a Context's deadline and its cancel" {
+    let peer = new TlsPeer(fn(c: TcpStream) { Time.sleepMs(4000); });
+    let c = peer.connect();
+    c.setTimeoutMs(200);
+    let w = new Waiter(c);
+    w.join();
+    assertEq(w.result, "TimeoutError");
+    assertEq(w.ms >= 150 && w.ms < 1500, true);
+    c.close();
+
+    let d = peer.connect();
+    d.setContext(Context.withTimeout(200));
+    let wd = new Waiter(d);
+    wd.join();
+    assertEq(wd.result, "TimeoutError");
+    assertEq(wd.ms >= 150 && wd.ms < 1500, true);
+    d.close();
+
+    let e = peer.connect();
+    let ctx = Context.withCancel();
+    e.setContext(ctx);
+    let we = new Waiter(e);
+    Time.sleepMs(100);
+    ctx.cancel();
+    we.join();
+    assertEq(we.result, "CancelledError");
+    assertEq(we.ms < 1500, true);
+    e.close();
+    peer.stop();
+}
+
+test "a TLS write to a peer that reads nothing ends at setTimeoutMs" {
+    let peer = new TlsPeer(fn(c: TcpStream) { Time.sleepMs(5000); });
+    let c = peer.connect();
+    c.setTimeoutMs(300);
+    let big = Str.repeat("x", 1 << 20);
+    let start = Time.monotonicMs();
+    let kind = "";
+    try { for (i in 0..256) { c.write(big); } } catch (e: Exception) { kind = e.kind(); }
+    let took = Time.monotonicMs() - start;
+    assertEq(kind, "TimeoutError");
+    assertEq(took < 3000, true);
+    c.close();
+    peer.stop();
+}
+
+test "readAvailable on a TLS connection does not wait" {
+    let peer = new TlsPeer(fn(c: TcpStream) { c.readLine(); c.writeLine("now"); Time.sleepMs(1000); });
+    let c = peer.connect();
+    let start = Time.monotonicMs();
+    assertEq(c.readAvailable(4096), 1);                      // nothing yet: no wait
+    assertEq(Time.monotonicMs() - start < 200, true);
+    assertEq(c.bufferedBytes(), 0);
+    c.writeLine("go");
+    let until = Time.monotonicMs() + 3000;
+    while (c.bufferedBytes() == 0 && Time.monotonicMs() < until) { c.readAvailable(4096); Time.sleepMs(5); }
+    assertEq(c.readLine(), "now");
+    c.close();
+    peer.stop();
+}

@@ -1,0 +1,10 @@
+running 8 tests
+  ok    a TLS reader that is waiting holds up no write on the same connection
+  ok    both directions at once over TLS, on both sides, every byte checked
+  ok    WebSockets over TLS: receive on one thread, send on others, on both sides
+  ok    close() on another thread wakes a reader at once, plain and TLS
+  ok    closing while other threads read and write: no crash, every thread ends
+  ok    a TLS wait is still bounded by setTimeoutMs, a Context's deadline and its cancel
+  ok    a TLS write to a peer that reads nothing ends at setTimeoutMs
+  ok    readAvailable on a TLS connection does not wait
+result: 8 passed, 0 failed
