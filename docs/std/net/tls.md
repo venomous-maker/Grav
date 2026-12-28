@@ -66,7 +66,13 @@ true
   `https://` URLs, `WebSocket.connect("wss://...")` and `SmtpClient` (STARTTLS)
   all use this module.
 - **Protocols:** TLS 1.2 and 1.3; older versions are refused. Timeouts set with
-  `setTimeoutMs` apply to the handshake and to every read and write.
+  `setTimeoutMs` (and a `Context`'s deadline or cancel) apply to the handshake and
+  to every read and write.
+- **Threads:** a TLS connection may be read on one thread while others write to it,
+  as a plain one may. OpenSSL allows one call on a session at a time, so the session
+  has a lock, and a read that waits for input lets go of it: a reader that is waiting
+  never holds up a write. `close()` from another thread wakes both. After the
+  handshake the socket itself does not block; reads and writes wait with `poll`.
 - **The end of a stream** is TLS's `close_notify`. A connection that ends without
   it was cut, perhaps on the way, so reading then throws `NetError` ("the
   connection ended without TLS close_notify") rather than reporting a clean end:
