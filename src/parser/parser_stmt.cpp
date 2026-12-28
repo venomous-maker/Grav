@@ -802,7 +802,7 @@ StmtPtr Parser::parseLocalFunction() {
         caps.base = localVars_.size();
         captureFrames_.push_back(fn->name);
         fn->typeParams = parseTypeParams(&fn->typeParamBounds);
-        fn->params = parseParams(/*allowVariadic=*/true);
+        fn->params = parseParams();
         fn->returnType = matchToken(TokenType::Arrow) ? parseType("as the return type")
                                                       : TypeRef::prim(TypeRef::Kind::Void);
         bool saved = extensionSelf_;
@@ -834,7 +834,7 @@ StmtPtr Parser::parseLocalFunction() {
     }
     auto lam = std::make_unique<LambdaExpr>();
     lam->line = kw.line; lam->col = kw.col;
-    lam->params = parseParams(/*allowVariadic=*/false);
+    lam->params = parseParams("a function inside a block cannot have a variadic parameter");
     for (const auto &p : lam->params) {
         if (p.defaultValue) fail(name, "a function inside a block cannot have default values");
         lam->paramTyped.push_back(true);

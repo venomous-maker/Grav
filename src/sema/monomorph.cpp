@@ -167,7 +167,7 @@ ExprPtr cloneExpr(const Expr *e) {
         n->object = cloneExpr(x->object.get()); return n;
     }
     if (auto *x = as<const NewExpr>(e)) {
-        auto n = mkE<NewExpr>(e); n->className = x->className; n->typeArgs = x->typeArgs;
+        auto n = mkE<NewExpr>(e); n->className = x->className; n->typeArgs = x->typeArgs; n->spreadLast = x->spreadLast;
         for (const auto &a : x->args) n->args.push_back(cloneExpr(a.get()));
         return n;
     }

@@ -64,7 +64,8 @@ private:
     MethodDecl parseProperty(bool inInterface);
     ConstructorDecl parseConstructor();
     FieldDecl parseField(Access access, bool readonly);
-    std::vector<Param> parseParams(bool allowVariadic = false);
+    // `noVariadic`: why this kind of declaration cannot take `...name: T` (null: it can).
+    std::vector<Param> parseParams(const char *noVariadic = nullptr);
     TypeRef parseType(const char *context);
     static const TypeRef *builtinTypeName(const std::string &name);
     std::string parseQualifiedName(const char *context);

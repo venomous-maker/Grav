@@ -542,14 +542,14 @@ ExprPtr Parser::parseUnaryInner() {
 
 std::vector<ExprPtr> Parser::parseArguments() {
     std::vector<ExprPtr> args;
-    lastArgsSpread_ = false;
+    bool spread = false; // (a call inside an argument sets lastArgsSpread_ for itself)
     expect(TokenType::LParen, "to begin the argument list");
     if (!check(TokenType::RParen)) {
         do {
             // `...xs` — spread an array into the variadic parameter (last argument only).
             if (matchToken(TokenType::Ellipsis)) {
                 args.push_back(parseExpression());
-                lastArgsSpread_ = true;
+                spread = true;
                 if (check(TokenType::Comma)) fail(peek(), "a spread argument '...' must be the last argument");
                 continue;
             }
@@ -568,6 +568,7 @@ std::vector<ExprPtr> Parser::parseArguments() {
         } while (matchToken(TokenType::Comma));
     }
     expect(TokenType::RParen, "to end the argument list");
+    lastArgsSpread_ = spread;
     return args;
 }
 
@@ -887,6 +888,7 @@ ExprPtr Parser::parsePrimaryInner() {
             if (!check(TokenType::RParen)) {
                 do {
                     Param p;
+                    if (check(TokenType::Ellipsis)) fail(peek(), "a lambda cannot have a variadic parameter");
                     p.name = expectName("as a lambda parameter name").lexeme;
                     bool typed = matchToken(TokenType::Colon);
                     p.type = typed ? parseType("for the lambda parameter")
@@ -1017,6 +1019,7 @@ ExprPtr Parser::parsePrimaryInner() {
             e->className = parseQualifiedName("after 'new'");
             if (check(TokenType::Less)) e->typeArgs = parseTypeArgs(); // `new Box<int>(...)`
             e->args = parseArguments();
+            e->spreadLast = lastArgsSpread_;
             return e;
         }
         case TokenType::LBrace: {

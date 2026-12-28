@@ -272,6 +272,7 @@ struct NewExpr : Expr {
     int ctorIndex = 0;       // chosen constructor overload (set by the checker)
     std::vector<TypeRef> typeArgs; // generic args, e.g. `new Box<int>(...)`
     std::vector<ExprPtr> args;
+    bool spreadLast = false; // as CallExpr::spreadLast
 };
 
 // One `name: value` initializer inside a struct literal.
