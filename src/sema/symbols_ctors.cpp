@@ -18,7 +18,7 @@ bool callsSuper(Block &body) {
 }
 
 // `super(<args>)` as a statement, positioned at line:col.
-StmtPtr superCall(std::vector<ExprPtr> args, int line, int col) {
+StmtPtr superCall(std::vector<ExprPtr> args, int line, int col, bool spread = false) {
     auto call = std::make_unique<CallExpr>();
     call->callee = std::make_unique<SuperExpr>();
     call->callee->line = line;
@@ -26,6 +26,7 @@ StmtPtr superCall(std::vector<ExprPtr> args, int line, int col) {
     call->line = line;
     call->col = col;
     call->args = std::move(args);
+    call->spreadLast = spread;
     auto st = std::make_unique<ExprStmt>();
     st->expr = std::move(call);
     st->line = line;
@@ -71,7 +72,8 @@ bool isSuperCall(const Stmt *s) {
 
 // Constructors and inheritance (runs once base names are canonical):
 //  - a class without a constructor of its own inherits its parent's: each one
-//    becomes `constructor(<same params>) { super(<params>) }`, so `new D(x)`
+//    becomes `constructor(<same params>) { super(<params>) }` (a variadic one
+//    spread: `super(a, ...rest)`), so `new D(x)`
 //    runs the parent's constructor with x;
 //  - a constructor that never calls `super(...)` first runs the parent's
 //    constructor without parameters. A parent without one is an error.
@@ -115,10 +117,9 @@ void Registry::inheritConstructors() {
                     n->col = cd->col;
                     args.push_back(std::move(n));
                 }
-                // A variadic parameter arrives as a slice, which cannot be passed
-                // on as the parent's trailing arguments.
-                if (!nc.params.empty() && nc.params.back().variadic) continue;
-                nc.body.statements.push_back(superCall(std::move(args), cd->line, cd->col));
+                // (a variadic parameter's arguments go on as they came: `super(a, ...rest)`)
+                bool spread = !nc.params.empty() && nc.params.back().variadic;
+                nc.body.statements.push_back(superCall(std::move(args), cd->line, cd->col, spread));
                 if (!cd->constructor.present) cd->constructor = std::move(nc);
                 else cd->extraCtors.push_back(std::move(nc));
             }
