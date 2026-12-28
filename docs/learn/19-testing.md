@@ -144,6 +144,42 @@ import the code they test.
 Tests run one after another on the main thread. A test may start `async` tasks
 and `await` them.
 
+## Testing in other builds
+
+`grav test` builds with `-Og`: quick to compile, with stack traces. A bug can
+hide in that build and show in another, so run the same tests in these too:
+
+```bash
+grav test shop.grav              # the everyday build
+grav test shop.grav -O2          # optimized, as `grav build` makes programs
+grav test shop.grav --sanitize   # AddressSanitizer and UBSan
+grav test shop.grav --race       # ThreadSanitizer
+grav test shop.grav --quick      # compiled by TinyCC (if installed)
+```
+
+| Build | Finds | Cost |
+|-------|-------|------|
+| `-O2` | code that relies on something C leaves undefined, which the optimizer then breaks: an uninitialized value, an overflow of a signed number in inline C | builds slower |
+| `--sanitize` | memory errors: reading or writing past an array or a buffer, use after free, undefined behaviour such as a misaligned pointer, mostly in inline C | runs 2 to 3 times slower and uses more memory |
+| `--race` | data races: two threads touching the same variable at once, one of them writing, without a lock | runs 5 to 15 times slower; only programs with threads or `async` need it |
+| `--quick` | inline C that only GCC or Clang accepts (a builtin, `__int128`), and a program's TinyCC build behaving like its `cc` one | about a second of C compiling, an unoptimized binary |
+
+A test that passes in every build is worth much more than one that passes in
+one. A problem found under `--sanitize` or `--race` prints a report with the
+stack of each access involved, even when every `assert` held and the result
+line says the tests passed: read the output, not only the last line. (Leaks are
+not reported: memory still held at exit is left to the system.)
+
+Two things to know:
+
+- **Timing changes.** The sanitized builds are slower, so a test with a time
+  limit (`assert(ms < 50)`) may fail there for no real reason. Give such
+  limits room, or leave them to `-O2`.
+- **Some reports are not yours.** A race report from inside a C library (such
+  as OpenSSL tidying up its threads at exit) can appear in a program that is
+  correct. Check whether a program using only the standard library gives the
+  same report before you change your own code.
+
 ## Benchmarks
 
 A `bench` block times a piece of code. `grav bench file.grav` builds the file
@@ -194,6 +230,8 @@ the preparation.
 - `assert(cond[, msg])` and `assertEq(actual, expected[, msg])` check results.
 - `grav test file.grav [--filter text]` runs them; failures, exceptions and panics
   are reported per test, and the exit status tells CI the outcome.
+- Run the same tests with `-O2`, `--sanitize`, `--race` (programs with threads)
+  and `--quick`: each build finds bugs the others miss.
 
 ## Exercises
 

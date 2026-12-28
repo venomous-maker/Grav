@@ -1,0 +1,6 @@
+running 4 tests
+  ok    Path.join: the parts with one slash between, from the last absolute one
+  ok    Path.combine
+  ok    setOf and HashSet.addAll
+  ok    Cors.allowOrigins and Process.trapSignals take a list or an array
+result: 4 passed, 0 failed

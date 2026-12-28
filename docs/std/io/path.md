@@ -20,7 +20,7 @@ fn main() {
     print(Path.withExtension(p, ".md"))     // the dot is part of the extension
     print(Path.isAbsolute(p))
     print(Path.combine("logs", "2024", "app.log"))
-    print(Path.join(["a", "b", "c.txt"]))
+    print(Path.join("a", "b", "c.txt"))     // or Path.join(parts) for an array
     print(Path.normalize("/a/./b/../c//d"))
 }
 ```
@@ -53,7 +53,8 @@ a/b/c.txt
 - `static fn stem(path: string) -> string` — "dir/report.pdf" -> "report"
 - `static fn withExtension(path: string, ext: string) -> string` — "notes.txt" with ".md" -> "notes.md"
 - `static fn isAbsolute(path: string) -> bool` — Whether the path starts at the root ("/").
-- `static fn join(parts: Array<string>) -> string` — The parts joined with "/" (an absolute part starts over; empty parts are skipped).
+- `static fn join(...parts: string) -> string` — The parts joined with "/" (an absolute part starts over; empty parts are skipped): Path.join("usr", "local", "bin") is "usr/local/bin". One allocation.
+- `static fn join(parts: Array<string>) -> string` — The same, for parts already in an array.
 - `static fn combine(a: string, b: string) -> string` — `a` and `b` joined with "/".
 - `static fn combine(a: string, b: string, c: string) -> string` — `a`, `b` and `c` joined with "/".
 - `static fn normalize(path: string) -> string` — Resolves "." and ".." and repeated slashes: "a/./b/../c//d" -> "a/c/d".

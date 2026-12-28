@@ -17,7 +17,7 @@ fn main() {
     app.get("/items/:id", fn(req: HttpRequest) => HttpResponse.json(
         Json.object().set("id", req.paramInt("id", 0) as long)))
     app.delete("/items/:id", fn(req: HttpRequest) => HttpResponse.noContent())
-    app.cors(Cors.allowOrigins(["https://app.example"]))
+    app.cors(Cors.allowOrigins("https://app.example"))
     app.start(0)
 
     let http = new HttpClient()
@@ -106,7 +106,8 @@ and a line over 16 KB 431.
 ## Browsers and caches
 
 - **CORS:** `cors(Cors.allowAll())` lets pages on any site call the server;
-  `Cors.allowOrigins([...])` lists the allowed ones, with `allowCredentials`,
+  `Cors.allowOrigins("https://a.example", "https://b.example")` lists the allowed
+  ones (an array works too, for a list read from configuration), with `allowCredentials`,
   `allowMethods`, `allowHeaderNames`, `exposeHeaderNames` and `maxAge`. Preflight
   OPTIONS requests are answered automatically. Credentials (cookies) are allowed
   only for origins listed by name: `"*"` never covers them. With origins listed by
@@ -267,7 +268,8 @@ adds the Access-Control headers to responses.
 **Static members**
 
 - `static fn allowAll() -> Cors` — Any origin, without credentials (a public API).
-- `static fn allowOrigins(list: Array<string>) -> Cors` — Only these origins.
+- `static fn allowOrigins(...origins: string) -> Cors` — Only these origins: Cors.allowOrigins("https://a.example", "https://b.example").
+- `static fn allowOrigins(list: Array<string>) -> Cors` — The same, for origins in an array (read from configuration, say).
 - `static fn isPreflight(req: HttpRequest) -> bool` — Whether `req` is a CORS preflight (OPTIONS with Access-Control-Request-Method).
 
 **Fields**

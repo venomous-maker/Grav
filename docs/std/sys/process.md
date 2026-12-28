@@ -56,8 +56,9 @@ handler)` does the same for any signal (SIGHUP to reload, SIGUSR1). Handlers run
 as ordinary code on a thread of their own: the signal handler itself only writes
 the signal's number to a pipe. A second SIGINT or SIGTERM while the first is
 being handled ends the program at once, so a stuck shutdown can still be
-stopped. (`trapSignals` and `signalReceived` remain for programs that would
-rather ask between units of work.)
+stopped. (`trapSignals(Process.SIGTERM(), Process.SIGINT())` and
+`signalReceived` remain for programs that would rather ask between units of
+work.)
 
 ```grav
 import "std"
@@ -121,7 +122,8 @@ The result of Process.run: the exit code and everything the command printed.
 - `static fn SIGUSR1() -> int`
 - `static fn SIGUSR2() -> int`
 - `static fn SIGTERM() -> int`
-- `static fn trapSignals(signals: Array<int>)` — Catches these signals instead of letting them end the program: the program asks signalReceived() between units of work (a queue worker finishing its job before stopping on SIGTERM, say).
+- `static fn trapSignals(...signals: int)` — Catches these signals instead of letting them end the program: the program asks signalReceived() between units of work (a queue worker finishing its job before stopping on SIGTERM, say).
+- `static fn trapSignals(signals: Array<int>)` — The same, for signals in an array.
 - `static fn untrapSignal(sig: int)` — Lets a signal do what it does by default again.
 - `static fn signalReceived() -> int` — The last trapped signal received since the previous call (0: none); taking it clears it.
 - `static fn onSignal(sig: int, handler: fn())` — Runs `handler` (on a thread of its own, as ordinary code) each time `sig` arrives, instead of the signal's default action. A second SIGINT or SIGTERM while the first is being handled ends the program at once.

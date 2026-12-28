@@ -239,7 +239,9 @@ namespace std.sys {
         // Catches these signals instead of letting them end the program: the
         // program asks signalReceived() between units of work (a queue worker
         // finishing its job before stopping on SIGTERM, say).
-        static fn trapSignals(signals: Array<int>) { for (s in signals) { %{ grav_trap_signal(s); %}; } }
+        static fn trapSignals(...signals: int) { for (s in signals) { %{ grav_trap_signal(s); %}; } }
+        // The same, for signals in an array.
+        static fn trapSignals(signals: Array<int>) { Process.trapSignals(...signals); }
         // Lets a signal do what it does by default again.
         static fn untrapSignal(sig: int) { %{ signal(sig, SIG_DFL); %}; }
         // The last trapped signal received since the previous call (0: none); taking it clears it.

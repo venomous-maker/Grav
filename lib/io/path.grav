@@ -7,6 +7,26 @@ namespace std.io {
     %{
     #include <string.h>
     static int grav_path_last(const char* s, int ch) { const char* p = strrchr(s, ch); return p ? (int)(p - s) : -1; }
+    /* Path.join: from the last absolute part on, the non-empty parts with one '/' between
+       them (none added after a part that ends in '/'), in one allocation. */
+    static const char* grav_path_join(const char* const* p, int n) {
+        int start = 0;
+        for (int i = 0; i < n; i++) if (p[i][0] == '/') start = i;
+        size_t total = 0;
+        for (int i = start; i < n; i++) total += (size_t)grav_str_len(p[i]) + 1;
+        char* out = grav_str_alloc(total + 1);
+        size_t at = 0;
+        for (int i = start; i < n; i++) {
+            size_t l = (size_t)grav_str_len(p[i]);
+            if (!l) continue;
+            if (at > 0 && out[at - 1] != '/') out[at++] = '/';
+            memcpy(out + at, p[i], l);
+            at += l;
+        }
+        out[at] = 0;
+        grav_str_set_len(out, at);
+        return out;
+    }
     %}
 
     %{ #include <fnmatch.h> %}
@@ -62,27 +82,18 @@ namespace std.io {
         // Whether the path starts at the root ("/").
         static fn isAbsolute(path: string) -> bool { return Str.startsWith(path, "/"); }
 
-        // The parts joined with "/" (an absolute part starts over; empty parts are skipped).
-        static fn join(parts: Array<string>) -> string {
-            let out = "";
-            for (part in parts) {
-                if (Str.length(part) == 0) { continue; }
-                if (Str.startsWith(part, "/")) { out = part; continue; }   // an absolute part restarts
-                if (Str.length(out) > 0 && !Str.endsWith(out, "/")) { out += "/"; }
-                out += part;
-            }
-            return out;
+        // The parts joined with "/" (an absolute part starts over; empty parts are skipped):
+        // Path.join("usr", "local", "bin") is "usr/local/bin". One allocation.
+        static fn join(...parts: string) -> string {
+            let n = parts.length;
+            return %{ grav_path_join(parts, n) %} as string;
         }
+        // The same, for parts already in an array.
+        static fn join(parts: Array<string>) -> string { return Path.join(...parts); }
         // `a` and `b` joined with "/".
-        static fn combine(a: string, b: string) -> string {
-            let parts = new Array<string>();
-            parts.push(a); parts.push(b);
-            let r = Path.join(parts);
-            free(parts);
-            return r;
-        }
+        static fn combine(a: string, b: string) -> string { return Path.join(a, b); }
         // `a`, `b` and `c` joined with "/".
-        static fn combine(a: string, b: string, c: string) -> string { return Path.combine(Path.combine(a, b), c); }
+        static fn combine(a: string, b: string, c: string) -> string { return Path.join(a, b, c); }
 
         // Resolves "." and ".." and repeated slashes: "a/./b/../c//d" -> "a/c/d".
         static fn normalize(path: string) -> string {
