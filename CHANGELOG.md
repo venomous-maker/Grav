@@ -199,6 +199,15 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Fixed
 
+- **`grav build --quick` builds with TinyCC again.** Every program that used the std fell
+  back to `cc` ("TinyCC could not compile this program ... `__int128`"), so `--quick`
+  saved no time. The std's `Math` (`isPrime`, `primeFactors`, `isqrt`) has a plain C
+  version without `__int128`. Under TinyCC the runtime supplies GCC's
+  `__builtin_add_overflow`, `__builtin_sub_overflow`, `__builtin_mul_overflow` and
+  `__builtin_nan`, which `addExact`, `Integer.pow` and sorting floats use. GCC and Clang
+  build the same code as before. The suite now finds the TinyCC that `install.sh
+  --with-tcc` installs, which it missed.
+
 - **TLS from several threads.** A TLS connection read on one thread while another wrote
   to it (a `wss://` WebSocket's `receive()` and `send()`, a `TcpStream` from `Tls.connect` or
   `HttpServer.startTls`) called OpenSSL on one session from two threads at once, which
