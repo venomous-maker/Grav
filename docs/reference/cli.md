@@ -305,9 +305,10 @@ Two things keep that short:
   of half a minute or more. The binary runs about three times slower, which a
   debug session or a test run seldom notices. TinyCC comes from
   `install.sh --with-tcc` (built into `share/grav/tcc` beside grav) or from
-  `tcc` on `PATH`. When there is neither, or TinyCC cannot compile a program
-  (inline C that uses what it lacks, such as `__int128`), grav says so and builds
-  with `cc`. `--cc` and `$CC` win over `--quick`, and `--race` and `--sanitize`
+  `tcc` on `PATH`. The std builds with it: its inline C has a plain C version of
+  what TinyCC lacks. When there is no TinyCC, or it cannot compile a program
+  (your own inline C that uses `__int128`, for one: see
+  [C interop](../learn/17-c-interop.md#inline-c)), grav says so and builds with `cc`. `--cc` and `$CC` win over `--quick`, and `--race` and `--sanitize`
   ignore it.
 - **A build cache.** A program built before is reused: when its source files,
   the compiler and the options are all the same, `build`, `run` and `test` copy

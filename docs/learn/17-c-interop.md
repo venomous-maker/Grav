@@ -64,6 +64,14 @@ Output:
 Linking a C library is a matter of passing the flag to the C compiler, for
 example with an environment variable or `--cc "cc -lz"`.
 
+The C goes to GCC or Clang, or to TinyCC for `grav build --quick`. TinyCC has no
+`__int128` and lacks some of GCC's built-ins (`__builtin_bswap64`, for one). Inline C
+that uses them builds with `cc` under `--quick` instead, unless it has a plain C
+version too: test `#if defined(__SIZEOF_INT128__)`, or `__TINYC__`, as the std does.
+GCC's `__builtin_add_overflow`, `__builtin_sub_overflow` and `__builtin_mul_overflow`
+on signed 32- and 64-bit operands, and `__builtin_nan`, work in both: Grav's runtime
+supplies them under TinyCC.
+
 ## Grav types in C
 
 | Grav | C |
