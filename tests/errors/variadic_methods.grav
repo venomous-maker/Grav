@@ -1,0 +1,62 @@
+import "std"
+class Base {
+    fn log(level: int, ...parts: string) { print("${level} ${parts.length}") }
+    fn one(x: int) { print(x) }
+    fn many(...xs: int) -> int { return xs.length }
+    fn many(...xs: string) -> int { return xs.length }
+    static fn make(...xs: int) -> int { return xs.length }
+    fn twice(xs: int) { print(xs) }
+    fn twice(...xs: int) { print(xs.length) }
+}
+class Drops extends Base { fn log(level: int, parts: string) { print("${level} ${parts}") } }
+class Adds extends Base { fn one(...x: int) { print(x.length) } }
+abstract class Shape { abstract fn grow(...by: int) }
+class Square extends Shape { fn grow(by: int) { print(by) } }
+interface Sink { fn put(...xs: int)  fn single(x: int) }
+class Bad implements Sink {
+    fn put(xs: int) { print(xs) }
+    fn single(...x: int) { print(x.length) }
+}
+class Fixed { public n: int  constructor(n: int) { self.n = n } }
+class Pair { public n: int  constructor(n: int, ...rest: string) { self.n = n + rest.length } }
+class Child extends Pair { }
+class Late extends Pair { constructor() { print("no super") } }
+class Captures {
+    fn later(...xs: int) -> fn() -> int { return fn() => xs[0] }
+    fn each(...xs: int) -> Iterator<int> { for (x in xs) { yield x } }
+}
+fn main() {
+    let b = new Base()
+    let words = ["a", "b"]
+    let nums = [1, 2]
+    b.log()
+    b.log("x")
+    b.log(1, "a", 2)
+    b.log(1, ...nums)
+    b.log("x", ...words)
+    b.log(level: 1)
+    b.log(level: 1, ...words)
+    b.one(...nums)
+    b.many(true)
+    b.many(...[1.5])
+    let f = b.log
+    let g = Base.make
+    let c = new Child()
+    let d = new Child(1, 2)
+    let e = new Pair("x", "y")
+    let h = new Fixed(...nums)
+    let twice = fn(x: int) => x * 2
+    twice(...nums)
+    print(str(...nums))
+    let p: Pair = null
+    p.n = Base.make("a")
+}
+struct Label { text: string  n: int }
+class Stores {
+    fn strings(...xs: string) { xs[0] = "new" }
+    fn joined(...xs: string) { xs[0] += "more" }
+    fn fields(...xs: Label) { xs[0].n = 1  xs[0].text = "new" }
+    fn objects(...xs: Base) { xs[0] = new Base() }
+    fn numbers(...xs: int) { xs[0] = 1  xs[0] += 2 }
+    fn inside(...xs: Fixed) { xs[0].n = 3 }
+}

@@ -22,17 +22,6 @@ std::string zeroValue(const TypeRef &t, const std::string &cty) {
 
 } // namespace
 
-std::string CodeGen::methodArgs(const std::vector<ExprPtr> &args,
-                                const std::vector<TypeRef> &params, bool borrowed) const {
-    std::string out;
-    for (size_t i = 0; i < args.size(); ++i) {
-        if (i) out += ", ";
-        if (i >= params.size()) out += emitExpr(*args[i]);
-        else out += borrowed ? emitAs(*args[i], params[i]) : emitStable(*args[i], params[i]);
-    }
-    return out;
-}
-
 std::string CodeGen::methodCall(const std::string &obj, const TypeRef &recv,
                                 const std::string &method, const std::string &args,
                                 bool nullSafe) const {
@@ -82,9 +71,10 @@ std::string CodeGen::methodCall(const std::string &obj, const TypeRef &recv,
     if (!thunks_.count(name) && mi) {
         std::string ret = cTy(mi->returnType);
         std::string params = selfTy + " self", fwd = selfArg;
-        for (size_t i = 0; i < mi->paramTypes.size(); ++i) {
-            std::string a = "a" + std::to_string(i);
-            params += ", " + cTy(mi->paramTypes[i]) + " " + a;
+        size_t n = 0;
+        for (const auto &ct : cParamTypes(mi->paramTypes, mi->isVariadic)) {
+            std::string a = "a" + std::to_string(n++);
+            params += ", " + ct + " " + a;
             fwd += ", " + a;
         }
         bool isVoid = mi->returnType.isVoid();

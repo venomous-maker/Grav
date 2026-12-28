@@ -111,8 +111,8 @@ std::string signatureText(const std::vector<std::string> &names, const std::vect
     std::string s = "(";
     for (size_t i = 0; i < types.size(); ++i) {
         if (i) s += ", ";
-        if (i < names.size() && !names[i].empty()) s += names[i] + ": ";
         if (variadic && i + 1 == types.size()) s += "...";
+        if (i < names.size() && !names[i].empty()) s += names[i] + ": ";
         s += typeRefName(types[i]);
     }
     s += ")";
@@ -129,8 +129,8 @@ std::string withSignature(const std::string &what, const std::string &sig) {
 const MethodInfo *TypeChecker::resolveMethodOverload(const std::vector<const MethodInfo *> &cands,
                                                      std::vector<ExprPtr> &args, int line, int col,
                                                      const std::string &what,
-                                                     const std::vector<ParamList> *given) {
-    const MethodInfo *mi = chooseMethodOverload(cands, args, line, col, what, given);
+                                                     const std::vector<ParamList> *given, bool spread) {
+    const MethodInfo *mi = chooseMethodOverload(cands, args, line, col, what, given, spread);
     // A call to a method left out of a library instance (MethodDecl::stub): its body
     // is copied on the next pass.
     if (mi && infer_ && mi->definingClass.find('$') != std::string::npos)
@@ -144,14 +144,20 @@ const MethodInfo *TypeChecker::resolveMethodOverload(const std::vector<const Met
 const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const MethodInfo *> &cands,
                                                      std::vector<ExprPtr> &args, int line, int col,
                                                      const std::string &what,
-                                                     const std::vector<ParamList> *given) {
+                                                     const std::vector<ParamList> *given, bool spread) {
     if (cands.empty()) return nullptr;
+    if (spread) {
+        std::vector<const std::vector<TypeRef> *> sigs;
+        for (const MethodInfo *m : cands) sigs.push_back(m->isVariadic ? &m->paramTypes : nullptr);
+        int k = resolveSpread(sigs, args, line, col, what);
+        return k < 0 ? nullptr : cands[static_cast<size_t>(k)];
+    }
     std::vector<ParamList> pls;
     if (given) pls = *given;
     else
         for (const MethodInfo *m : cands)
             pls.push_back(m->decl ? paramList(m->decl->params, Registry::namespaceOf(m->definingClass))
-                                  : ParamList{m->paramNames, std::vector<std::shared_ptr<Expr>>(m->paramNames.size()), false, ""});
+                                  : ParamList{m->paramNames, std::vector<std::shared_ptr<Expr>>(m->paramNames.size()), m->isVariadic, ""});
     int done = completeArgs(args, pls, line, col, what, true);
     if (done == -2) {
         checkArgValues(args);
@@ -163,13 +169,20 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
     size_t given0 = args.size();
     auto takes = [&](size_t k) {
         size_t np = cands[k]->paramTypes.size();
+        if (cands[k]->isVariadic) return given0 + 1 >= np;
         return np == given0 || (withDefaults && np > given0 && defaultsFrom(pls[k], given0));
     };
+    // The type argument `i` goes to (a variadic parameter takes the rest).
+    auto paramAt = [](const MethodInfo *m, size_t i) -> const TypeRef & {
+        return m->isVariadic && i >= m->paramTypes.size() ? m->paramTypes.back() : m->paramTypes[i];
+    };
     auto sigOf = [](const MethodInfo *m) {
-        return signatureText(m->paramNames, m->paramTypes, m->returnType, false);
+        return signatureText(m->paramNames, m->paramTypes, m->returnType, m->isVariadic);
     };
     if (cands.size() == 1) {
-        checkArgs(args, cands[0]->paramTypes, line, col, withSignature(what, sigOf(cands[0])));
+        if (cands[0]->isVariadic)
+            checkVariadicArgs(args, cands[0]->paramTypes, line, col, withSignature(what, sigOf(cands[0])));
+        else checkArgs(args, cands[0]->paramTypes, line, col, withSignature(what, sigOf(cands[0])));
         return cands[0];
     }
     // An array literal or a lambda takes its type from the parameter it goes to:
@@ -182,7 +195,7 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
         const TypeRef *found = nullptr;
         for (size_t k = 0; k < cands.size(); ++k) {
             if (!takes(k)) continue;
-            const TypeRef &t = cands[k]->paramTypes[i];
+            const TypeRef &t = paramAt(cands[k], i);
             bool fits = lambda ? t.isFunction()
                                : t.isArray() || (t.isNamed() && reg_->isClass(t.name) &&
                                                  (reg_->findMethod(t.name, "push") || reg_->findMethod(t.name, "add")));
@@ -200,29 +213,32 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
     for (const auto &t : argTypes) if (t.isError()) return nullptr;
     // Tiers: 0 the call's arity, exact; 1 its arity, assignable; 2 and 3 the
     // same with defaults. The first tier holding exactly one candidate wins
-    // (an exact tier with several, as can happen with defaults, is ambiguous).
-    int count[4] = {0, 0, 0, 0};
+    // (an exact tier with several, as can happen with defaults, is ambiguous);
+    // within a tier, one without a variadic parameter goes first.
+    int count[4] = {0, 0, 0, 0}, fixedCount[4] = {0, 0, 0, 0};
     size_t pick[4] = {0, 0, 0, 0};
     for (size_t k = 0; k < cands.size(); ++k) {
         if (!takes(k)) continue;
         const MethodInfo *m = cands[k];
         bool ok = true, same = true;
         for (size_t i = 0; ok && i < argTypes.size(); ++i) {
-            ok = isAssignable(argTypes[i], m->paramTypes[i]);
-            same = same && argTypes[i] == m->paramTypes[i];
+            const TypeRef &want = paramAt(m, i);
+            ok = isAssignable(argTypes[i], want);
+            same = same && argTypes[i] == want;
         }
         if (!ok) continue;
-        int tier = (m->paramTypes.size() == argTypes.size() ? 0 : 2) + (same ? 0 : 1);
+        int tier = (m->isVariadic || m->paramTypes.size() == argTypes.size() ? 0 : 2) + (same ? 0 : 1);
         count[tier]++;
-        pick[tier] = k;
+        if (!m->isVariadic) fixedCount[tier]++;
+        if (!m->isVariadic || !fixedCount[tier]) pick[tier] = k;
     }
     const MethodInfo *mi = nullptr;
     int nAssignable = 0;
     for (int tier = 0; tier < 4; ++tier) {
         if (count[tier] == 0) continue;
-        if (count[tier] == 1) {
+        if (count[tier] == 1 || fixedCount[tier] == 1) {
             mi = cands[pick[tier]];
-            if (mi->paramTypes.size() > args.size()) {
+            if (!mi->isVariadic && mi->paramTypes.size() > args.size()) {
                 fillDefaults(args, pls[pick[tier]], line, col);
                 for (size_t i = argTypes.size(); i < args.size(); ++i)
                     argTypes.push_back(checkExprExpect(*args[i], mi->paramTypes[i]));
@@ -241,14 +257,15 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
                              what + " matches (" + got + "); candidates are:" + options);
         return nullptr;
     }
-    validateArgTypes(args, argTypes, mi->paramTypes, false, line, col, withSignature(what, sigOf(mi)));
+    validateArgTypes(args, argTypes, mi->paramTypes, mi->isVariadic, line, col, withSignature(what, sigOf(mi)));
     return mi;
 }
 
 int TypeChecker::resolveCtor(const std::string &classFq, std::vector<ExprPtr> &args, int line,
-                             int col, const std::string &what) {
+                             int col, const std::string &what, bool spread) {
     const ClassInfo *ci = reg_->cls(classFq);
     if (!ci || ci->ctors.empty()) { // implicit no-argument constructor
+        if (spread) return resolveSpread({}, args, line, col, what);
         checkArgs(args, {}, line, col, what);
         return 0;
     }
@@ -258,13 +275,14 @@ int TypeChecker::resolveCtor(const std::string &classFq, std::vector<ExprPtr> &a
         for (const auto &p : ci->ctors[i]->params) {
             sigs[i].paramTypes.push_back(p.type);
             sigs[i].paramNames.push_back(p.name);
+            if (p.variadic) sigs[i].isVariadic = true;
         }
         sigs[i].returnType = TypeRef::prim(TypeRef::Kind::Void);
         cands.push_back(&sigs[i]);
     }
     std::vector<ParamList> pls;
     for (const ConstructorDecl *c : ci->ctors) pls.push_back(paramList(c->params, Registry::namespaceOf(classFq)));
-    const MethodInfo *mi = resolveMethodOverload(cands, args, line, col, what, &pls);
+    const MethodInfo *mi = resolveMethodOverload(cands, args, line, col, what, &pls, spread);
     return mi ? static_cast<int>(mi - sigs.data()) : -1;
 }
 
@@ -580,7 +598,7 @@ void TypeChecker::checkForIn(ForInStmt &s) {
             auto method = [&](const TypeRef &t, const char *n, size_t nparams) -> const MethodInfo * {
                 const MethodInfo *m = reg_->isInterface(t.name) ? reg_->findInterfaceMethod(t.name, n)
                                                                 : reg_->findMethod(t.name, n);
-                return m && !m->isStatic && m->paramTypes.size() == nparams ? m : nullptr;
+                return m && !m->isStatic && !m->isVariadic && m->paramTypes.size() == nparams ? m : nullptr;
             };
             auto pick = [&](std::initializer_list<const char *> names, size_t nparams) -> const MethodInfo * {
                 for (const char *n : names)

@@ -471,15 +471,14 @@ std::vector<TypeRef> Parser::parseTypeArgs() {
     return args;
 }
 
-std::vector<Param> Parser::parseParams(bool allowVariadic) {
+std::vector<Param> Parser::parseParams(const char *noVariadic) {
     std::vector<Param> params;
     expect(TokenType::LParen, "to begin the parameter list");
     if (!check(TokenType::RParen)) {
         do {
             Param p;
             if (check(TokenType::Ellipsis)) {
-                if (!allowVariadic)
-                    fail(peek(), "variadic parameters are only allowed on free functions");
+                if (noVariadic) fail(peek(), noVariadic);
                 advance(); // '...'
                 p.variadic = true;
             }
@@ -617,7 +616,7 @@ DeclPtr Parser::parseFunction(bool isAsync) {
         fn->name = "__ext_" + mname.lexeme;
         fn->fqName = qualify(fn->name);
         fn->typeParams = parseTypeParams(&fn->typeParamBounds);
-        fn->params = parseParams(/*allowVariadic=*/true);
+        fn->params = parseParams();
         fn->params.insert(fn->params.begin(), std::move(self));
         fn->returnType = matchToken(TokenType::Arrow) ? parseType("as the return type")
                                                       : TypeRef::prim(TypeRef::Kind::Void);
@@ -630,7 +629,7 @@ DeclPtr Parser::parseFunction(bool isAsync) {
     fn->name = expect(TokenType::Identifier, "after 'fn'").lexeme;
     fn->fqName = qualify(fn->name);
     fn->typeParams = parseTypeParams(&fn->typeParamBounds); // optional <T, ...>
-    fn->params = parseParams(/*allowVariadic=*/true);
+    fn->params = parseParams();
     if (matchToken(TokenType::Arrow)) {
         fn->returnType = parseType("as the return type");
     } else {
@@ -1012,6 +1011,9 @@ bool Parser::atNestedType() const {
 // hands the old one, as a closure (of `self` and the arguments), to an async free
 // function: calling it starts the work on the worker pool, as for `async fn f()`.
 void Parser::asyncMethod(MethodDecl &m, const Token &at) {
+    // The task can outlive the caller's stack, where variadic arguments live.
+    if (!m.params.empty() && m.params.back().variadic)
+        fail(at, "an async method cannot have a variadic parameter");
     asyncMethods_ = true;
     TypeRef r = m.returnType;
     auto lam = std::make_unique<LambdaExpr>();
@@ -1185,7 +1187,8 @@ MethodDecl Parser::parseMethod(bool inInterface) {
     m.name = memberName("after 'fn'").lexeme;
     if (m.name != "operator" && check(TokenType::Less)) m.typeParams = parseTypeParams(&m.typeParamBounds); // generic method
     // `fn operator+(o: T)` — an operator method, stored under a mangled name.
-    if (m.name == "operator" && !check(TokenType::LParen)) {
+    const bool overloads = m.name == "operator" && !check(TokenType::LParen);
+    if (overloads) {
         const Token &op = advance();
         std::string n;
         switch (op.type) {
@@ -1208,7 +1211,7 @@ MethodDecl Parser::parseMethod(bool inInterface) {
         }
         m.name = n;
     }
-    m.params = parseParams();
+    m.params = parseParams(overloads ? "an operator method cannot have a variadic parameter" : nullptr);
     if (matchToken(TokenType::Arrow)) {
         m.returnType = parseType("as the return type");
     } else {
@@ -1242,9 +1245,9 @@ MethodDecl Parser::parseProperty(bool inInterface) {
     m.col = kw.col;
     const Token &nm = expect(TokenType::Identifier, isGet ? "after 'get'" : "after 'set'");
     m.name = isGet ? propertyGetter(nm.lexeme) : propertySetter(nm.lexeme);
-    m.params = parseParams();
+    m.params = parseParams("a property's parameter cannot be variadic");
     for (const auto &p : m.params)
-        if (p.variadic || p.defaultValue) fail(kw, "a property's parameter cannot be variadic or have a default");
+        if (p.defaultValue) fail(kw, "a property's parameter cannot have a default");
     if (isGet) {
         if (!m.params.empty()) fail(kw, "a getter takes no parameters: 'get " + nm.lexeme + "()'");
         if (!matchToken(TokenType::Arrow))

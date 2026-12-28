@@ -172,49 +172,56 @@ std::string CodeGen::emitAs(const Expr &expr, const TypeRef &target) const {
     return e;
 }
 
-void CodeGen::emitArgs(std::string &out, const CallExpr &call,
-                       const std::vector<TypeRef> &params, bool leadingSelf,
-                       const std::string &self, bool borrowed) const {
-    bool first = !leadingSelf;
-    if (leadingSelf) out += self;
-    for (size_t i = 0; i < call.args.size(); ++i) {
-        if (!first) out += ", ";
-        first = false;
-        if (i < params.size()) out += borrowed ? emitAs(*call.args[i], params[i]) : emitStable(*call.args[i], params[i]);
-        else out += emitExpr(*call.args[i]);
-    }
-}
-
-void CodeGen::emitVariadicArgs(std::string &out, const CallExpr &call,
-                               const std::vector<TypeRef> &params) const {
-    size_t fixed = params.empty() ? 0 : params.size() - 1;
-    TypeRef elem = params.empty() ? TypeRef::prim(TypeRef::Kind::Int) : params.back();
-    std::string elemTy = cTy(elem);
+std::string CodeGen::argList(const std::vector<ExprPtr> &args, const std::vector<TypeRef> &params,
+                             bool variadic, bool spread, bool borrowed) const {
+    auto pass = [&](const Expr &a, const TypeRef &t) { return borrowed ? emitAs(a, t) : emitStable(a, t); };
+    std::string out;
+    size_t fixed = variadic ? params.size() - 1 : args.size();
     for (size_t i = 0; i < fixed; ++i) {
         if (i) out += ", ";
-        out += emitStable(*call.args[i], params[i]);
+        out += i < params.size() ? pass(*args[i], params[i]) : emitExpr(*args[i]);
     }
+    if (!variadic) return out;
     if (fixed) out += ", ";
-    if (call.spreadLast) { // `...xs`: its length and its elements
-        const Expr &xs = *call.args.back();
+    if (spread) { // `...xs`: its length and its elements
+        const Expr &xs = *args.back();
         std::string v = emitExpr(xs);
-        if (xs.type.isSlice()) out += v + "__n, " + v;
-        else if (xs.type.isArray()) out += std::to_string(xs.type.arrayLen) + ", (" + v + ").data";
-        else out += "(" + v + ")->len, (" + v + ")->data";
-        return;
+        if (xs.type.isSlice()) return out + v + "__n, " + v;
+        if (xs.type.isArray()) return out + std::to_string(xs.type.arrayLen) + ", (" + v + ").data";
+        return out + "(" + v + ")->len, (" + v + ")->data";
     }
-    size_t count = call.args.size() - fixed;
+    const TypeRef &elem = params.back();
+    std::string elemTy = cTy(elem);
+    size_t count = args.size() - fixed;
     out += std::to_string(count) + ", ";
-    if (count == 0) {
-        out += "(" + elemTy + "*)0"; // no variadic args
-    } else {
-        out += "(" + elemTy + "[]){ ";
-        for (size_t i = fixed; i < call.args.size(); ++i) {
-            if (i > fixed) out += ", ";
-            out += emitStable(*call.args[i], elem);
-        }
-        out += " }";
+    if (count == 0) return out + "(" + elemTy + "*)0"; // no variadic args
+    out += "(" + elemTy + "[]){ ";
+    for (size_t i = fixed; i < args.size(); ++i) {
+        if (i > fixed) out += ", ";
+        out += pass(*args[i], elem);
     }
+    return out + " }";
+}
+
+std::string CodeGen::ctorArgs(const std::vector<ExprPtr> &args, const ConstructorDecl *ctor, bool spread) const {
+    std::vector<TypeRef> params;
+    if (ctor) for (const auto &p : ctor->params) params.push_back(p.type);
+    return argList(args, params, ctor && !ctor->params.empty() && ctor->params.back().variadic, spread);
+}
+
+const ConstructorDecl *CodeGen::chosenCtor(const NewExpr &e) const {
+    const ClassInfo *ci = reg_->cls(e.className);
+    return ci && e.ctorIndex >= 0 && e.ctorIndex < static_cast<int>(ci->ctors.size()) ? ci->ctors[e.ctorIndex] : nullptr;
+}
+
+std::vector<std::string> CodeGen::cParamTypes(const std::vector<TypeRef> &params, bool variadic) const {
+    std::vector<std::string> out;
+    for (size_t i = 0; i < params.size(); ++i) {
+        bool rest = variadic && i + 1 == params.size();
+        if (rest) out.push_back("int");
+        out.push_back(cTy(params[i]) + (rest ? "*" : ""));
+    }
+    return out;
 }
 
 // Every reference-typed call / `new` result evaluated here is borrowed: it goes
@@ -504,17 +511,7 @@ std::string CodeGen::emitExprRaw(const Expr &expr) const {
         return "(" + base + ")[" + idx + "]";
     }
     if (auto *e = as<const NewExpr>(&expr)) {
-        std::vector<TypeRef> params;
-        if (const ClassInfo *ci = reg_->cls(e->className))
-            if (e->ctorIndex < static_cast<int>(ci->ctors.size()))
-                for (const auto &p : ci->ctors[e->ctorIndex]->params) params.push_back(p.type);
-        std::string out = ctorCName(e->className, e->ctorIndex) + "(";
-        for (size_t i = 0; i < e->args.size(); ++i) {
-            if (i) out += ", ";
-            out += (i < params.size()) ? emitStable(*e->args[i], params[i])
-                                       : emitExpr(*e->args[i]);
-        }
-        out += ")";
+        std::string out = ctorCName(e->className, e->ctorIndex) + "(" + ctorArgs(e->args, chosenCtor(*e), e->spreadLast) + ")";
         // A data enum variant is typed as its enum: `Shape.Circle(1.0)` is a Shape.
         if (e->type.isNamed() && e->type.name != e->className)
             out = "((" + cType(e->type) + ")" + out + ")";
@@ -700,12 +697,7 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
             // An async function call queues a task and yields its future.
             std::string out = funcCName(call.targetName, call.resolvedOverload) +
                               (fi && fi->isAsync ? "__spawn(" : "(");
-            if (fi && fi->isVariadic) {
-                emitVariadicArgs(out, call, params);
-            } else {
-                emitArgs(out, call, params, false, "");
-            }
-            return out + ")";
+            return out + argList(call.args, params, fi && fi->isVariadic, call.spreadLast) + ")";
         }
         case CallKind::StaticMethod: {
             std::vector<TypeRef> params;
@@ -713,8 +705,8 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
             if (mi) params = mi->paramTypes;
             // `Sub.m()` for a static method inherited from a base: the base's function.
             std::string out = methodCName(mi ? mi->definingClass : call.targetName, call.methodName) + "(";
-            emitArgs(out, call, params, false, "", releaseFreeCall(call));   // (fields need no holding for such a method)
-            return out + ")";
+            // (fields need no holding for a method that can release nothing)
+            return out + argList(call.args, params, mi && mi->isVariadic, call.spreadLast, releaseFreeCall(call)) + ")";
         }
         case CallKind::InstanceMethod: {
             auto *mem = as<const MemberExpr>(call.callee.get());
@@ -729,7 +721,8 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
             // The receiver and arguments are held for the call (a method may drop
             // its own owner), unless the method can release nothing.
             bool borrowed = releaseFreeCall(call);
-            std::string args = methodArgs(call.args, params, borrowed);
+            const bool variadic = mi && mi->isVariadic;
+            std::string args = argList(call.args, params, variadic, call.spreadLast, borrowed);
             std::string obj = mem->optional ? emitExpr(*mem->object)
                             : borrowed ? emitAs(*mem->object, mem->object->type) : emitStable(*mem->object, mem->object->type);
             // `-> Self`: the C function returns its own class; the call is typed as the receiver's.
@@ -747,11 +740,11 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
             std::vector<const Expr *> ops, hs;
             if (!simple) ops.push_back(mem->object.get());
             for (const auto &a : call.args) ops.push_back(a.get());
-            orderOperands(ops, hs);
+            orderOperands(ops, hs, /*hoistLast=*/true, call.spreadLast);
             auto render = [&](bool nullSafe) {
                 return withHoists(hs, [&] {
                     std::string o = nullSafe ? emitExpr(*mem->object) : obj;
-                    return methodCall(o, recv, call.methodName, methodArgs(call.args, params), nullSafe);
+                    return methodCall(o, recv, call.methodName, argList(call.args, params, variadic, call.spreadLast), nullSafe);
                 });
             };
             if (!simple) return asSelf(render(/*nullSafe=*/true));
@@ -767,20 +760,17 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
             const ClassInfo *pc = reg_->cls(call.ownerClass);
             if (!pc || call.resolvedOverload >= static_cast<int>(pc->ctors.size()))
                 return "((void)0)"; // parent has no ctor body
-            std::vector<TypeRef> params;
-            for (const auto &p : pc->ctors[call.resolvedOverload]->params) params.push_back(p.type);
-            std::string self = "(" + structName(call.ownerClass) + "*)self";
-            std::string out = ctorInitCName(call.ownerClass, call.resolvedOverload) + "(";
-            emitArgs(out, call, params, true, self);
-            return out + ")";
+            std::string args = ctorArgs(call.args, pc->ctors[call.resolvedOverload], call.spreadLast);
+            return ctorInitCName(call.ownerClass, call.resolvedOverload) + "((" + structName(call.ownerClass) + "*)self" +
+                   (args.empty() ? "" : ", ") + args + ")";
         }
         case CallKind::SuperMethod: {
             std::vector<TypeRef> params;
             const MethodInfo *mi = reg_->findMethod(call.ownerClass, call.methodName);
             if (mi) params = mi->paramTypes;
-            std::string self = "(" + structName(call.ownerClass) + "*)self";
-            std::string out = methodCName(call.ownerClass, call.methodName) + "(";
-            emitArgs(out, call, params, true, self);
+            std::string args = argList(call.args, params, mi && mi->isVariadic, call.spreadLast);
+            std::string out = methodCName(call.ownerClass, call.methodName) + "((" + structName(call.ownerClass) + "*)self" +
+                              (args.empty() ? "" : ", ") + args;
             if (mi && mi->returnsSelf) return "((" + cTy(call.type) + ")(" + out + ")))";   // typed as this class
             return out + ")";
         }

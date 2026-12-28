@@ -78,6 +78,7 @@ Rules worth knowing:
 
 - An override must have the same parameter and result types as the method it
   overrides (a method returning `Self` is overridden by one returning `Self`).
+  A variadic parameter (`...xs: T`) must stay variadic, and an ordinary one ordinary.
 - A subclass that declares no constructor inherits its parent's, which is why
   `Puppy` needs none: `new Puppy("Bit")` uses `Dog`'s.
 - A constructor that does not call `super(...)` first runs the parent's
@@ -254,7 +255,8 @@ code that depends on capabilities rather than on specific classes.
 A class that says it implements an interface but misses a method is a compile
 error that names the method.
 
-A method's parameters must match the interface's exactly, but its result may be
+A method's parameters must match the interface's exactly (a variadic `...xs: T`
+included), but its result may be
 narrower: where the interface gives an interface, the class may give a class that
 implements it; where it gives a class, a subclass. Callers through the interface
 get the interface's type; callers holding the class get its own, with all its

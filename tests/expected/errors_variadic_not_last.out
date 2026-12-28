@@ -1,0 +1,3 @@
+gravc: tests/errors/variadic_not_last.grav:2:27: parse error: a variadic parameter must be the last parameter
+        constructor(...xs: int, last: int) { }
+                              ^

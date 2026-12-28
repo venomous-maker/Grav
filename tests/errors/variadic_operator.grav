@@ -1,0 +1,4 @@
+class C {
+    fn operator+(...others: C) -> C { return self }
+}
+fn main() { }

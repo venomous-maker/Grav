@@ -386,6 +386,67 @@ Output:
 100
 ```
 
+### Any number of arguments
+
+The last parameter of a constructor or method can be *variadic*, as in
+[functions](05-functions.md#any-number-of-arguments): `...name: T` collects every
+argument from there on. Spread an array into it with `...`:
+
+```grav
+import "std"
+
+class Playlist {
+    public title: string
+    private songs: Array<string>
+
+    constructor(title: string, ...songs: string) {
+        self.title = title
+        self.songs = new Array<string>()
+        self.add(...songs)               // pass them all on
+    }
+
+    fn add(...songs: string) -> int {
+        for (s in songs) { self.songs.push(s) }
+        return self.songs.size()
+    }
+
+    static fn longest(first: string, ...rest: string) -> string {
+        let best = first
+        for (s in rest) { if (s.length > best.length) { best = s } }
+        return best
+    }
+}
+
+class Mix extends Playlist {
+    constructor(...songs: string) { super("Mix", ...songs) }
+}
+
+fn main() {
+    let p = new Playlist("Road trip", "Go", "Home")
+    print(p.add("Sunrise", "Rain"))
+    print(p.add())
+    let more: Array<string> = ["One", "Two", "Three"]
+    let m = new Mix(...more)
+    print("${m.title}: ${m.add("Four")}")
+    print(Playlist.longest("Go", ...more))
+}
+```
+
+Output:
+
+```text
+4
+4
+Mix: 4
+Three
+```
+
+A subclass without a constructor inherits its parent's variadic one unchanged. The
+arguments are passed on the stack, so such a call allocates nothing. A method with a
+variadic parameter cannot be used as a value (`let f = p.add`); wrap the call in a
+lambda instead: `fn(s: string) => p.add(s)`. Operators, properties and `async` methods
+cannot have one.
+
 ### Field initializers
 
 A field can say what it starts as. Its initializer runs in every constructor,
@@ -600,6 +661,7 @@ access modifier.
 - `static` members belong to the class.
 - A type declared in a class body is `Outer.Inner` outside the class.
 - Several constructors are allowed, with defaults and named arguments.
+- `...xs: T` as the last parameter of a method or constructor takes any number of arguments.
 - `public done: bool = false` gives a field its starting value, in every constructor.
 - `toString` controls printing; a `destructor` runs when the last reference goes away.
 

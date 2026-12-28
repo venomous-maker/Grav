@@ -53,7 +53,7 @@ void CodeGen::orderChain(const Expr &chain, std::vector<const Expr *> &out) cons
 // computed into a temporary in turn, and a read that comes before a later call
 // is copied first; otherwise only each operand's own insides are ordered.
 void CodeGen::orderOperands(const std::vector<const Expr *> &ops, std::vector<const Expr *> &out,
-                            bool hoistLast) const {
+                            bool hoistLast, bool spread) const {
     int calls = 0, lastCall = -1;
     for (size_t i = 0; i < ops.size(); ++i)
         if (exprMayCall(ops[i])) { calls++; lastCall = static_cast<int>(i); }
@@ -63,6 +63,8 @@ void CodeGen::orderOperands(const std::vector<const Expr *> &ops, std::vector<co
         anyRead = true;
         if (static_cast<int>(i) < lastCall) earlyRead = true;
     }
+    // `f(g(), ...xs)` reads xs's length and buffer: after g(), which may grow it.
+    if (spread && !ops.empty() && !ops.back()->type.isArray()) anyRead = true;
     bool ordered = calls >= 2 || (calls >= 1 && anyRead);
     for (size_t i = 0; i < ops.size(); ++i) {
         const Expr *x = ops[i];
@@ -145,13 +147,13 @@ void CodeGen::collectHoists(const Expr *e, std::vector<const Expr *> &out) const
             for (const Expr *x : ops) collectHoists(x, out);
             return;
         }
-        orderOperands(ops, out);
+        orderOperands(ops, out, /*hoistLast=*/true, c->spreadLast);
         return;
     }
     if (auto *x = as<const NewExpr>(e)) {
         std::vector<const Expr *> ops;
         for (const auto &a : x->args) ops.push_back(a.get());
-        orderOperands(ops, out);
+        orderOperands(ops, out, /*hoistLast=*/true, x->spreadLast);
         return;
     }
     if (auto *x = as<const IndexExpr>(e)) {
@@ -221,12 +223,8 @@ std::vector<std::string> CodeGen::emitHoists(const std::vector<const Expr *> &hs
                 for (const auto &f : collectFields(fq))
                     cur_->append(stringDefaults(stor + "." + memberCName(f.name), f.type));
                 if (hasInit) {
-                    std::vector<TypeRef> params;
-                    for (const auto &p : ci->ctors[ne->ctorIndex]->params) params.push_back(p.type);
-                    std::string args;
-                    for (size_t i = 0; i < ne->args.size(); ++i)
-                        args += ", " + ((i < params.size()) ? emitStable(*ne->args[i], params[i])
-                                                            : emitExpr(*ne->args[i]));
+                    std::string args = ctorArgs(ne->args, chosenCtor(*ne), ne->spreadLast);
+                    if (!args.empty()) args = ", " + args;
                     line(ctorInitCName(fq, ne->ctorIndex) + "(&" + stor + args + ");");
                 }
                 line(cTy(h->type) + " " + t + " = &" + stor + ";");

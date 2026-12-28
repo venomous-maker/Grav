@@ -488,6 +488,7 @@ void Registry::synthesizeDelegates() {
                     fwd.returnType = m.returnType;
                     fwd.paramTypes = m.paramTypes;
                     fwd.paramNames = m.paramNames;
+                    fwd.isVariadic = m.isVariadic;
                     fwd.definingClass = fq;
                     fwd.hasBody = true;
                     fwd.accessor = AccessorKind::Delegate;
@@ -552,6 +553,7 @@ void Registry::registerDecls(Program &program) {
                 for (auto &p : m.params) {
                     mi.paramTypes.push_back(p.type);
                     mi.paramNames.push_back(p.name);
+                    if (p.variadic) mi.isVariadic = true;
                 }
                 info.methods.push_back(std::move(mi));
             }
@@ -595,6 +597,7 @@ void Registry::registerDecls(Program &program) {
                 for (auto &p : m.params) {
                     mi.paramTypes.push_back(p.type);
                     mi.paramNames.push_back(p.name);
+                    if (p.variadic) mi.isVariadic = true;
                 }
                 info.methods.push_back(std::move(mi));
             }
@@ -1109,6 +1112,14 @@ void Registry::checkHierarchies() {
                 error(m.decl->line, m.decl->col,
                       "override of '" + memberDisplayName(m.name) + "' does not match the signature in '" +
                           base->definingClass + "'");
+            } else if (base->isVariadic != m.isVariadic && m.decl) {
+                // (both take the same types, but the calls pass them differently)
+                const std::string &p = m.paramNames.back();
+                error(m.decl->line, m.decl->col,
+                      "override of '" + memberDisplayName(m.name) + "' must " +
+                          (base->isVariadic ? "take a variadic parameter ('..." + p + ": "
+                                            : "not take a variadic parameter ('" + p + ": ") +
+                          typeRefName(m.paramTypes.back()) + "'), like the method in '" + base->definingClass + "'");
             }
         }
         // Interface conformance.
@@ -1148,9 +1159,16 @@ void Registry::checkHierarchies() {
                           have->paramTypes.size() == want.paramTypes.size();
                 for (size_t i = 0; ok && i < want.paramTypes.size(); ++i)
                     ok = matches(have->paramTypes[i], want.paramTypes[i]);
+                const std::string from = (ii->decl && ii->decl->isTrait ? "trait '" : "interface '") + ifq + "'";
                 if (!ok) {
-                    error(line, col, "method '" + memberDisplayName(want.name) + "' in '" + fq +
-                                         "' does not match " + (ii->decl && ii->decl->isTrait ? "trait '" : "interface '") + ifq + "'");
+                    error(line, col, "method '" + memberDisplayName(want.name) + "' in '" + fq + "' does not match " + from);
+                } else if (have->isVariadic != want.isVariadic) {
+                    const std::string &p = have->paramNames.back();
+                    error(have->decl ? have->decl->line : line, have->decl ? have->decl->col : col,
+                          "method '" + memberDisplayName(want.name) + "' in '" + fq + "' must " +
+                              (want.isVariadic ? "take a variadic parameter ('..." + p + ": "
+                                               : "not take a variadic parameter ('" + p + ": ") +
+                              typeRefName(want.paramTypes.back()) + "'), like the one in " + from);
                 }
             }
         }

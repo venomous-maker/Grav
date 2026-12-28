@@ -105,8 +105,8 @@ true
   (`"string, int"`) describe it. Its result comes back as an `any` (`null` for
   none), and what it throws goes on. A method can be called this way when its
   parameters and result can go through an `any` (numbers, bools, strings,
-  enums, objects, `T?`, `any`); one taking a function, say, cannot
-  (`canInvoke()`).
+  enums, objects, `T?`, `any`); one taking a function, say, or a variadic
+  parameter (`"int, ...string"` in `params`) cannot (`canInvoke()`).
 - **Properties.** `info.properties()` lists the class's properties (`get
   name()` / `set name(v)`, its base classes' first), and `property(name)` finds
   one: `p.get(obj)` reads it through its getter, `p.set(obj, value)` assigns it

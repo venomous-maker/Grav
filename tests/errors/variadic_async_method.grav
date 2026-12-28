@@ -1,0 +1,4 @@
+class C {
+    async fn load(...xs: int) -> int { return xs.length }
+}
+fn main() { }

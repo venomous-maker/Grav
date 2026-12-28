@@ -1,0 +1,390 @@
+// Variadic parameters (`...name: T`) on methods and constructors: direct calls,
+// generics, forwarding through super(...) and inherited constructors, virtual,
+// interface, trait and delegated calls, spreading, and strings and objects as
+// elements (their references are counted).
+import "std"
+
+class Item {
+    public name: string
+    constructor(name: string) { self.name = name }
+    fn toString() -> string { return self.name }
+}
+
+class Calc {
+    private base: int
+    constructor(base: int) { self.base = base }
+    fn sum(...xs: int) -> int { let t = self.base  for (x in xs) { t += x }  return t }
+    fn count(...xs: int) -> int { return xs.length }
+    fn tagged(prefix: string, ...xs: int) -> string { return prefix + str(self.sum(...xs)) }
+    fn scaled(by: int = 2, ...xs: int) -> int { return self.sum(...xs) * by }
+    fn nth(i: int, ...xs: int) -> int { return xs[i] }
+    static fn max(first: int, ...rest: int) -> int { let m = first  for (x in rest) { if (x > m) { m = x } }  return m }
+    static fn join(sep: string, ...parts: string) -> string {
+        let out = ""
+        for (i in 0..parts.length) { if (i > 0) { out += sep }  out += parts[i] }
+        return out
+    }
+    // Overloads: without a variadic parameter first, then by type.
+    fn pick(_a: int, _b: int) -> string { return "two ints" }
+    fn pick(...xs: int) -> string { return "${xs.length} ints" }
+    fn pick(...xs: string) -> string { return "${xs.length} strings" }
+}
+
+class Bag {
+    public items: Array<Item>
+    public log: string
+    constructor(...items: Item) { self.items = new Array<Item>()  self.log = ""  self.add(...items) }
+    fn add(...items: Item) -> Self { for (i in items) { self.items.push(i) }  return self }
+    fn addAll(extra: Bag, ...more: Item) -> int { self.add(...more)  for (i in extra.items) { self.items.push(i) }  return self.items.size() }
+    fn first(...items: Item) -> Item { return items[0] }
+    fn note(...lines: string) { for (l in lines) { self.log += l + ";" } }
+    fn names() -> string { let out = ""  for (i in self.items) { out += i.name + " " }  return out }
+}
+
+class Stack<T> {
+    public items: Array<T>
+    constructor(...xs: T) { self.items = new Array<T>()  self.push(...xs) }
+    fn push(...xs: T) -> int { for (x in xs) { self.items.push(x) }  return self.items.size() }
+    fn mapAll<R>(f: fn(T) -> R, ...xs: T) -> Array<R> {
+        let out = new Array<R>()
+        for (x in xs) { out.push(f(x)) }
+        return out
+    }
+    static fn of(...xs: T) -> Stack<T> { return new Stack<T>(...xs) }
+}
+class Util {
+    static fn list<T>(...xs: T) -> Array<T> { let out = new Array<T>()  for (x in xs) { out.push(x) }  return out }
+    fn last<T>(...xs: T) -> T { return xs[xs.length - 1] }
+}
+
+// Constructors: super(...) with arguments and with a spread, and inherited ones.
+class Tags {
+    public text: string
+    public n: int
+    constructor(head: string, ...tags: string) {
+        self.n = tags.length
+        self.text = head
+        for (t in tags) { self.text += "," + t }
+    }
+    constructor(n: int) { self.n = n  self.text = "int" }
+}
+class Inherited extends Tags { }
+class Deeper extends Inherited { public mark: string = "m" }
+class Spreads extends Tags { constructor(...tags: string) { super("spread", ...tags) } }
+class Lists extends Tags { constructor(a: string) { super("list", a, a + "!", "end") } }
+class NoneGiven extends Tags { constructor(_a: int, _b: int) { super("none") } }
+class GenericChild extends Stack<string> { }
+class Pt { public x: int  public y: int  constructor(...v: int) { self.x = v[0]  self.y = v[1] } }
+
+// Virtual, abstract, interface, trait and delegated methods.
+class Base {
+    fn show(...xs: int) -> string { return "base ${xs.length}" }
+    fn over(tag: string, ...xs: Item) -> string { return "base ${tag} ${xs.length}" }
+}
+class Derived extends Base {
+    calls: int = 0
+    fn show(...xs: int) -> string { self.calls++  return "derived ${xs.length} (" + super.show(...xs) + ", " + super.show(1, 2) + ")" }
+    fn over(tag: string, ...xs: Item) -> string {
+        let out = "derived " + tag
+        for (x in xs) { out += " " + x.name }
+        return out
+    }
+}
+abstract class Shape { abstract fn grow(...by: float) -> float }
+class Square extends Shape { fn grow(...by: float) -> float { let t = 1.0  for (b in by) { t *= b }  return t } }
+interface Logger { fn log(level: int, ...parts: string) -> int }
+interface Maker { fn make(...parts: string) -> Logger }
+class Memory implements Logger {
+    public out: string = ""
+    fn log(level: int, ...parts: string) -> int { self.out += str(level)  for (p in parts) { self.out += " " + p }  self.out += "|"  return parts.length }
+}
+class MemoryMaker implements Maker { fn make(...parts: string) -> Memory { let m = new Memory()  m.log(0, ...parts)  return m } }
+trait Summing {
+    fn unit() -> int
+    fn total(...xs: int) -> int { let t = 0  for (x in xs) { t += x * self.unit() }  return t }
+}
+class Tens implements Summing { fn unit() -> int { return 10 } }
+class Front uses inner: Memory { constructor() { self.inner = new Memory() }  fn seen() -> string { return self.inner.out } }
+enum Op {
+    Add, Mul(by: int)
+    fn run(...xs: int) -> int { let t = 0  for (x in xs) { t += x }  return match (self) { case Add: t  case Mul(k): t * k } }
+}
+
+let trail: string = ""
+fn step(name: string, v: int) -> int { trail += name  return v }
+fn grow(xs: Array<string>) -> int { for (i in 0..1000) { xs.push("x${i}") }  return 1 }
+fn lengths(n: int, ...xs: string) -> int { let t = n  for (x in xs) { t += x.length }  return t }
+class Sizes { fn lengths(n: int, ...xs: string) -> int { let t = n  for (x in xs) { t += x.length }  return t } }
+
+test "zero, one and many arguments" {
+    let c = new Calc(100)
+    assertEq(c.sum(), 100)
+    assertEq(c.sum(1), 101)
+    assertEq(c.sum(1, 2, 3, 4), 110)
+    assertEq(c.count(), 0)
+    assertEq(c.tagged("t="), "t=100")
+    assertEq(c.tagged("t=", 5, 6), "t=111")
+    assertEq(c.scaled(), 200)
+    assertEq(c.scaled(3, 1), 303)
+    assertEq(Calc.max(7), 7)
+    assertEq(Calc.max(1, 9, 4), 9)
+    assertEq(Calc.join("-"), "")
+    assertEq(Calc.join("-", "a", "b", str(3)), "a-b-3")
+}
+
+test "indexes past the arguments throw" {
+    let c = new Calc(0)
+    assertEq(c.nth(1, 4, 5), 5)
+    let caught = ""
+    try { print(c.nth(2, 4, 5)) } catch (e: IndexError) { caught = "caught" }
+    assertEq(caught, "caught")
+    caught = ""
+    try { let p = new Pt(1)  print(p.x) } catch (e: IndexError) { caught = "in new" }
+    assertEq(caught, "in new")
+}
+
+test "spreading arrays, Arrays and variadic parameters" {
+    let c = new Calc(0)
+    let fixed = [1, 2, 3]
+    let list: Array<int> = [10, 20]
+    let empty = new Array<int>()
+    assertEq(c.sum(...fixed), 6)
+    assertEq(c.sum(...list), 30)
+    assertEq(c.sum(...empty), 0)
+    assertEq(c.tagged("n", ...list), "n30")
+    assertEq(Calc.max(5, ...fixed), 5)
+    let names: Array<string> = ["a" + str(1), "b" + str(2)]
+    assertEq(Calc.join("+", ...names), "a1+b2")
+}
+
+test "nested calls" {
+    let c = new Calc(0)
+    let fixed = [1, 2, 3]
+    assertEq(c.sum(1, c.sum(2, 3), Calc.max(c.sum(4), c.sum(5, 6))), 17)
+    assertEq(c.sum(1, c.sum(...fixed)), 7)
+    assertEq(c.sum(c.sum(...fixed), 4), 10)
+    assertEq(c.sum(c.sum(...fixed)), 6)
+    assertEq(lengths(c.sum(...fixed)), 6)
+    assertEq(Calc.join(",", Calc.join("+", "a" + str(1), "b"), Calc.join("*", "c")), "a1+b,c")
+}
+
+test "overloads" {
+    let c = new Calc(0)
+    let words = ["x", "y", "z"]
+    let nums = [1, 2]
+    assertEq(c.pick(1, 2), "two ints")
+    assertEq(c.pick(1), "1 ints")
+    assertEq(c.pick(1, 2, 3), "3 ints")
+    assertEq(c.pick("a"), "1 strings")
+    assertEq(c.pick(...words), "3 strings")
+    assertEq(c.pick(...nums), "2 ints")
+}
+
+test "objects and strings as elements" {
+    let kept = new Item("kept")
+    let b = new Bag(kept, new Item("a" + str(1)), new Item("b"))
+    b.add().add(new Item("c")).add(kept, kept)
+    assertEq(b.names(), "kept a1 b c kept kept ")
+    assertEq(new Bag().items.size(), 0)
+    let more: Array<Item> = [new Item("m1"), new Item("m2")]
+    let b2 = new Bag(...more)
+    b2.add(b2.items[0], b.items[1])                       // elements read from fields are held for the call
+    assertEq(b2.names(), "m1 m2 m1 a1 ")
+    assertEq(b.addAll(new Bag(new Item("t")), new Item("u"), kept), 9)
+    assertEq(b.names(), "kept a1 b c kept kept u kept t ")
+    assertEq(b.first(new Item("only" + str(1)), kept).name, "only1")   // an element returned outlives the call
+    b.note("x" + str(1), "lit", b2.items[0].name, "${b2.items.size()}")
+    assertEq(b.log, "x1;lit;m1;4;")
+    b.note(b.log, b.log)                                  // the callee replaces the string it was given
+    assertEq(b.log, "x1;lit;m1;4;x1;lit;m1;4;;x1;lit;m1;4;;")
+}
+
+test "generic classes and methods" {
+    let s = new Stack<int>(1, 2)
+    let pairOf = [1, 2]
+    assertEq(s.push(3, 4), 4)
+    assertEq(s.push(), 4)
+    let inferred = new Stack("a" + str(1), "b")
+    assertEq(inferred.push("c"), 3)
+    assertEq(inferred.items.join(","), "a1,b,c")
+    let more: Array<string> = ["d" + str(4), "e"]
+    assertEq(inferred.push(...more), 5)
+    assertEq(new Stack(...more).items.join(","), "d4,e")
+    assertEq(s.mapAll(fn(x) => "<${x}>", 7, 8).join(" "), "<7> <8>")
+    assertEq(str(s.mapAll::<int>(fn(x: int) => x * 2, ...pairOf)), "[2, 4]")
+    assertEq(Stack<int>.of(5, 6, 7).items.size(), 3)
+    assertEq(str(Util.list(1.5, 2.5)), "[1.5, 2.5]")
+    assertEq(Util.list(...more).join(" "), "d4 e")
+    assertEq(new Util().last("x", "y" + str(2)), "y2")
+    assertEq(new Util().last::<int>(4, 5), 5)
+}
+
+test "constructors: super(...), inherited and forwarded" {
+    let t = new Tags("h", "a" + str(1), "b")
+    assertEq("${t.text} ${t.n}", "h,a1,b 2")
+    assertEq(new Tags("h").text, "h")
+    let i = new Inherited("i", "x" + str(1), "y", "z")
+    assertEq("${i.text} ${i.n}", "i,x1,y,z 3")
+    assertEq(new Inherited(7).n, 7)
+    let words: Array<string> = ["p" + str(1), "q"]
+    let d = new Deeper("d", ...words)
+    assertEq("${d.text} ${d.n} ${d.mark}", "d,p1,q 2 m")
+    assertEq(new Deeper("d").n, 0)
+    assertEq(new Spreads().text, "spread")
+    assertEq(new Spreads("a", "b" + str(2)).text, "spread,a,b2")
+    assertEq(new Lists("l" + str(1)).text, "list,l1,l1!,end")
+    assertEq(new NoneGiven(1, 2).text, "none")
+    assertEq(new GenericChild("g" + str(1), "h").items.join("+"), "g1+h")
+    let p = new Pt(3, 4)                                  // (kept on the stack: it does not escape)
+    assertEq(p.x * 10 + p.y, 34)
+    assertEq(new Pt(5, 6).y, 6)
+}
+
+test "virtual calls and super.method" {
+    let shapes: Array<Base> = [new Base(), new Derived()]
+    let two = [1, 2]
+    let out = ""
+    for (s in shapes) { out += s.show() + "/" + s.show(1) + "/" + s.show(...two) + "\n" }
+    assertEq(out, "base 0/base 1/base 2\nderived 0 (base 0, base 2)/derived 1 (base 1, base 2)/derived 2 (base 2, base 2)\n")
+    assertEq(shapes[1].over("t", new Item("i" + str(1)), new Item("j")), "derived t i1 j")
+    assertEq(shapes[0].over("t"), "base t 0")
+    let sq: Shape = new Square()
+    assertEq(sq.grow(), 1.0)
+    assertEq(sq.grow(2.0, 4.0), 8.0)
+    let none: Base = null
+    assertEq(none?.show(1, 2), "")
+    assertEq(shapes[1]?.show(1, 2, 3), "derived 3 (base 3, base 2)")
+}
+
+test "interfaces, traits, delegates and enums" {
+    let m = new Memory()
+    let l: Logger = m
+    assertEq(l.log(1), 0)
+    assertEq(l.log(2, "a" + str(1), "b"), 2)
+    let words: Array<string> = ["c" + str(3), "d", "e"]
+    assertEq(l.log(3, ...words), 3)
+    assertEq(m.out, "1|2 a1 b|3 c3 d e|")
+    let mk: Maker = new MemoryMaker()                     // (gives a class where the interface gives an interface)
+    assertEq(mk.make("x" + str(1), "y").log(4, "z"), 1)
+    assertEq(new Tens().total(1, 2, 3), 60)
+    let f = new Front()
+    assertEq(f.log(5, "in" + str(1), "ner"), 2)
+    f.log(6, ...words)
+    assertEq(f.seen(), "5 in1 ner|6 c3 d e|")
+    assertEq(Op.Add.run(1, 2), 3)
+    assertEq(Op.Mul(10).run(1, 2, 3), 60)
+}
+
+test "arguments are evaluated left to right" {
+    let c = new Calc(0)
+    trail = ""
+    assertEq(c.sum(step("a", 1), step("b", 2), c.sum(step("c", 3), step("d", 4))), 10)
+    assertEq(new Pt(step("e", 1), step("f", 2)).x, 1)
+    assertEq(trail, "abcdef")
+    let xs: Array<string> = ["a" + str(1)]
+    assertEq(new Sizes().lengths(grow(xs), ...xs), 3893)  // grow() moves xs's elements first
+    let ys: Array<string> = ["a" + str(1)]
+    assertEq(lengths(grow(ys), ...ys), 3893)
+}
+
+struct Label { n: int  text: string }
+interface Named { fn name() -> string }
+class Tagged implements Named { public t: string  constructor(t: string) { self.t = t }  fn name() -> string { return self.t } }
+interface Sink<T> { fn put(...xs: T) -> int }
+class ListSink<T> implements Sink<T> {
+    public xs: Array<T> = new Array<T>()
+    fn put(...xs: T) -> int { for (x in xs) { self.xs.push(x) }  return self.xs.size() }
+}
+interface Packer { fn pack<T>(...xs: T) -> int }
+class Pack implements Packer { fn pack<T>(...xs: T) -> int { return xs.length } }
+class Left { fn left(...xs: string) -> string { return "L${xs.length}" } }
+class Right { fn right(...xs: string) -> string { return "R${xs.length}" } }
+class Both extends Left, Right { }
+struct Owned { by: Tagged  n: int }
+class Kinds {
+    fn retag(...xs: Owned) { xs[0].by.t = "new" + str(xs.length)  xs[0].n = 9 }   // (the object's own field)
+    fn labels(...xs: Label) -> string { let o = ""  for (x in xs) { o += "${x.n}${x.text} " }  return o }
+    fn anys(...xs: any) -> string { let o = ""  for (x in xs) { o += str(x) + " " }  return o }
+    fn fns(...fs: fn(int) -> int) -> int { let t = 1  for (f in fs) { t = f(t) }  return t }
+    fn opts(...xs: int?) -> int { let t = 0  for (x in xs) { t += x ?? 100 }  return t }
+    fn named(...xs: Named) -> string { let o = ""  for (x in xs) { o += x.name() + " " }  return o }
+    fn bytes(...xs: byte) -> int { let t = 0  for (x in xs) { t += x }  return t }
+    fn deep(n: int, ...xs: string) -> string { if (n == 0) { return Calc.join("", ...xs) }  return self.deep(n - 1, ...xs) }
+    fn zeroed(...xs: int) -> int { xs[0] = 0  let t = 0  for (x in xs) { t += x }  return t }
+}
+
+test "every kind of element" {
+    let k = new Kinds()
+    let by = 5
+    assertEq(k.labels(Label { n: 1, text: "x" + str(1) }, Label { n: 2, text: "y" }), "1x1 2y ")
+    assertEq(k.anys(1, "two" + str(2), 3.5, null, true), "1 two2 3.5 null true ")
+    assertEq(k.fns(fn(x) => x + by, fn(x) => x * 2), 12)
+    assertEq(k.opts(1, null, 3), 104)
+    assertEq(k.named(new Tagged("a" + str(1)), new Tagged("b")), "a1 b ")
+    assertEq(k.bytes(1, 255), 256)
+    assertEq(k.deep(3, "a" + str(1), "b"), "a1b")
+    assertEq(k.zeroed(1, 2, 3), 5)
+    let own = Owned { by: new Tagged("old"), n: 1 }
+    k.retag(own, own)
+    assertEq(own.by.t + str(own.n), "new21")
+    let s: Sink<string> = new ListSink<string>()
+    s.put("a" + str(1), "b")
+    assertEq(s.put("c"), 3)
+    let p: Packer = new Pack()
+    assertEq(p.pack(1, 2, 3) + p.pack("s"), 4)
+    let b = new Both()
+    assertEq(b.left("x") + b.right("y", "z"), "L1R2")
+}
+
+test "a thrown constructor or method leaves nothing behind" {
+    let caught = 0
+    for (i in 0..3) {
+        try { new Thrower("a" + str(i), "b" + str(i)) } catch (e: ValueError) { caught++ }
+        try { new Calc(0).sum(1, Thrower.fail("m" + str(i), "n")) } catch (e: ValueError) { caught++ }
+    }
+    assertEq(caught, 6)
+}
+class Thrower {
+    public kept: Array<string>
+    constructor(...xs: string) { self.kept = new Array<string>()  for (x in xs) { self.kept.push(x) }  throw new ValueError(xs[1]) }
+    static fn fail(...xs: string) -> int { throw new ValueError(xs[0] + xs[1]) }
+}
+
+let dropped: int = 0
+class Counted {
+    public name: string
+    constructor(name: string) { self.name = name }
+    destructor() { dropped++ }
+}
+class Holder {
+    public held: Array<Counted> = new Array<Counted>()
+    constructor(tag: string, ...xs: Counted) { for (x in xs) { x.name += tag  self.held.push(x) } }
+    fn swap(...xs: Counted) -> Counted { let old = self.held[0]  self.held[0] = xs[xs.length - 1]  return old }
+    fn names(...xs: string) -> string { return Calc.join(",", ...xs) }
+}
+class HolderChild extends Holder { fn names(...xs: string) -> string { return super.names(...xs) + "!" } }
+fn exercise(i: int) -> int {
+    let h = new HolderChild("t" + str(i), new Counted("a" + str(i)), new Counted("b" + str(i)))
+    let same = h.held
+    let v: Holder = i % 2 == 0 ? h : new Holder("u" + str(i), ...same)
+    let old = v.swap(new Counted("c" + str(i)), new Counted("d" + str(i)))
+    let own: Array<string> = [old.name, "n" + str(i)]
+    return v.names("s" + str(i), old.name).length + v.names(...own).length
+}
+
+test "every element is released once" {
+    exercise(0)
+    dropped = 0
+    let before = %{ (int)grav_str_live() %} as int
+    let total = 0
+    for (i in 0..1000) { total += exercise(i % 10) }
+    assertEq(dropped, 4000)
+    assertEq(%{ (int)grav_str_live() %} as int - before, 0)
+    assert(total > 0)
+}
+
+test "reflection lists a variadic method, and does not call it" {
+    let found = ""
+    for (m in reflect(Calc).methods()) { if (m.name == "tagged") { found = m.toString() + " " + str(m.canInvoke()) } }
+    assertEq(found, "tagged(string, ...int) false")
+}

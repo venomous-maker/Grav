@@ -124,9 +124,9 @@ type is the common type of the two branches; `ok ? 5 : null` is an `int?`.
 |------|---------|
 | `a.m` | a field, method, static member, enum member or namespace member |
 | `p->m` | `(*p).m` through a pointer |
-| `f(args)` | a call; arguments may be named (`name: value`) and spread (`...xs`) |
+| `f(args)` | a call; arguments may be named (`name: value`), and the last may be spread into a variadic parameter (`...xs`), also in `obj.m(...xs)`, `new C(...xs)` and `super(...xs)` |
 | `f::<T>(args)` | a call with explicit type arguments |
-| `obj.method` without a call | a function value bound to `obj` |
+| `obj.method` without a call | a function value bound to `obj` (not for a method with a variadic parameter) |
 
 ## Overloadable operators
 

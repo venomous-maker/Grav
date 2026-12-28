@@ -1,0 +1,4 @@
+class C {
+    fn m(...xs: int = 1) { }
+}
+fn main() { }

@@ -861,6 +861,18 @@
           }
         },
         {
+          "comment": "a variadic parameter: `...name: Type`",
+          "match": "(\\.\\.\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*:(?!:))",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.spread.grav"
+            },
+            "2": {
+              "name": "variable.parameter.grav"
+            }
+          }
+        },
+        {
           "comment": "field / parameter name before `: Type`",
           "match": "(?<![\\w.?])([A-Za-z_][A-Za-z0-9_]*)(?=\\s*:(?!:)\\s*(?:fn\\b|(?:int|long|uint|byte|float|float32|double|bool|string|void|binary|any|auto|int8|int16|int32|int64|uint8|uint16|uint32|uint64|Self)\\b|[A-Z]))",
           "name": "variable.parameter.grav"
@@ -1125,7 +1137,7 @@
     "calls": {
       "patterns": [
         {
-          "match": "(?<=\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:::<[^>]*>)?\\s*\\()",
+          "match": "(?<=^\\.|[^.]\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)(?=\\s*(?:::<[^>]*>)?\\s*\\()",
           "name": "entity.name.function.method.grav"
         },
         {
@@ -1164,7 +1176,8 @@
           "name": "entity.name.type.grav"
         },
         {
-          "match": "(?<=\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
+          "comment": "a member follows one dot: not the `..` of a range (0..n) or the `...` of a spread (f(...xs))",
+          "match": "(?<=^\\.|[^.]\\.)\\s*([A-Za-z_][A-Za-z0-9_]*)\\b",
           "name": "variable.other.property.grav"
         },
         {

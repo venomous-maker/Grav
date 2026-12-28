@@ -183,6 +183,9 @@ repo = {
          "match": r"^\s*((?:(?:public|private|protected|static|readonly|weak|final|export)\s+)*)(" + ID + r")(?=\s*:(?!:)(?!\s*[^=(]*\))(?![^=]*,\s*(?://.*)?$))",
          "captures": {"1": {"patterns": [{"match": r"\w+", "name": "storage.modifier.grav"}]},
                       "2": {"name": "variable.other.property.declaration.grav"}}},
+        {"comment": "a variadic parameter: `...name: Type`",
+         "match": r"(\.\.\.)\s*(" + ID + r")(?=\s*:(?!:))",
+         "captures": {"1": {"name": "keyword.operator.spread.grav"}, "2": {"name": "variable.parameter.grav"}}},
         {"comment": "field / parameter name before `: Type`",
          "match": r"(?<![\w.?])(" + ID + r")(?=\s*:(?!:)\s*(?:fn\b|" + PRIM + r"\b|[A-Z]))",
          "name": "variable.parameter.grav"},
@@ -244,7 +247,7 @@ repo = {
          "captures": {"1": {"name": "variable.other.property.declaration.grav"}}},
     ]},
     "calls": {"patterns": [
-        {"match": r"(?<=\.)\s*(" + ID + r")(?=\s*(?:::<[^>]*>)?\s*\()", "name": "entity.name.function.method.grav"},
+        {"match": r"(?<=^\.|[^.]\.)\s*(" + ID + r")(?=\s*(?:::<[^>]*>)?\s*\()", "name": "entity.name.function.method.grav"},
         {"match": r"\b(" + ID + r")(?=\s*(?:::<[^>]*>)?\s*\()", "name": "entity.name.function.call.grav"},
     ]},
     "names": {"patterns": [
@@ -254,7 +257,8 @@ repo = {
          "captures": {"1": {"name": "entity.name.type.grav"}, "2": {"name": "punctuation.accessor.grav"}, "3": {"name": "variable.other.enummember.grav"}}},
         {"match": r"\b([A-Z]\w*)(?=\s*<[\w\s,.<>\[\]*?]*>)", "name": "entity.name.type.grav"},
         {"match": r"\b([A-Z]\w*)\b", "name": "entity.name.type.grav"},
-        {"match": r"(?<=\.)\s*(" + ID + r")\b", "name": "variable.other.property.grav"},
+        {"comment": "a member follows one dot: not the `..` of a range (0..n) or the `...` of a spread (f(...xs))",
+         "match": r"(?<=^\.|[^.]\.)\s*(" + ID + r")\b", "name": "variable.other.property.grav"},
         {"match": ID, "name": "variable.other.grav"},
     ]},
     "operators": {"patterns": [

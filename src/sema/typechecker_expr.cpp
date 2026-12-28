@@ -124,7 +124,14 @@ TypeRef TypeChecker::checkExpr(Expr &expr) {
             t = local->type;
             // A narrowed `T?` reads its value; a closure copies the whole `T?`.
             e->unwrapNullable = local->narrowed && local->narrowedFrom.elem->kind != TypeRef::Kind::String;
-            if (!lambdaStack_.empty()) noteCapture(e->name, local->narrowed ? local->narrowedFrom : t, scopeIdx);
+            if (!lambdaStack_.empty() && noteCapture(e->name, local->narrowed ? local->narrowedFrom : t, scopeIdx) &&
+                t.isSlice()) {
+                // (also a `yield` body, a match value and a [...] literal: each runs as a lambda)
+                error(e->line, e->col, "the variadic parameter '" + e->name + "' cannot be used in a closure (a lambda, a "
+                                       "generator, a match value or a collection literal): its elements last only as "
+                                       "long as the call; copy what is needed into a variable first");
+                t = TypeRef::prim(TypeRef::Kind::Error);
+            }
         } else if (std::string gfq = reg_->resolveGlobal(e->name, currentNs_); !gfq.empty()) {
             const GlobalInfo *gi = reg_->global(gfq);
             e->resolvedGlobal = gi->cName;
@@ -173,6 +180,8 @@ TypeRef TypeChecker::checkExpr(Expr &expr) {
         t = checkStructLiteral(*e);
     } else if (auto *e = as<CallExpr>(&expr)) {
         t = checkCall(*e);
+        if (e->spreadLast && e->kind == CallKind::Builtin && !e->targetName.empty())
+            error(e->line, e->col, "'...' spreads into a variadic parameter, and this call has none");
         unwrapDefaults(e->args);
     } else if (auto *e = as<MemberExpr>(&expr)) {
         t = checkMember(*e);
@@ -910,7 +919,7 @@ TypeRef TypeChecker::checkSlice(IndexExpr &e, const TypeRef &base) {
     }
     if (base.isNamed() && reg_->isClass(base.name)) {
         for (const MethodInfo *m : reg_->findMethodsBySource(base.name, "slice"))
-            if (!m->isStatic && m->paramTypes.size() == 2 && m->paramTypes[0].kind == TypeRef::Kind::Int &&
+            if (!m->isStatic && !m->isVariadic && m->paramTypes.size() == 2 && m->paramTypes[0].kind == TypeRef::Kind::Int &&
                 m->paramTypes[1].kind == TypeRef::Kind::Int) {
                 e.overloadClass = base.name;
                 e.overloadMethod = m->name;
@@ -1009,7 +1018,7 @@ TypeRef TypeChecker::checkNew(NewExpr &e) {
     if (ci->isAbstract) {
         error(e.line, e.col, "cannot instantiate abstract class '" + fq + "'");
     }
-    int idx = resolveCtor(fq, e.args, e.line, e.col, "constructor of '" + fq + "'");
+    int idx = resolveCtor(fq, e.args, e.line, e.col, "constructor of '" + fq + "'", e.spreadLast);
     e.ctorIndex = idx < 0 ? 0 : idx;
     if (idx >= 0 && idx < static_cast<int>(ci->ctors.size()) && ci->ctors[idx]->isPrivate && currentClass_ != fq)
         error(e.line, e.col, "the constructor of '" + fq + "' is private: only its own class can create one " +
@@ -1097,7 +1106,8 @@ const FunctionInfo *TypeChecker::pickOverload(const std::vector<FunctionInfo> &c
                                               const std::vector<ParamList> *pls, bool *tied) const {
     // Tiers as in resolveMethodOverload: the call's arity (exact, then assignable),
     // then the same for candidates whose left-out trailing parameters have defaults.
-    int count[4] = {0, 0, 0, 0};
+    // Within a tier, a candidate without a variadic parameter goes first.
+    int count[4] = {0, 0, 0, 0}, fixedCount[4] = {0, 0, 0, 0};
     const FunctionInfo *pick[4] = {nullptr, nullptr, nullptr, nullptr};
     for (size_t k = 0; k < cands.size(); ++k) {
         const FunctionInfo &c = cands[k];
@@ -1118,17 +1128,18 @@ const FunctionInfo *TypeChecker::pickOverload(const std::vector<FunctionInfo> &c
         if (!allAssignable) continue;
         int tier = (defaulted ? 2 : 0) + (allExact ? 0 : 1);
         count[tier]++;
-        pick[tier] = &c;
+        if (!c.isVariadic) fixedCount[tier]++;
+        if (!c.isVariadic || !fixedCount[tier]) pick[tier] = &c;
     }
     for (int tier = 0; tier < 4; ++tier) {
         if (!count[tier]) continue;
-        if (tied) *tied = count[tier] > 1;
-        return count[tier] == 1 ? pick[tier] : nullptr;
+        bool one = count[tier] == 1 || fixedCount[tier] == 1;
+        if (tied) *tied = !one;
+        return one ? pick[tier] : nullptr;
     }
     return nullptr;
 }
 
-// Resolves a call to a free function, choosing among overloads of the name.
 // The element type a spread argument `...xs` provides: a fixed array, a variadic
 // parameter, or an Array (a class holding `data: T*` and `len: int`) named by a
 // variable. Error type when it cannot be spread.
@@ -1149,32 +1160,72 @@ TypeRef TypeChecker::spreadElement(Expr &arg) {
     return TypeRef::prim(TypeRef::Kind::Error);
 }
 
+int TypeChecker::resolveSpread(const std::vector<const std::vector<TypeRef> *> &sigs, std::vector<ExprPtr> &args,
+                               int line, int col, const std::string &what) {
+    for (const auto &a : args)
+        if (as<const NamedArgExpr>(a.get())) {
+            error(line, col, "in the call to " + what + ": a function with a variadic parameter takes no named arguments");
+            checkArgValues(args);
+            return -1;
+        }
+    std::vector<int> fits; // the array goes in the variadic parameter's place
+    for (size_t k = 0; k < sigs.size(); ++k)
+        if (sigs[k] && sigs[k]->size() == args.size()) fits.push_back(static_cast<int>(k));
+    if (fits.empty()) {
+        error(line, col, "'...' spreads into a variadic parameter, and " + what + " has none in that position");
+        checkArgValues(args);
+        return -1;
+    }
+    size_t last = args.size() - 1;
+    if (fits.size() > 1) { // several: the types decide, an exact match first
+        std::vector<TypeRef> types;
+        for (size_t i = 0; i < last; ++i) types.push_back(checkExpr(*args[i]));
+        types.push_back(spreadElement(*args[last]));
+        for (const auto &t : types) if (t.isError()) return -1;
+        std::vector<int> exact, usable;
+        for (int k : fits) {
+            const std::vector<TypeRef> &ps = *sigs[static_cast<size_t>(k)];
+            bool ok = types[last] == ps[last], same = ok;
+            for (size_t i = 0; ok && i < last; ++i) {
+                ok = isAssignable(types[i], ps[i]);
+                same = same && types[i] == ps[i];
+            }
+            if (ok) (same ? exact : usable).push_back(k);
+        }
+        const std::vector<int> &best = exact.empty() ? usable : exact;
+        if (best.size() == 1) return best[0];
+        std::string got;
+        for (size_t i = 0; i < types.size(); ++i) got += (i ? ", " : "") + std::string(i == last ? "..." : "") + typeRefName(types[i]);
+        error(line, col, std::string(best.empty() ? "no overload of " : "ambiguous call to ") + what + " matches (" + got + ")");
+        return -1;
+    }
+    const std::vector<TypeRef> &ps = *sigs[static_cast<size_t>(fits[0])];
+    for (size_t i = 0; i < last; ++i) {
+        TypeRef at = checkExprExpect(*args[i], ps[i]);
+        if (!isAssignable(at, ps[i]))
+            error(args[i]->line, args[i]->col, "argument " + std::to_string(i + 1) + " expects " + typeRefName(ps[i]) +
+                                                   ", but got " + typeRefName(at) + nullHint(at, ps[i]));
+    }
+    TypeRef el = spreadElement(*args[last]);
+    if (!el.isError() && el != ps[last])
+        error(args[last]->line, args[last]->col, "the spread elements are " + typeRefName(el) + ", but " + what +
+                                                     " takes " + typeRefName(ps[last]));
+    return fits[0];
+}
+
+// Resolves a call to a free function, choosing among overloads of the name.
 TypeRef TypeChecker::resolveFreeCall(CallExpr &e, const std::string &fnFq) {
     const std::vector<FunctionInfo> &cands = reg_->funcOverloads(fnFq);
     if (e.spreadLast) { // `f(a, ...xs)`
-        const FunctionInfo *fi = nullptr;
-        for (const auto &c : cands)
-            if (c.isVariadic && c.paramTypes.size() == e.args.size()) fi = &c;
-        if (!fi) {
-            error(e.line, e.col, "'...' spreads into a variadic parameter, and '" + fnFq +
-                                     "' has none in that position");
-            checkArgValues(e.args);
-            return TypeRef::prim(TypeRef::Kind::Error);
-        }
-        for (size_t i = 0; i + 1 < e.args.size(); ++i) {
-            TypeRef at = checkExprExpect(*e.args[i], fi->paramTypes[i]);
-            if (!isAssignable(at, fi->paramTypes[i]))
-                error(e.args[i]->line, e.args[i]->col, "argument " + std::to_string(i + 1) + " expects " +
-                                                           typeRefName(fi->paramTypes[i]) + ", but got " + typeRefName(at));
-        }
-        TypeRef el = spreadElement(*e.args.back());
-        if (!el.isError() && el != fi->paramTypes.back())
-            error(e.args.back()->line, e.args.back()->col, "the spread elements are " + typeRefName(el) +
-                                                               ", but '" + fnFq + "' takes " + typeRefName(fi->paramTypes.back()));
+        std::vector<const std::vector<TypeRef> *> sigs;
+        for (const auto &c : cands) sigs.push_back(c.isVariadic ? &c.paramTypes : nullptr);
+        int k = resolveSpread(sigs, e.args, e.line, e.col, "'" + fnFq + "'");
+        if (k < 0) return TypeRef::prim(TypeRef::Kind::Error);
+        const FunctionInfo &fi = cands[static_cast<size_t>(k)];
         e.kind = CallKind::FreeFunction;
         e.targetName = fnFq;
-        e.resolvedOverload = fi->overloadIndex;
-        return fi->isAsync ? TypeRef::future(fi->returnType) : fi->returnType;
+        e.resolvedOverload = fi.overloadIndex;
+        return fi.returnType; // (an async function has no variadic parameter)
     }
     std::vector<ParamList> pls;
     for (const auto &c : cands)
@@ -1261,7 +1312,7 @@ std::optional<TypeRef> TypeChecker::checkSuperCall(CallExpr &e) {
             for (auto &a : e.args) checkExpr(*a);
             return TypeRef::prim(TypeRef::Kind::Error);
         }
-        int idx = resolveCtor(parent, e.args, e.line, e.col, "parent constructor '" + parent + "'");
+        int idx = resolveCtor(parent, e.args, e.line, e.col, "parent constructor '" + parent + "'", e.spreadLast);
         e.resolvedOverload = idx < 0 ? 0 : idx;
         e.kind = CallKind::SuperConstructor;
         e.ownerClass = parent;
@@ -1297,7 +1348,7 @@ std::optional<TypeRef> TypeChecker::checkSuperCall(CallExpr &e) {
         return TypeRef::prim(TypeRef::Kind::Error);
     }
     const MethodInfo *mi = resolveMethodOverload(cands, e.args, e.line, e.col,
-                                                 "parent method '" + parent + "." + mem->member + "'");
+                                                 "parent method '" + parent + "." + mem->member + "'", nullptr, e.spreadLast);
     if (!mi) return TypeRef::prim(TypeRef::Kind::Error);
     e.kind = CallKind::SuperMethod;
     e.methodName = mi->name;
@@ -1636,7 +1687,8 @@ TypeRef TypeChecker::checkCall(CallExpr &e) {
             }
             if (!statics.empty()) {
                 const MethodInfo *mi = resolveMethodOverload(
-                    statics, e.args, e.line, e.col, "static method '" + clsFq + "." + last + "'");
+                    statics, e.args, e.line, e.col, "static method '" + clsFq + "." + last + "'", nullptr,
+                    e.spreadLast);
                 if (!mi) return TypeRef::prim(TypeRef::Kind::Error);
                 mem->kind = MemberKind::StaticTarget;
                 mem->qualified = clsFq;
@@ -1788,7 +1840,8 @@ TypeRef TypeChecker::checkCall(CallExpr &e) {
         e.ifaceDispatch = true;
         e.ownerClass = objType.name; // interface fq
         e.methodName = mem->member;
-        if (!resolveMethodOverload({mi}, e.args, e.line, e.col, "method '" + objType.name + "." + mem->member + "'"))
+        if (!resolveMethodOverload({mi}, e.args, e.line, e.col, "method '" + objType.name + "." + mem->member + "'",
+                                   nullptr, e.spreadLast))
             return TypeRef::prim(TypeRef::Kind::Error);
         if (mi->returnType.isNamed() && mi->returnType.name == "Self") {
             error(mem->line, mem->col, "method '" + mem->member + "' returns Self, which cannot be called through "
@@ -1853,7 +1906,7 @@ TypeRef TypeChecker::checkCall(CallExpr &e) {
         return TypeRef::prim(TypeRef::Kind::Error);
     }
     const MethodInfo *mi = resolveMethodOverload(cands, e.args, e.line, e.col,
-                                                 "method '" + objType.name + "." + mem->member + "'");
+                                                 "method '" + objType.name + "." + mem->member + "'", nullptr, e.spreadLast);
     if (!mi) return TypeRef::prim(TypeRef::Kind::Error);
     if (!checkAccess(mi->access, mi->definingClass))
         error(mem->line, mem->col, (propertyOf(mem->member).empty() ? "method '" : "property accessor '") +
@@ -1911,6 +1964,11 @@ std::optional<TypeRef> TypeChecker::tryStaticField(MemberExpr &e) {
     return gi->type;
 }
 
+// A function value has no place for a variadic call's argument count.
+static std::string variadicValue(const std::string &what) {
+    return what + " has a variadic parameter, so it cannot be used as a value: call it, or wrap the call in a lambda";
+}
+
 // `obj.method` as a value: `fn(a, b) => obj.method(a, b)`. The object is read
 // when the function is called, so it must be a variable, `self`, or fields of
 // those. An overloaded method needs the expected function type to pick one.
@@ -1933,6 +1991,10 @@ TypeRef TypeChecker::bindMethod(MemberExpr &e, const TypeRef &objType, const Typ
             if (m->paramTypes == want->fnParams) mi = m;
     if (!mi) {
         error(e.line, e.col, "method '" + e.member + "' is overloaded; give the variable a function type to pick one");
+        return TypeRef::prim(TypeRef::Kind::Error);
+    }
+    if (mi->isVariadic) {
+        error(e.line, e.col, variadicValue("method '" + mi->definingClass + "." + e.member + "'"));
         return TypeRef::prim(TypeRef::Kind::Error);
     }
     auto lam = std::make_unique<LambdaExpr>();
@@ -2016,6 +2078,10 @@ TypeRef TypeChecker::checkMember(MemberExpr &e) {
                         if (m->paramTypes == expMember->fnParams) mi = m;
                 if (!mi) {
                     error(e.line, e.col, "static method '" + e.member + "' is overloaded; give the variable a function type to pick one");
+                    return TypeRef::prim(TypeRef::Kind::Error);
+                }
+                if (mi->isVariadic) {
+                    error(e.line, e.col, variadicValue("static method '" + clsFq + "." + e.member + "'"));
                     return TypeRef::prim(TypeRef::Kind::Error);
                 }
                 auto lam = std::make_unique<LambdaExpr>();

@@ -2134,14 +2134,17 @@ class Workspace {
     const shown = cands.slice(0, 8);
     const takes = (s) => (s.params || []).length > commas || (s.params || []).some((p) => p.startsWith("..."));
     const active = Math.max(0, shown.findIndex(takes));
+    // Past the last parameter, a variadic one (`...xs: T`) is still the one being written.
+    const at = (s) => { const n = s.params.length; return n && commas >= n && s.params[n - 1].startsWith("...") ? n - 1 : commas; };
     return {
       activeSignature: active,
       signatures: shown.map((s) => ({
         label: `${s.container && s.kind !== KIND.Constructor ? s.container + "." : ""}${s.kind === KIND.Constructor ? s.container : s.name}(${s.params.join(", ")})${s.returns ? " -> " + s.returns : ""}`,
         documentation: s.doc || "",
         parameters: s.params.map((p) => ({ label: p })),
+        activeParameter: at(s),
       })),
-      activeParameter: commas,
+      activeParameter: at(shown[active]),
     };
   }
 

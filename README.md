@@ -759,9 +759,9 @@ fn main() {
 
 ### Variadics
 
-A function's last parameter may be variadic (`...name: T`), collecting the trailing
-arguments into a runtime-length slice: `name.length` is the count and `name[i]`
-indexes elements. It lowers to a `(int count, T* ptr)` pair with a C compound
+The last parameter of a function, method or constructor may be variadic (`...name: T`),
+collecting the trailing arguments into a runtime-length slice: `name.length` is the count
+and `name[i]` indexes elements. `f(...xs)` spreads an array into it. It lowers to a `(int count, T* ptr)` pair with a C compound
 literal at each call — no heap allocation. See [03_functions.grav](examples/03_functions.grav).
 
 ```typescript
@@ -771,9 +771,18 @@ fn sum(...nums: int) -> int {
     return total;
 }
 
+class Tags {
+    public all: string = "";
+    constructor(...tags: string) { self.add(...tags); }
+    fn add(...tags: string) { for (t in tags) { self.all += "#" + t; } }
+}
+
 fn main() {
     print(sum());            // 0
     print(sum(1, 2, 3, 4));  // 10
+    let t = new Tags("a", "b");
+    t.add("c");
+    print(t.all);            // #a#b#c
 }
 ```
 
