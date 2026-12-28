@@ -1,4 +1,4 @@
-// lib/sys.grav — `import "std/sys"`: OS, Process, Command, Time, Duration, DateTime, Cron, Log, Args, Metrics, Tracer.
+// lib/sys.grav — `import "std/sys"`: OS, Process, Command, Time, Duration, DateTime, Cron, Log, Args, Metrics, Tracer, DynLib.
 import "sys/os.grav"
 import "sys/process.grav"
 import "sys/command.grav"
@@ -9,3 +9,4 @@ import "sys/log.grav"
 import "sys/args.grav"
 import "sys/metrics.grav"
 import "sys/trace.grav"
+import "sys/dynlib.grav"

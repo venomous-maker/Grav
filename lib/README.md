@@ -61,7 +61,7 @@ All collections share `size()` (`length()` too), `isEmpty()`, `clear()`,
 | `text/regex` | **`Regex`**, **`RegexMatch`** — POSIX extended regular expressions: `test`, `matches`, `find`/`findAll` with groups, `replace`/`replaceAll` (`$1`), `split`, `escape` |
 | `text/convert` | **`Format`** — parsing (`toInt`, `isInt`, `toIntOr`, `parseInt(s, base, fallback)`, …) and number formatting (`fixed`, `grouped`, `percent`, `bytes`, `hex`/`binary`/`octal`) |
 | `core/math` | **`Math`** — constants `PI`/`E`/`TAU`, powers/logs, trigonometry, rounding (`roundTo`), `min`/`max`/`abs`/`clamp`/`sign` with integer overloads, `gcd`/`lcm`/`isPrime`/`factorial`, `ipow`/`isqrt`/`floorMod`/`lerp`/`binomial`/`primeFactors`; **`Stats`** — `mean`, `median`, `stddev`, `percentile`, `mode`, `correlation` |
-| `core/random` | **`Random`** (xoshiro256**, per thread, reproducible) — inclusive `nextInt`/`nextLong`, `nextFloat`, `nextGaussian`, `chance`, `shuffle`, `choice`; **`Rng`** for independent streams |
+| `core/random` | **`Random`** (xoshiro256**, a stream per thread, reproducible) — inclusive `nextInt`/`nextLong`, `nextFloat`, `nextGaussian`, `chance`, `shuffle`, `choice`; **`Rng`** for independent streams |
 | `core/exception` | **`Exception`** with `ValueError`, `TypeError`, `IndexError`, `NotFound`, `IOError`, `StateError`, `TimeoutError`, `ArithmeticError`, `RuntimeError` |
 
 ## System
@@ -77,6 +77,7 @@ All collections share `size()` (`length()` too), `isEmpty()`, `clear()`,
 | `sys/datetime` | **`DateTime`** — `of(y, m, d, …)`, fields, `weekday`, `format`, `toString`, `add…`, `daysUntil`, comparisons, `isLeapYear`, `daysInMonth`, `parse`, `iso`, `addMonths`/`addYears`, `plus`/`until` with `Duration` |
 | `sys/log` | **`Log`**, **`Logger`**, **`LogLevel`** — leveled logging with names, fields and file output |
 | `sys/args` | **`Args`** — command-line flags, options, positional arguments and generated `--help` |
+| `sys/dynlib` | **`DynLib`** — C libraries loaded at run time: `open(names…)`, `available`, `symbol`, `error`; for inline C, `GravDynTable` fills a table of function pointers |
 | `io/term` | **`Term`** — ANSI styles and colours (256 and RGB), cursor control, `width`/`height` |
 | `concurrency/async` | **`Async`**, **`Mutex`**, **`AtomicInt`**, **`Channel<T>`**, `awaitAll` — see [Concurrency](../docs/learn/18-concurrency.md) |
 

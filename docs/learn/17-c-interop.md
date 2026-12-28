@@ -15,7 +15,8 @@ In this chapter you will learn:
 - how Grav types look in C,
 - pointers: `&x`, `*p`, `p->field`,
 - `sizeof`,
-- `#define` macros.
+- `#define` macros,
+- loading a C library at run time.
 
 ## Inline C
 
@@ -183,6 +184,39 @@ Macros do no type checking and know nothing about scopes. Prefer `const` for
 constants and functions for computations; use macros only when you really need
 text substitution.
 
+## Loading a library at run time
+
+A library passed to the C compiler (`-lz`) must be there for the program to build, and
+again for it to start. [`DynLib`](../std/sys/dynlib.md) loads one while the program runs
+instead, so the program can say what is missing or do without it:
+
+```grav
+import "std"
+
+fn main() {
+    let m = DynLib.open("libm.so.6", "libm.so", "libSystem.B.dylib")
+    if (!m.available()) { print(m.error()); return }
+    let f = m.symbol("hypot")
+    print(%{ ((double (*)(double, double))f)(3.0, 4.0) %} as float)
+    print(m.symbol("no_such_function") == null)
+}
+```
+
+Output:
+
+```text
+5
+true
+```
+
+- `open` tries the names in order and keeps the first that loads. It does not throw.
+- `symbol` gives a function's address, or `null`. Only the cast says what the function
+  takes and returns, and nothing checks it: copy it from the library's documentation.
+
+For more than a few functions, let inline C fill a table of function pointers in one call,
+as the standard library does for OpenSSL and zlib. The
+[DynLib page](../std/sys/dynlib.md#a-table-of-functions-in-inline-c) shows how.
+
 ## Summary
 
 - `%{ ... %}` embeds C: declarations at the top level, `%{ expr %} as T` as an
@@ -190,6 +224,7 @@ text substitution.
 - Grav types map directly to C types; strings for Grav must come from `grav_str_new`.
 - `T*`, `&x`, `*p` and `p->field` work as in C, unchecked.
 - `sizeof(T)` gives a size in bytes; `#define` makes macros.
+- `DynLib.open(names...)` loads a C library at run time; `symbol(name)` finds a function in it.
 
 ## Exercises
 

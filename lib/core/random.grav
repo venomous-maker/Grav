@@ -1,7 +1,9 @@
 // lib/core/random.grav — pseudo-random numbers from xoshiro256** (fast, high quality,
 // and identical on every platform — unlike C rand()). Each thread has its own
-// generator; Random.seed(n) makes a run reproducible, Random.seedTime() varies it.
-// The default seed is fixed, so an unseeded program is deterministic.
+// generator, with numbers of its own: a Thread's come from the seed in force when it is
+// started and from how many were started since that seed was set. Random.seed(n) makes a
+// run reproducible, Random.seedTime() varies it. The default seed is fixed, so an
+// unseeded program is deterministic.
 //
 // For an independent stream (e.g. one per simulation), create an `Rng`.
 import "exception.grav"
@@ -13,6 +15,11 @@ namespace std.core {
     #include <stdint.h>
     #include <math.h>
     #include <time.h>
+    #include <pthread.h>
+    #include <unistd.h>
+    #if defined(__linux__)
+    #include <sys/syscall.h>
+    #endif
     typedef struct { uint64_t s[4]; } GravRng;
     static uint64_t grav_rng_split(uint64_t* x) {          /* splitmix64, for seeding */
         uint64_t z = (*x += 0x9e3779b97f4a7c15ULL);
@@ -42,9 +49,60 @@ namespace std.core {
     static double grav_rng_float(GravRng* r) { return (double)(grav_rng_next(r) >> 11) * 0x1.0p-53; }
     static _Thread_local GravRng grav_rng_tls;
     static _Thread_local int grav_rng_tls_ready = 0;
-    static GravRng* grav_rng_global(void) {
-        if (!grav_rng_tls_ready) { grav_rng_seed(&grav_rng_tls, 0x5eed); grav_rng_tls_ready = 1; }
+    /* The process's seed (the last Random.seed), and how many threads took a stream of it. */
+    static pthread_mutex_t grav_rng_mu = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t grav_rng_base = 0x5eed;
+    static uint64_t grav_rng_started = 0;                  /* since it was set (their numbers: 1, 2, ...) */
+    /* The seed of stream n of a base: a different one for every n. */
+    static uint64_t grav_rng_stream(uint64_t base, uint64_t n) {
+        uint64_t x = grav_rng_split(&base) + n;
+        return grav_rng_split(&x);
+    }
+    /* The seed for the next Thread: taken by the thread that starts it, so that it depends
+       on the order of the starts and not on when the threads run. */
+    static uint64_t grav_rng_next_thread(void) {
+        pthread_mutex_lock(&grav_rng_mu);
+        uint64_t s = grav_rng_stream(grav_rng_base, ++grav_rng_started);
+        pthread_mutex_unlock(&grav_rng_mu);
+        return s;
+    }
+    static void grav_rng_begin(uint64_t seed) { grav_rng_seed(&grav_rng_tls, seed); grav_rng_tls_ready = 1; }
+    static int grav_rng_on_main(void) {
+    #if defined(__linux__)
+        return syscall(SYS_gettid) == (long)getpid();
+    #elif defined(__APPLE__)
+        return pthread_main_np();
+    #else
+        return !grav_mt;
+    #endif
+    }
+    /* The seed for the first use in a thread that Thread did not start and that was not
+       seeded: the main thread's (the default seed itself), or another's, by the runtime's
+       number for the thread (the async pool's workers). `const` tells the C compiler that
+       it changes nothing and that nothing the calling thread writes changes it before that
+       thread is seeded, after which it is not called: without that, a loop that draws reads
+       grav_rng_tls_ready again each time (13% slower). (GRAV_COLD would cost the same.) */
+    #define GRAV_RNG_CONST __attribute__((noinline, const))
+    static GRAV_RNG_CONST uint64_t grav_rng_first(void) {
+        if (grav_rng_on_main()) return 0x5eed;
+        uint64_t n = 0;
+    #if GRAV_BIASED
+        n = grav_tid_;
+    #endif
+        if (!n) n = (uint64_t)(uintptr_t)&grav_rng_tls;    /* (a thread of some C library) */
+        return grav_rng_stream(__atomic_load_n(&grav_rng_base, __ATOMIC_RELAXED), n | 1ULL << 63);
+    }
+    static inline GravRng* grav_rng_global(void) {
+        if (!grav_rng_tls_ready) grav_rng_begin(grav_rng_first());
         return &grav_rng_tls;
+    }
+    /* Random.seed: this thread restarts from n itself, and threads started later from streams of it. */
+    static void grav_rng_reseed(uint64_t n) {
+        pthread_mutex_lock(&grav_rng_mu);
+        __atomic_store_n(&grav_rng_base, n, __ATOMIC_RELAXED);
+        grav_rng_started = 0;
+        pthread_mutex_unlock(&grav_rng_mu);
+        grav_rng_begin(n);
     }
     %}
 
@@ -71,12 +129,14 @@ namespace std.core {
     }
 
     class Random {
-        // Seeds the shared generator, making the sequence repeatable.
-        static fn seed(n: long) { %{ grav_rng_seed(grav_rng_global(), (uint64_t)n); %}; }
-        // Seeds the shared generator from the clock.
+        // Restarts the calling thread's numbers from n, making them repeatable. Threads started
+        // after it draw numbers of their own that depend on n and on the order they are started
+        // in; threads already running are not changed.
+        static fn seed(n: long) { %{ grav_rng_reseed((uint64_t)n); %}; }
+        // The same with a seed from the clock: different numbers on each run.
         static fn seedTime() {
             %{ { struct timespec t; clock_gettime(CLOCK_REALTIME, &t);
-                 grav_rng_seed(grav_rng_global(), (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec); } %};
+                 grav_rng_reseed((uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec); } %};
         }
         // A random integer in [min, max] (both inclusive), without modulo bias.
         static fn nextInt(min: int, max: int) -> int { return %{ (int)grav_rng_range(grav_rng_global(), min, max) %} as int; }

@@ -1,0 +1,118 @@
+// Random gives each thread numbers of its own, repeatable from Random.seed, and a program
+// with one thread the numbers it always had (the lists are from 1.24.0-beta.7, where every
+// thread drew the same ones).
+import "std"
+
+fn ints(n: int) -> string {
+    let xs = new Array<int>()
+    for (i in 0..n) { xs.push(Random.nextInt(0, 1000000)) }
+    return "${xs}"
+}
+// What each of n Threads draws, in the order they were started.
+fn inThreads(n: int) -> Array<string> {
+    let got = new ConcurrentMap<int, string>()
+    let ts = new Array<Thread>()
+    for (i in 0..n) { ts.push(Thread.spawn(fn() { got.put(i, ints(5)) })) }
+    for (t in ts) { t.join() }
+    let out = new Array<string>()
+    for (i in 0..n) { out.push(got.get(i)) }
+    return out
+}
+fn allDifferent(xs: Array<string>) -> bool {
+    let seen = new HashSet<string>()
+    for (x in xs) { seen.add(x) }
+    return seen.size() == xs.size()
+}
+async fn inPool() -> string { return ints(5) }
+
+// (first in this file: nothing has drawn or seeded before it)
+test "without a seed, the main thread's numbers are the ones it always had" {
+    assertEq(ints(12), "[666025, 511582, 876610, 458626, 183343, 461660, 289739, 690684, 320262, 19058, 881742, 519849]")
+}
+
+test "Random.seed(n) gives the calling thread the numbers it always gave" {
+    Random.seed(42)
+    assertEq(ints(12), "[341337, 841083, 341335, 72568, 634946, 119691, 559786, 268962, 39130, 267669, 978560, 764763]")
+    assertEq("${Random.nextLong(-5000000000, 5000000000)} ${Random.nextFloat()} ${Random.nextFloat(2.0, 3.0)}",
+             "-3140735911 0.3214116333153503 2.7111499449118543")
+    assertEq("${Random.nextBool()} ${Random.chance(0.5)} ${Random.nextGaussian(0.0, 1.0)}", "true false -0.14954220572808816")
+    let xs: Array<int> = [1, 2, 3, 4, 5, 6, 7, 8]
+    Random.shuffle(xs)
+    assertEq("${xs} ${Random.choice(xs)}", "[6, 8, 1, 4, 5, 2, 7, 3] 5")
+    Random.seed(-7)
+    assertEq(Random.nextInt(0, 1000000), 608264)
+}
+
+test "an Rng's numbers depend only on its seed" {
+    let r = new Rng(42)
+    assertEq("${r.nextInt(0, 1000000)} ${r.nextFloat()}", "341337 0.3789802506626686")
+}
+
+test "threads draw different numbers, and none the main thread's" {
+    Random.seed(42)
+    let all = inThreads(16)
+    all.push(ints(5))                                  // (main's: seed 42 itself)
+    assert(allDifferent(all))
+}
+
+test "the same seed and the same order of starts repeat every thread's numbers" {
+    Random.seed(42)
+    let a = inThreads(8)
+    Random.seed(42)
+    let b = inThreads(8)
+    assertEq("${a}", "${b}")
+    let more = inThreads(8)                            // (threads 9 to 16 of the seed)
+    for (x in more) { assert(!a.contains(x)) }
+    Random.seed(43)
+    let c = inThreads(8)
+    for (x in c) { assert(!a.contains(x)) }
+}
+
+test "threads 1 and 2 of seed 42 draw the numbers they drew when this was written" {
+    Random.seed(42)
+    let got = inThreads(2)
+    assertEq(got.get(0), "[404994, 818466, 727941, 4750, 638764]")
+    assertEq(got.get(1), "[697320, 715363, 196175, 838905, 787438]")
+}
+
+test "a thread's numbers come from the seed at its start, not at its first draw" {
+    Random.seed(42)
+    let want = inThreads(1).get(0)
+    Random.seed(42)
+    let go = new CountDownLatch(1)
+    let got = new ConcurrentMap<int, string>()
+    let t = Thread.spawn(fn() { go.wait(); got.put(0, ints(5)) })
+    Random.seed(7)
+    go.countDown()
+    t.join()
+    assertEq(got.get(0), want)
+}
+
+test "Random.seed in a thread restarts that thread, and leaves the others where they are" {
+    Random.seed(42)
+    let before = ints(3)
+    let got = new ConcurrentMap<int, string>()
+    Thread.spawn(fn() { Random.seed(42); got.put(0, ints(3)) }).join()
+    assertEq(got.get(0), before)                       // (seed 42 itself)
+    let next = ints(3)
+    Random.seed(42)
+    ints(3)
+    assertEq(ints(3), next)                            // main went on from where it was
+}
+
+test "seedTime gives threads other numbers than a fixed seed" {
+    Random.seed(42)
+    let a = inThreads(2)
+    Random.seedTime()
+    let b = inThreads(2)
+    for (x in b) { assert(!a.contains(x)) }
+}
+
+test "async tasks on the pool's threads do not repeat each other's numbers" {
+    Random.seed(42)
+    let jobs = new Array<Future<string>>()
+    for (i in 0..16) { jobs.push(inPool()) }
+    let all = awaitAll::<string>(jobs)
+    for (x in inThreads(4)) { all.push(x) }
+    assert(allDifferent(all))
+}

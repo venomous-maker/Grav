@@ -1,0 +1,169 @@
+// lib/sys/dynlib.grav — C libraries loaded at run time (dlopen), so a program needs
+// neither their headers nor a link flag, and still runs where they are missing.
+//
+//   let z = DynLib.open("libz.so.1", "libz.so", "libz.dylib")   // the first that loads
+//   if (!z.available()) { print(z.error()) }
+//   let f = z.symbol("zlibVersion")                             // its address, or null
+//   print(%{ grav_strdup(((const char* (*)(void))f)()) %} as string)
+//
+// A library used through many functions fills a table of function pointers instead,
+// in inline C: a GravDynTable names the files to try, and a GravDynSym list says which
+// symbol goes in which pointer. grav_dyn_ready(&table) loads it the first time, once
+// for the whole process, whichever threads ask; after that it is one atomic read.
+// OpenSSL, zlib, Brotli, zstd and libturbojpeg are loaded this way (std/data, std/net).
+import "../text/string.grav"
+
+namespace std.sys {
+
+    %{
+    #include <dlfcn.h>
+    #include <pthread.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <string.h>
+
+    /* One library: the file names to try, in order (the rest 0). */
+    typedef struct {
+        const char* names[8];
+        int global;                 /* 1: its symbols also serve libraries loaded later (RTLD_GLOBAL) */
+        void* handle;
+    } GravDynFile;
+    /* One symbol, and the function pointer it goes in. */
+    typedef struct {
+        void* slot;                 /* the pointer's address */
+        const char* name;
+        const char* other;          /* the name to try when there is no `name`, or 0 */
+        int file;                   /* the library it is in: an index into GravDynTable.file */
+        int optional;               /* 1: may be missing (its pointer is then 0) */
+    } GravDynSym;
+    #define GRAV_DYN_SYM(file, slot, name) { &(slot), name, 0, file, 0 }
+    #define GRAV_DYN_EITHER(file, slot, name, other) { &(slot), name, other, file, 0 }
+    #define GRAV_DYN_OPTIONAL(file, slot, name) { &(slot), name, 0, file, 1 }
+    /* What to load. Everything after `count` belongs to the loader. */
+    typedef struct {
+        GravDynFile file[2];        /* the libraries, all needed (one: leave the second empty) */
+        const GravDynSym* syms;
+        int count;
+        int state;                  /* 0: not tried yet, 1: usable, 2: not */
+        const char* missing;        /* the first symbol that was needed and is not there, or 0 */
+        char why[256];              /* why it is not usable ("" when it is) */
+    } GravDynTable;
+    #define GRAV_DYN_COUNT(syms) ((int)(sizeof(syms) / sizeof((syms)[0])))
+
+    static pthread_mutex_t grav_dyn_mu = PTHREAD_MUTEX_INITIALIZER;   /* loading, and DynLib's errors */
+
+    /* The first of n names (up to a 0) that loads, and which; or 0 with `why`: about a
+       library that is there but does not load if there is one, else about the first name. */
+    static void* grav_dyn_open(const char* const* names, int n, int global, int* which, char* why, size_t room) {
+        int told = 0;               /* 1: `why` says a name is absent; 2: it says something worth more */
+        snprintf(why, room, "no library name was given");
+        for (int i = 0; i < n && names[i]; i++) {
+            if (!names[i][0]) continue;                  /* (dlopen("") is the program itself) */
+            void* h = dlopen(names[i], RTLD_NOW | (global ? RTLD_GLOBAL : RTLD_LOCAL));
+            if (h) { *which = i; why[0] = 0; return h; }
+            const char* e = dlerror();
+            size_t len = strlen(names[i]);
+            int absent = !e || (strncmp(e, names[i], len) == 0 && strstr(e + len, "No such file"));
+            if (told == 2 || (told == 1 && absent)) continue;
+            if (e) snprintf(why, room, "%s", e);
+            else snprintf(why, room, "%s: not found", names[i]);
+            told = absent ? 1 : 2;
+        }
+        return 0;
+    }
+    /* Opens the libraries and fills every pointer; 1 when all that is needed is there. */
+    static int grav_dyn_load(GravDynTable* t) {
+        const char* used[2] = { 0, 0 };
+        for (int i = 0; i < 2 && t->file[i].names[0]; i++) {
+            GravDynFile* f = &t->file[i];
+            int which = 0;
+            f->handle = grav_dyn_open(f->names, 8, f->global, &which, t->why, sizeof t->why);
+            if (!f->handle) return 0;
+            used[i] = f->names[which];
+        }
+        for (int i = 0; i < t->count; i++) {
+            const GravDynSym* s = &t->syms[i];
+            void* p = dlsym(t->file[s->file].handle, s->name);
+            if (!p && s->other) p = dlsym(t->file[s->file].handle, s->other);
+            memcpy(s->slot, &p, sizeof p);
+            if (p || s->optional || t->missing) continue;
+            t->missing = s->name;
+            snprintf(t->why, sizeof t->why, "%s has no symbol %s", used[s->file], s->name);
+        }
+        return t->missing == 0;
+    }
+    static GRAV_COLD int grav_dyn_first(GravDynTable* t) {
+        int s = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);
+        if (s == 2) return 0;
+        pthread_mutex_lock(&grav_dyn_mu);
+        s = __atomic_load_n(&t->state, __ATOMIC_RELAXED);
+        if (s == 0) {
+            s = grav_dyn_load(t) ? 1 : 2;
+            __atomic_store_n(&t->state, s, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&grav_dyn_mu);
+        return s == 1;
+    }
+    /* Whether the table is usable, loading it the first time. The table (its pointers,
+       `missing` and `why`) does not change after that. */
+    static inline int grav_dyn_ready(GravDynTable* t) {
+        return GRAV_LIKELY(__atomic_load_n(&t->state, __ATOMIC_ACQUIRE) == 1) || grav_dyn_first(t);
+    }
+    %}
+
+    // A C library loaded at run time. It stays loaded until the program ends, so the
+    // addresses it gave stay good even when the DynLib is gone. Threads may share one.
+    class DynLib {
+        private handle: byte*
+        private name: string
+        private why: byte*         // (256 bytes, guarded by grav_dyn_mu)
+        private constructor(names: string**, n: int) {
+            self.name = "";
+            let which = -1;
+            %{
+                self->why = (unsigned char*)malloc(256);
+                if (!self->why) abort();
+                self->handle = (unsigned char*)grav_dyn_open((const char* const*)names, n, 0, &which, (char*)self->why, 256);
+            %};
+            if (which >= 0) { self.name = %{ grav_strdup(((const char* const*)names)[which]) %} as string; }
+        }
+        destructor() { free(self.why); }
+
+        // Loads the first of `names` that is there: file names, looked for where the system
+        // keeps its libraries, or paths. It never throws: ask available(). Opening a library
+        // again gives the same one.
+        static fn open(...names: string) -> DynLib {
+            let n = names.length;
+            return new DynLib(%{ (void*)names %} as string**, n);
+        }
+        // Whether one of the names could be loaded.
+        public fn available() -> bool { return self.handle != null; }
+        // The name that was loaded ("" when none was).
+        public fn file() -> string { return self.name; }
+        // The address of a function or variable in the library; null, with error() saying so,
+        // when it has none by that name. Call it from inline C, cast to its C type.
+        public fn symbol(name: string) -> byte* {
+            if (self.handle == null) { return null; }
+            let file = self.name;
+            return %{ ({
+                void* grav_p = dlsym(self->handle, name);
+                if (!grav_p) {
+                    pthread_mutex_lock(&grav_dyn_mu);
+                    snprintf((char*)self->why, 256, "%s has no symbol %s", file, name);
+                    pthread_mutex_unlock(&grav_dyn_mu);
+                }
+                (unsigned char*)grav_p; }) %} as byte*;
+        }
+        // Why the library could not be loaded, or the last symbol() that was not there; "" when
+        // nothing went wrong.
+        public fn error() -> string {
+            return %{ ({
+                char grav_b[256];
+                pthread_mutex_lock(&grav_dyn_mu);
+                memcpy(grav_b, self->why, 256);
+                pthread_mutex_unlock(&grav_dyn_mu);
+                grav_strdup(grav_b); }) %} as string;
+        }
+    }
+
+}

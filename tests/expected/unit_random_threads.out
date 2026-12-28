@@ -1,0 +1,12 @@
+running 10 tests
+  ok    without a seed, the main thread's numbers are the ones it always had
+  ok    Random.seed(n) gives the calling thread the numbers it always gave
+  ok    an Rng's numbers depend only on its seed
+  ok    threads draw different numbers, and none the main thread's
+  ok    the same seed and the same order of starts repeat every thread's numbers
+  ok    threads 1 and 2 of seed 42 draw the numbers they drew when this was written
+  ok    a thread's numbers come from the seed at its start, not at its first draw
+  ok    Random.seed in a thread restarts that thread, and leaves the others where they are
+  ok    seedTime gives threads other numbers than a fixed seed
+  ok    async tasks on the pool's threads do not repeat each other's numbers
+result: 10 passed, 0 failed

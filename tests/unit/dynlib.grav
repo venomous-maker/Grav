@@ -1,0 +1,138 @@
+// C libraries loaded at run time: DynLib, and the table of function pointers the std's
+// own bindings (OpenSSL, zlib, ...) fill in inline C.
+import "std"
+
+%{
+#include <math.h>
+#define TRY_LIBM { "libnosuch-grav.so.9", "libm.so.6", "libm.so", "libSystem.B.dylib" }
+#define TRY_LIBC { "libc.so.6", "libc.so", "libSystem.B.dylib" }
+
+static struct { double (*cosine)(double); int (*length)(const char*); double (*either)(double); void (*none)(void); } dt_ok;
+static const GravDynSym dt_ok_syms[] = {
+    GRAV_DYN_SYM(0, dt_ok.cosine, "cos"), GRAV_DYN_SYM(1, dt_ok.length, "atoi"),
+    GRAV_DYN_EITHER(0, dt_ok.either, "grav_no_such_floor", "floor"),
+    GRAV_DYN_OPTIONAL(0, dt_ok.none, "grav_no_such_option"),
+};
+static GravDynTable dt_ok_lib = { .file = { { TRY_LIBM }, { TRY_LIBC } }, .syms = dt_ok_syms, .count = GRAV_DYN_COUNT(dt_ok_syms) };
+
+static struct { double (*cosine)(double); void (*a)(void); void (*b)(void); double (*sine)(double); } dt_gap;
+static const GravDynSym dt_gap_syms[] = {
+    GRAV_DYN_SYM(0, dt_gap.cosine, "cos"), GRAV_DYN_EITHER(0, dt_gap.a, "grav_missing_a", "grav_missing_a2"),
+    GRAV_DYN_SYM(0, dt_gap.b, "grav_missing_b"), GRAV_DYN_SYM(0, dt_gap.sine, "sin"),
+};
+static GravDynTable dt_gap_lib = { .file = { { TRY_LIBM } }, .syms = dt_gap_syms, .count = GRAV_DYN_COUNT(dt_gap_syms) };
+
+static struct { double (*cosine)(double); } dt_away;
+static const GravDynSym dt_away_syms[] = { GRAV_DYN_SYM(0, dt_away.cosine, "cos") };
+static GravDynTable dt_away_lib = { .file = { { TRY_LIBM }, { { "libnosuch-grav.so.1", "libnosuch-grav.so" } } },
+                                    .syms = dt_away_syms, .count = GRAV_DYN_COUNT(dt_away_syms) };
+
+static struct { double (*cosine)(double); } dt_many;
+static const GravDynSym dt_many_syms[] = { GRAV_DYN_SYM(0, dt_many.cosine, "cos") };
+static GravDynTable dt_many_lib = { .file = { { TRY_LIBM } }, .syms = dt_many_syms, .count = GRAV_DYN_COUNT(dt_many_syms) };
+%}
+
+fn libm() -> DynLib { return DynLib.open("libnosuch-grav.so.9", "libm.so.6", "libm.so", "libSystem.B.dylib") }
+
+test "the first name that loads is used, and its functions can be called" {
+    let m = libm()
+    assert(m.available())
+    assertEq(m.error(), "")
+    assert(Str.startsWith(m.file(), "libm") || Str.startsWith(m.file(), "libSystem"))
+    let f = m.symbol("cos")
+    assert(f != null)
+    assertEq(%{ ((double (*)(double))f)(0.0) %} as float, 1.0)
+}
+
+test "a symbol that is not there is null, and the error names it and the library" {
+    let m = libm()
+    assert(m.symbol("grav_no_such_function") == null)
+    assertEq(m.error(), m.file() + " has no symbol grav_no_such_function")
+    assert(m.available())
+    assert(m.symbol("sin") != null)
+}
+
+test "a library that is not there: not available, no exception, the first name in the error" {
+    let n = DynLib.open("libnosuch-grav.so.1", "libnosuch-grav.so")
+    assert(!n.available())
+    assertEq(n.file(), "")
+    assert(Str.contains(n.error(), "libnosuch-grav.so.1"))
+    let why = n.error()
+    assert(n.symbol("cos") == null)
+    assertEq(n.error(), why)                           // (still why there is no library)
+}
+
+test "a file that is there and is no library is the error worth telling" {
+    let p = "${Dir.temp()}/grav-dynlib-${Uuid.v4()}.so"
+    new File(p).write("not a library")
+    let n = DynLib.open("libnosuch-grav.so.1", p, "libnosuch-grav.so")
+    new File(p).delete()
+    assert(!n.available())
+    assert(Str.contains(n.error(), "grav-dynlib-"))
+}
+
+test "no names, or empty ones, load nothing" {
+    assert(!DynLib.open().available())
+    assertEq(DynLib.open().error(), "no library name was given")
+    assert(!DynLib.open("").available())
+    assertEq(DynLib.open("", "").error(), "no library name was given")
+    assert(DynLib.open("", "libm.so.6", "libSystem.B.dylib").available())
+}
+
+test "an address outlives its DynLib" {
+    let f: byte* = null
+    if (true) { let m = libm(); f = m.symbol("floor") }
+    assertEq(%{ ((double (*)(double))f)(2.5) %} as float, 2.0)
+}
+
+test "a table over two libraries is filled in one call" {
+    assert(%{ grav_dyn_ready(&dt_ok_lib) %} as bool)
+    assertEq(%{ dt_ok.cosine(0.0) %} as float, 1.0)
+    assertEq(%{ dt_ok.length("42") %} as int, 42)
+    assertEq(%{ dt_ok.either(2.5) %} as float, 2.0)   // (by its second name)
+    assert(%{ dt_ok.none == 0 %} as bool)             // (optional)
+    assertEq(%{ grav_strdup(dt_ok_lib.why) %} as string, "")
+    assert(%{ grav_dyn_ready(&dt_ok_lib) %} as bool)
+}
+
+test "a missing symbol makes the table unusable, and the first one is named" {
+    assert(!(%{ grav_dyn_ready(&dt_gap_lib) %} as bool))
+    assertEq(%{ grav_strdup(dt_gap_lib.missing) %} as string, "grav_missing_a")
+    assert(Str.endsWith(%{ grav_strdup(dt_gap_lib.why) %} as string, " has no symbol grav_missing_a"))
+    assert(!(%{ grav_dyn_ready(&dt_gap_lib) %} as bool))
+}
+
+test "a missing library makes the table unusable, and is named" {
+    assert(!(%{ grav_dyn_ready(&dt_away_lib) %} as bool))
+    assert(%{ dt_away_lib.missing == 0 %} as bool)
+    assert(Str.contains(%{ grav_strdup(dt_away_lib.why) %} as string, "libnosuch-grav.so.1"))
+}
+
+test "threads that ask for a table at once all get it loaded" {
+    let go = new CountDownLatch(1)
+    let good = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (i in 0..16) {
+        ts.push(Thread.spawn(fn() {
+            go.wait()
+            if (%{ grav_dyn_ready(&dt_many_lib) && dt_many.cosine(0.0) == 1.0 %} as bool) { good.increment() }
+        }))
+    }
+    go.countDown()
+    for (t in ts) { t.join() }
+    assertEq(good.get(), 16)
+}
+
+test "threads may share a DynLib" {
+    let m = libm()
+    let good = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (i in 0..8) {
+        ts.push(Thread.spawn(fn() {
+            for (k in 0..50) { m.symbol("grav_missing_${i}") }
+            if (m.symbol("cos") != null && Str.contains(m.error(), "grav_missing_")) { good.increment() }
+        }))
+    }
+    for (t in ts) { t.join() }
+    assertEq(good.get(), 8)
+}

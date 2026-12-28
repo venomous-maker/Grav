@@ -17,6 +17,7 @@
 // AtomicInt and Channel, or values nobody mutates.
 import "../core/exception.grav"
 import "../core/panic.grav"
+import "../core/random.grav"
 import "async.grav"
 
 namespace std.concurrency {
@@ -54,10 +55,11 @@ namespace std.concurrency {
         while (!j->done) grav_cond_wait(&j->cv, &j->mu);
         pthread_mutex_unlock(&j->mu);
     }
-    typedef struct { void (*run)(void*); void* obj; GravJoin* j; } GravThreadStart;
+    typedef struct { void (*run)(void*); void* obj; GravJoin* j; uint64_t rng; } GravThreadStart;
     static void* grav_thread_tramp(void* p) {
         GravThreadStart s = *(GravThreadStart*)p;
         free(p);
+        grav_rng_begin(s.rng);                         /* (Random's numbers in this thread) */
         grav_mutator_begin();                          /* (before touching an object: a cycle collector stops it too) */
         s.run(s.obj);
         grav_thread_end();
@@ -226,6 +228,7 @@ namespace std.concurrency {
                 GravThreadStart* st = (GravThreadStart*)malloc(sizeof(GravThreadStart));
                 if (!st) abort();
                 st->j = grav_j;
+                st->rng = grav_rng_next_thread();
                 st->run = (void (*)(void*))std__concurrency__Thread_m_runBody;
                 grav_retain(self);         /* the thread keeps its Thread object alive while it runs */
                 st->obj = self;
