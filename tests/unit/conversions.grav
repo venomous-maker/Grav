@@ -57,6 +57,34 @@ test "text that is not a number is rejected" {
     assertEq(Format.toFloatOr("abc", 1.5), 1.5)
 }
 
+test "is* says whether to* would throw, and to*Or does not throw" {
+    for (s in ["2.5", " -1e3 ", ".5", "7"]) { assert(Format.isFloat(s), s) }
+    for (s in ["", "x", "1.2.3", "nan", "inf", "0x1p4", "1e999", "1e"]) {
+        assert(!Format.isFloat(s), s)
+        assertEq(Format.toDoubleOr(s, 1.5), 1.5)
+    }
+    assert(Format.isLong("9223372036854775807"))
+    assert(Format.isLong("-9223372036854775808"))
+    assert(!Format.isLong("9223372036854775808"))
+    assert(Format.isInt("9223372036854775808"))
+    assert(!Format.isLong("1.0"))
+    assert(Format.isUInt("4294967295"))
+    assert(!Format.isUInt("4294967296") && !Format.isUInt("-1") && !Format.isUInt(""))
+    assertEq(Format.toUIntOr("4294967295", 1), 4294967295)
+    assertEq(Format.toUIntOr("-1", 1), 1)
+    assert(Format.isByte("0") && Format.isByte("255"))
+    assert(!Format.isByte("256") && !Format.isByte("-1") && !Format.isByte("a"))
+    assertEq(Format.toByteOr("255", 9), 255)
+    assertEq(Format.toByteOr("256", 9), 9)
+    assertEq(Format.toDoubleOr("2.5", 0.0), 2.5)
+}
+
+test "words for yes and no" {
+    for (s in ["true", "1", "YES", "y", "On"]) { assert(Format.isBool(s) && Format.toBoolOr(s, false), s) }
+    for (s in ["False", "0", "no", "N", "off"]) { assert(Format.isBool(s) && !Format.toBoolOr(s, true), s) }
+    for (s in ["", "maybe", "2", " true"]) { assert(!Format.isBool(s) && Format.toBoolOr(s, true), s) }
+}
+
 fn double(x: int) -> int { return x * 2 }
 
 test "built-in type names convert like int(x)" {
