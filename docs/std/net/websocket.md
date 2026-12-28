@@ -41,7 +41,8 @@ closed: true, code 4000, reason: see you
   `isText()`, `isBinary()`), or `null` once the connection is closed.
   `messages(f)` calls `f` for each message until then.
 - `send(text)` sends a text frame, `sendBytes(data)` a binary one; `send` may be
-  called from several threads at once.
+  called from several threads at once, also while another thread waits in
+  `receive()` (on `wss://` too).
 - Pings are answered automatically; `ping()` checks that the other side is alive.
 - **Timeouts (server side).** A connection from `WebSocket.accept` is pinged after
   30 s with no frame and closed after 60 s (`idleTimeoutMs`; browsers answer pings
