@@ -182,6 +182,9 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Fixed
 
+- **Editors:** a variadic parameter (`...tags: string`), a spread argument (`f(...xs)`) and the
+  end of a range (`0..n`) were coloured as fields, after their dots; signature help kept moving
+  past a variadic parameter instead of staying on it.
 - A call with a spread inside another call's arguments (`f(1, g(...xs))`) was taken as a
   spread into the outer one.
 - Spreading into a generic function without type arguments (`first(...xs)`) infers them
