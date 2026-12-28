@@ -158,7 +158,12 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
         for (const MethodInfo *m : cands)
             pls.push_back(m->decl ? paramList(m->decl->params, Registry::namespaceOf(m->definingClass))
                                   : ParamList{m->paramNames, std::vector<std::shared_ptr<Expr>>(m->paramNames.size()), m->isVariadic, ""});
+    std::vector<const std::vector<TypeRef> *> types;
+    if (hasNamedArg(args)) // (only a call that names an argument chooses by them)
+        for (const MethodInfo *m : cands) types.push_back(&m->paramTypes);
+    candTypes_ = types.empty() ? nullptr : &types;
     int done = completeArgs(args, pls, line, col, what, true);
+    candTypes_ = nullptr;
     if (done == -2) {
         checkArgValues(args);
         return nullptr;

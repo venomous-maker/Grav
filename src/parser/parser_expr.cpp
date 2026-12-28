@@ -893,6 +893,11 @@ ExprPtr Parser::parsePrimaryInner() {
                     bool typed = matchToken(TokenType::Colon);
                     p.type = typed ? parseType("for the lambda parameter")
                                    : TypeRef::prim(TypeRef::Kind::Error);
+                    if (check(TokenType::Assign)) {   // `y: int = 2`, for calls by the name it is bound to
+                        if (!typed) fail(peek(), "a lambda parameter with a default value needs a type: `" + p.name + ": T = ...`");
+                        advance();
+                        p.defaultValue = std::shared_ptr<Expr>(parseExpression().release());
+                    }
                     e->params.push_back(std::move(p));
                     e->paramTyped.push_back(typed);
                 } while (matchToken(TokenType::Comma));

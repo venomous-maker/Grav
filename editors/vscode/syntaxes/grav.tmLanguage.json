@@ -832,6 +832,23 @@
           "name": "entity.name.function.constructor.grav"
         },
         {
+          "comment": "a constant static field: `[access] static const NAME: Type = value`",
+          "match": "^\\s*((?:(?:public|private|protected)\\s+)*static\\s+const)\\s+([A-Za-z_][A-Za-z0-9_]*)(?=\\s*:(?!:))",
+          "captures": {
+            "1": {
+              "patterns": [
+                {
+                  "match": "\\w+",
+                  "name": "storage.modifier.grav"
+                }
+              ]
+            },
+            "2": {
+              "name": "variable.other.constant.property.declaration.grav"
+            }
+          }
+        },
+        {
           "comment": "let / const name",
           "match": "\\b(let|const)\\s+([A-Za-z_][A-Za-z0-9_]*)",
           "captures": {

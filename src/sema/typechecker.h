@@ -58,12 +58,24 @@ public:
     void recordBindings(bool on) { recordBindings_ = on; }
     const std::vector<Binding> &bindings() const { return bindings_; }
     // A callee's parameter names and defaults (named arguments and defaults).
+    struct ParamList;
+    static bool hasNamedArg(const std::vector<ExprPtr> &args) {
+        for (const auto &a : args)
+            if (as<const NamedArgExpr>(a.get())) return true;
+        return false;
+    }
+    void narrowByType(const std::vector<ExprPtr> &args, const std::vector<ParamList> &cands,
+                      std::vector<size_t> &fitting);
     struct ParamList {
         std::vector<std::string> names;
         std::vector<std::shared_ptr<Expr>> defaults;
         bool variadic = false;
         std::string ns;
     };
+    // For the completeArgs call being made: each candidate's resolved parameter types,
+    // when the call names an argument (several overloads that take it by name and
+    // count are then chosen by type). Null otherwise.
+    const std::vector<const std::vector<TypeRef> *> *candTypes_ = nullptr;
 
 private:
     // driver (typechecker.cpp)
@@ -304,6 +316,9 @@ public:
         // `narrowedFrom` is its declared type.
         bool narrowed = false;
         TypeRef narrowedFrom;
+        // `let f = fn(x: int, y: int = 2) => ...` (or a local `fn f`): the lambda, whose
+        // defaults a call by this name may leave out. Such a name is not assigned again.
+        const LambdaExpr *withDefaults = nullptr;
         int line = 0, col = 0;
         std::string name;
     };
@@ -315,6 +330,8 @@ private:
     std::vector<GravError> errors_;
     std::vector<GravError> warnings_;
     std::vector<std::unordered_map<std::string, LocalVar>> scopes_;
+    const LambdaExpr *lambdaBound_ = nullptr;
+    size_t namesWithDefaults_ = 0; // locals bound to a lambda with defaults so far (0: no lookups for them) // the lambda a `let` being checked binds (its defaults are allowed)
     bool recordBindings_ = false;
     std::vector<Binding> bindings_;
     std::vector<size_t> narrowScopes_; // indices of scopes opened by pushNarrowing

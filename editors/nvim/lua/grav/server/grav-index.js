@@ -117,8 +117,8 @@ const KEYWORD_DOCS = {
   async: ["An async function or method runs on the worker pool; calling it gives a Future<T>.", "async fn fetch(url: string) -> string { ... }"],
   await: ["Waits for a Future and gives its value (re-throwing its exception).", "let page = await fetch(url)"],
   let: ["Declares a variable (its type is inferred from the value if omitted). Patterns take values apart.", "let (q, r) = divmod(17, 5)"],
-  const: ["Declares a constant: assigning it later is an error.", "const LIMIT: int = 10"],
-  static: ["A member that belongs to the class rather than to its instances.", "static fn make() -> Id { ... }"],
+  const: ["Declares a constant: assigning it later is an error. In a class, `static const` (or `const`) is a static field that cannot be assigned, like `static readonly`.", "const LIMIT: int = 10\nclass K { static const MAX: int = 10 }"],
+  static: ["A member that belongs to the class rather than to its instances. `static const NAME: T = v` is a constant one.", "static fn make() -> Id { ... }\nstatic const MAX: int = 10"],
   readonly: ["A field that can only be assigned in a constructor.", "readonly id: int"],
   weak: ["A field that does not keep its object alive (breaks reference cycles).", "weak parent: Node"],
   public: ["Visible everywhere (the default).", "public name: string"],
@@ -376,7 +376,7 @@ const RE = {
   // (the type after `:` is captured with its spaces and trimmed where it is used)
   global: new RegExp(`^\\s*${MODS}(const|let)\\s+(${IDENT})\\s*(?::([^=]*))?=`),
   local: new RegExp(`\\b(let|const)\\s+(${IDENT})\\s*(?::([^=]*))?=\\s*(.*)$`),
-  field: new RegExp(`^\\s*(?:(?:public|private|protected|readonly|static|weak)\\s+)*(${IDENT})\\s*:\\s*([^=]+?)\\s*(?:=.*)?$`),
+  field: new RegExp(`^\\s*(?:(?:public|private|protected|readonly|static|const|weak)\\s+)*(${IDENT})\\s*:\\s*([^=]+?)\\s*(?:=.*)?$`),
   test: /^\s*(test|bench)\s+"([^"]*)"/,
   forVar: new RegExp(`\\bfor\\s*\\(\\s*(${IDENT})(?:\\s*,\\s*(${IDENT}))?\\s+in\\b\\s*(.*)$`),
   caseBind: new RegExp(`\\bcase\\s+(?:${IDENT}\\.)*${IDENT}\\s*\\(([^()]*)\\)`, "g"),
@@ -554,10 +554,10 @@ function parseFile(text) {
         ch: m.indexOf(mm[2], mm.index + mm[0].indexOf(mm[1]) + mm[1].length), namespace: ns,
         type: (mm[3] || "").trim(), detail: raw.trim(), doc: docAbove(lines, i) });
     } else if (inType && !inEnum && stack.length && stack[stack.length - 1].ctx === ctx &&
-               (mm = RE.field.exec(m)) && (!KEYWORD_SET.has(mm[1]) || /^\s*(?:public|private|protected|readonly|static|weak)\s/.test(m))) {
+               (mm = RE.field.exec(m)) && (!KEYWORD_SET.has(mm[1]) || /^\s*(?:public|private|protected|readonly|static|const|weak)\s/.test(m))) {
       // (a keyword is a field's name after a modifier: `public type: string`)
       add({ name: mm[1], kind: KIND.Field, line: i, ch: m.search(new RegExp(`\\b${mm[1]}\\s*:`)), namespace: ns, container: ctx.name,
-        type: mm[2].trim(), isStatic: /\bstatic\b/.test(m), detail: raw.trim(), doc: docAbove(lines, i) });
+        type: mm[2].trim(), isStatic: /\b(?:static|const)\s/.test(m), detail: raw.trim(), doc: docAbove(lines, i) });
     }
     // ---- locals inside bodies: let/const, for-in variables, catch variables, lambda params ----
     if (inBody || (opened && [KIND.Function, KIND.Method, KIND.Event, KIND.Constructor].includes(opened.kind))) {
@@ -745,8 +745,14 @@ function castType(init) {
     if (c === "a" && init[i + 1] === "s" && i > 0 && /\s/.test(init[i - 1]) && /\s/.test(init[i + 2] || "")) at = i;
   }
   if (at < 0) return "";
-  const m = /^\s+([A-Za-z_][\w.]*(?:<.*>)?\??)$/.exec(init.slice(at + 2));
-  return m ? m[1] : "";
+  const rest = init.slice(at + 2);
+  let m = /^\s+([A-Za-z_][\w.]*(?:<.*>)?\??\**)$/.exec(rest);   // x as Decimal, p as int*
+  if (m) return m[1];
+  // `ms as long * 60000`: arithmetic on the converted number (a float operand makes it a float)
+  m = /^\s+(int|long|short|byte|ubyte|ushort|uint|ulong|i8|i16|i32|i64|u8|u16|u32|u64|float|double)\s*([-+*\/%])\s*(\S.*)$/.exec(rest);
+  if (!m) return "";
+  const t = m[1] === "double" ? "float" : m[1];
+  return t !== "float" && /(?:^|[^\w.])\d+\.\d|\bas\s+(?:float|double)\b/.test(m[3]) ? "float" : t;
 }
 
 function emptyArgs(text) {
@@ -778,6 +784,8 @@ function inferType(init) {
   if (new RegExp(`^${HEAD}(?:${ARGS})?(?:\\.[A-Za-z_]\\w*(?:${ARGS})?)+$`).test(init)) return { expr: init };
   if (new RegExp(`^[A-Za-z_]\\w*${ARGS}$`).test(init) && !/^[A-Z]/.test(init)) return { expr: init };   // fresh(): its return type
   if (/^"(?:[^"\\]|\\.)*"(?:\s*\+.*)?$/.test(init)) return "string";   // "x", "a" + b
+  if (/^[-+*\/%()\s\d._]+$/.test(init) && /\d/.test(init))      // 2 * 1.5, (3 + 4) / 2
+    return /\d\.\d/.test(init) ? "float" : "int";
   if (/^-?\d+\.\d/.test(init)) return "float";
   if (/^-?\d/.test(init)) return "int";
   if (/^(true|false)\b/.test(init)) return "bool";
@@ -2338,7 +2346,10 @@ class Workspace {
       try { report = JSON.parse(stdout); diags = report.diagnostics || []; } catch { diags = []; }
       const source = live ? text : (fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "");
       const lines = splitLines(source);
-      if (Array.isArray(report.types)) {
+      // A check that stopped at a parse error (half-typed code, or syntax newer than the
+      // compiler) has no types: keep the last ones, matched by line text as always.
+      const parseFailed = diags.some((d) => d.severity === "error" && d.stage === "parse");
+      if (Array.isArray(report.types) && !(parseFailed && report.types.length === 0 && this.types.has(key))) {
         const known = new Map();
         for (const t of report.types) {
           const k = t.name + "\0" + (lines[t.line - 1] || "").trim();

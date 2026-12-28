@@ -90,6 +90,12 @@ The target can be a variable, a field, an element (`a[i]`, including through
 `x = x op e`, with `x`'s container and index evaluated once. Captured variables
 inside a lambda and `const` names cannot be assigned.
 
+Assignments chain: `a = b = c = 0` evaluates `0` once and assigns it to `c`,
+`b`, then `a`. A chain is a statement, not a value (`f(a = 1)` is an error), and
+only `=` chains (`a = b += 1` is an error). Because the value is evaluated first,
+a target in a chain cannot call a function or use `++`/`--` (`xs[next()] = b = 1`
+is an error); assign those one at a time.
+
 ## Null handling
 
 | Operator | Meaning |
@@ -102,7 +108,7 @@ inside a lambda and `const` names cannot be assigned.
 
 | Operator | Meaning |
 |----------|---------|
-| `x as T`, `(T)x`, `T(x)` | conversion; see [Types](types.md#conversions) |
+| `x as T`, `(T)x`, `T(x)` | conversion; see [Types](types.md#conversions). After `as T`, a `*` followed on the same line by an operand is multiplication (`ms as long * 60000`); otherwise it makes a pointer type (`p as int*`) |
 | `x is T` | whether `x` is a `T`: a class or subclass, an interface it implements, a data-enum variant, or what an `any` holds |
 
 ## Conditional

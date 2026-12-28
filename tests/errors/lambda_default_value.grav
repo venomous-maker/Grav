@@ -1,0 +1,11 @@
+fn apply(f: fn(int, int) -> int) -> int { return f(1, 1) }
+fn main() {
+    let g = fn(x: int, y: int = 3) => x * y
+    g = fn(x: int, y: int) => x
+    print(apply(fn(a: int, b: int = 1) => a))
+    let h = fn(x: int, y: string = 5) => x
+    let base = 10
+    let k = fn(x: int, by: int = base) => x + by
+    print(g(1, z: 2))
+    print(h(1) + k(1))
+}

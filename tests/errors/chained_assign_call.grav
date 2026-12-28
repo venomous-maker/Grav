@@ -1,0 +1,10 @@
+let calls: int = 0
+fn next() -> int {
+    calls += 1
+    return calls
+}
+fn main() {
+    let xs = [0, 0, 0]
+    let b = 0
+    xs[next()] = b = 5
+}

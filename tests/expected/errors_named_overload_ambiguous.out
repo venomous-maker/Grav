@@ -1,0 +1,7 @@
+gravc: tests/errors/named_overload_ambiguous.grav:6:12: type error: ambiguous call to function 'g': several overloads take these arguments
+        print(g(1, b: 2))
+               ^
+gravc: tests/errors/named_overload_ambiguous.grav:7:12: type error: no overload of function 'h' takes arguments of these types
+        print(h(true, b: 2))
+               ^
+gravc: 2 error(s); aborting

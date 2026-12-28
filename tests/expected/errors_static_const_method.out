@@ -1,0 +1,3 @@
+gravc: tests/errors/static_const_method.grav:2:12: parse error: 'const' is for fields: `static const NAME: T = value`
+        static const fn limit() -> int { return 1 }
+               ^

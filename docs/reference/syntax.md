@@ -103,6 +103,7 @@ These words are reserved and cannot be used as names:
 | `super` | the parent class's constructor or methods | |
 | `static` | a member of the class rather than of each object | |
 | `readonly` | a field set only in constructors | |
+| `static const`, `const` (in a class) | a static field that cannot be assigned, the same as `static readonly` | [Classes](../learn/10-classes.md) |
 | `public`, `private`, `protected` | access control | |
 | `namespace` | group declarations under a name | [Modules](../learn/16-modules-and-packages.md) |
 | `export` | mark a declaration as public (documentation only) | |

@@ -86,6 +86,14 @@ std::optional<TypeRef> TypeChecker::tryFunctionRef(NameExpr &e) {
 TypeRef TypeChecker::checkLambda(LambdaExpr &e) {
     TypeRef expect = expected_ ? *expected_ : TypeRef::prim(TypeRef::Kind::Error);
     expected_ = nullptr;
+    if (std::exchange(lambdaBound_, nullptr) != &e)
+        for (const auto &p : e.params)
+            if (p.defaultValue) {
+                error(p.defaultValue->line, p.defaultValue->col,
+                      "a lambda's default values are for calls by the name it is bound to (`let f = fn(...)`); "
+                      "here it is a value, called with every argument");
+                break;
+            }
     bool haveExp = expect.isFunction() && expect.fnParams.size() == e.params.size();
 
     std::vector<TypeRef> ptypes;

@@ -1,0 +1,7 @@
+running 5 tests
+  ok    a cast followed by an operator is arithmetic, not a pointer type
+  ok    chained assignment gives one value to every target, evaluated once
+  ok    lambdas and local functions called by name use their defaults
+  ok    static const fields
+  ok    named arguments: overloads that differ in type are chosen by type
+result: 5 passed, 0 failed

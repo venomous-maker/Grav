@@ -106,6 +106,42 @@ hey!
 
 This is what makes lambdas pleasant with collections: `names.filter(fn(n) => n != "")`.
 
+### Default values
+
+A lambda bound to a name with `let` or `const` can give its parameters default
+values. Calls by that name may then leave those arguments out, or name them:
+
+```grav
+import "std"
+
+fn main() {
+    let pad = fn(s: string, width: int = 6, fill: string = ".") -> string {
+        let out = s
+        while (out.length() < width) { out += fill }
+        return out
+    }
+    print(pad("ab"))
+    print(pad("ab", fill: "-"))
+}
+```
+
+Output:
+
+```text
+ab....
+ab----
+```
+
+The defaults belong to the name, not to the function's type (`fn(string, int,
+string) -> string`). So:
+
+- passed to another function or stored elsewhere, the lambda takes every
+  argument;
+- a lambda with defaults written directly as an argument is an error;
+- the name cannot be assigned another function;
+- a parameter with a default needs a type, and the default can use constants,
+  globals and functions, not the block's variables.
+
 ## Closures
 
 A lambda can use the variables around it. Such a lambda is called a *closure*,

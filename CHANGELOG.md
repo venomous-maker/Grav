@@ -85,6 +85,16 @@ Packages state the compiler versions they need in `grav.toml`
 - `Path.symlink(target, link)` and `Path.readLink(path)` make and read symbolic links,
   and `OS.umask(mask)` sets the umask and returns the old one, so neither needs
   inline C.
+- Chained assignment: `a = b = c = 0` evaluates the value once and assigns it to each target,
+  right to left. Only `=` chains, as a statement. A target in a chain cannot call a function or
+  use `++`/`--`, because it would run after the value; such a chain is an error.
+- Default values in lambdas and local functions: `let pad = fn(s: string, width: int = 8) => ...`
+  and `fn pad(s: string, width: int = 8)` inside a block. Calls by that name may leave the
+  argument out or name it (`pad("x", width: 4)`). The defaults belong to the name, not the
+  function type: passed on, the lambda takes every argument. Such a name cannot be assigned
+  again, and a default cannot use the block's variables.
+- `static const NAME: T = value` in a class, and `const NAME: T = value` in a class body: the same
+  as `static readonly`.
 
 ### Changed
 
@@ -199,6 +209,13 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Fixed
 
+- `x as long * 60000` was read as a cast to `long*` ("cannot cast int to a pointer type"). After
+  `as T` or `is T`, a `*` followed on the same line by an operand (a name, a literal, `(`, `-`,
+  `!`, `~`, `new`, `self`) is now multiplication; `p as int*` still makes a pointer type.
+- A call that names an argument was "ambiguous" when overloads differ only in a type
+  (`put(key: string, ttl: int = 0)` and `put(key: Bytes, ttl: int = 0)`, called as
+  `put("k", ttl: 5)`). The given arguments' types now decide, as for positional calls, for
+  functions, methods and constructors; when no overload takes those types, the error says so.
 - **`grav build --quick` builds with TinyCC again.** Every program that used the std fell
   back to `cc` ("TinyCC could not compile this program ... `__int128`"), so `--quick`
   saved no time. The std's `Math` (`isPrime`, `primeFactors`, `isqrt`) has a plain C
@@ -230,6 +247,12 @@ Packages state the compiler versions they need in `grav.toml`
   with relaxed atomics in race builds. Other builds are unchanged: their binaries are byte
   for byte the same.
 
+- **Editors:** the types of bindings, without the compiler's, were guessed wrong for a cast
+  before an operator (`let d = 3 as double * 1.5` showed `int`), and not at all for a pointer cast
+  (`as int*`) or float arithmetic (`2 * 1.5`). A file that stopped parsing (half-typed code, or
+  syntax newer than the installed compiler) also lost every type the last check had found; they
+  are now kept until a check succeeds. `static const` fields are coloured as constant fields and
+  offered after `K.`.
 - **Editors:** a variadic parameter (`...tags: string`), a spread argument (`f(...xs)`) and the
   end of a range (`0..n`) were coloured as fields, after their dots; signature help kept moving
   past a variadic parameter instead of staying on it.

@@ -1230,7 +1230,12 @@ TypeRef TypeChecker::resolveFreeCall(CallExpr &e, const std::string &fnFq) {
     std::vector<ParamList> pls;
     for (const auto &c : cands)
         pls.push_back(c.decl ? paramList(c.decl->params, Registry::namespaceOf(fnFq)) : ParamList{c.paramNames, std::vector<std::shared_ptr<Expr>>(c.paramNames.size()), c.isVariadic, ""});
+    std::vector<const std::vector<TypeRef> *> types;
+    if (hasNamedArg(e.args))
+        for (const auto &c : cands) types.push_back(&c.paramTypes);
+    candTypes_ = types.empty() ? nullptr : &types;
     int done = completeArgs(e.args, pls, e.line, e.col, "function '" + fnFq + "'", true);
+    candTypes_ = nullptr;
     if (done == -2) {
         checkArgValues(e.args);
         return TypeRef::prim(TypeRef::Kind::Error);
@@ -1377,6 +1382,14 @@ TypeRef TypeChecker::checkCall(CallExpr &e) {
             if (std::string g = reg_->resolveGlobal(name->name, currentNs_); !g.empty())
                 gv = reg_->global(g);
         if ((lv && lv->type.isFunction()) || (gv && gv->type.isFunction())) {
+            if (lv && lv->withDefaults) {   // `f(1)`, `f(1, y: 5)`: its defaults and names
+                lv->used = true;
+                ParamList pl = paramList(lv->withDefaults->params, currentNs_);
+                if (completeArgs(e.args, {pl}, e.line, e.col, "'" + name->name + "'") == -2) {
+                    checkArgValues(e.args);
+                    return TypeRef::prim(TypeRef::Kind::Error);
+                }
+            }
             TypeRef ft = checkExpr(*e.callee);
             return checkFnValueCall(e, ft);
         }

@@ -1,0 +1,8 @@
+class K {
+    static const LIMIT: int = 10
+    const NAME: string = "k"
+}
+fn main() {
+    K.LIMIT = 3
+    K.NAME = "x"
+}

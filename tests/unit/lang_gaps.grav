@@ -1,0 +1,111 @@
+// Five small language gaps closed together: `x as long * 60000` (a cast followed by
+// an operator), `a = b = c`, default values in lambdas and local functions,
+// `static const` fields, and overloads chosen by type when a call names an argument.
+import "std"
+
+class Box {
+    public v: int = 0
+    public w: int = 0
+}
+
+class Limits {
+    static const MAX: int = 10
+    const NAME: string = "limits"
+    private static const SECRET: long = 7
+    static fn total() -> long { return Limits.MAX * 2 + Limits.SECRET }
+}
+
+class Store {
+    static fn put(key: string, value: int = 0, ttl: int = 0) -> string { return "str ${key} ${value} ${ttl}" }
+    static fn put(key: Bytes, value: int = 0, ttl: int = 0) -> string { return "bytes ${key.size()} ${value} ${ttl}" }
+    fn get(key: string, fallback: string = "-") -> string { return "str ${key} ${fallback}" }
+    fn get(key: int, fallback: string = "-") -> string { return "int ${key} ${fallback}" }
+    public made: string = ""
+    constructor(n: int = 0, label: string = "") { self.made = "int ${n} ${label}" }
+    constructor(name: string, label: string = "") { self.made = "str ${name} ${label}" }
+}
+
+fn describe(a: long, b: int = 1) -> string { return "long ${a} ${b}" }
+fn describe(a: string, b: int = 1) -> string { return "str ${a} ${b}" }
+
+let calls: int = 0
+fn next() -> int {
+    calls += 1
+    return calls
+}
+
+fn apply(f: fn(int, int) -> int) -> int { return f(1, 1) }
+
+fn showAll<T>(x: T) -> string {
+    let show = fn(v: T, tag: string = "<") -> string => "${tag}${v}"
+    fn wrap(s: string, end: string = ">") -> string { return s + end }
+    return wrap(show(x)) + wrap(show(x, tag: "["), end: "]")
+}
+
+test "a cast followed by an operator is arithmetic, not a pointer type" {
+    let minutes = 5
+    assertEq(minutes as long * 60000, 300000 as long)
+    assertEq(minutes as long * (2 + 1), 15 as long)
+    assertEq(minutes as long * -2, -10 as long)
+    let d = 3 as double * 1.5
+    assertEq(d, 4.5)
+    let p = %{ (void *)0 %} as int*      // a pointer type still parses
+    assertEq(p == null, true)
+}
+
+test "chained assignment gives one value to every target, evaluated once" {
+    let a = 0
+    let b = 0
+    let c = 0
+    a = b = c = 7
+    assertEq("${a} ${b} ${c}", "7 7 7")
+    let xs = [0, 0, 0]
+    let box = new Box()
+    calls = 0
+    let i = 1
+    xs[i] = box.v = box.w = next() * 10
+    assertEq(calls, 1)                    // the value is evaluated once
+    assertEq("${xs[0]} ${xs[1]} ${box.v} ${box.w}", "0 10 10 10")
+    if (a == 7) { a = b = 1 }
+    assertEq("${a} ${b}", "1 1")
+}
+
+test "lambdas and local functions called by name use their defaults" {
+    fn add(x: int, y: int = 2) -> int { return x + y }
+    assertEq(add(1), 3)
+    assertEq(add(1, 5), 6)
+    assertEq(add(1, y: 7), 8)
+    let mul = fn(x: int, y: int = 3) => x * y
+    assertEq(mul(2), 6)
+    assertEq(mul(2, y: 4), 8)
+    assertEq(apply(mul), 1)               // passed on, it takes every argument
+    let joined = fn(xs: Array<int>, sep: string = ",") -> string {
+        let out = ""
+        for (x in xs) { out = out == "" ? "${x}" : out + sep + "${x}" }
+        return out
+    }
+    assertEq(joined([1, 2, 3]), "1,2,3")
+    assertEq(joined([1, 2], sep: "-"), "1-2")
+    assertEq(showAll(5), "<5>[5]")
+    assertEq(showAll("s"), "<s>[s]")
+}
+
+test "static const fields" {
+    assertEq(Limits.MAX, 10)
+    assertEq(Limits.NAME, "limits")
+    assertEq(Limits.total(), 27 as long)
+}
+
+test "named arguments: overloads that differ in type are chosen by type" {
+    assertEq(Store.put("k", ttl: 5), "str k 0 5")
+    assertEq(Store.put(Bytes.fromHex("0001"), ttl: 6), "bytes 2 0 6")
+    assertEq(Store.put("k", value: 1, ttl: 2), "str k 1 2")
+    let s = new Store(label: "x")
+    assertEq(s.made, "int 0 x")
+    assertEq(new Store("n", label: "y").made, "str n y")
+    assertEq(s.get("a", fallback: "z"), "str a z")
+    assertEq(s.get(3, fallback: "y"), "int 3 y")
+    assertEq(describe(7, b: 2), "long 7 2")
+    assertEq(describe("q", b: 3), "str q 3")
+    assertEq(describe(Store.put("k", ttl: 1), b: 2), "str str k 0 1 2")   // one named call inside another
+}

@@ -1,0 +1,3 @@
+gravc: tests/errors/chained_assign_call.grav:9:12: parse error: a target of a chained assignment cannot call a function or change a variable (it would run after the value): assign the targets one at a time
+        xs[next()] = b = 5
+               ^
