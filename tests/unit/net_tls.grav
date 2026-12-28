@@ -86,9 +86,9 @@ test "a plain client and a TLS server do not mix" {
     let server = new EchoServer(ctx, 1)
     let plain = TcpStream.connect("127.0.0.1", server.port())
     plain.setTimeoutMs(5000)
-    plain.writeLine("GET / HTTP/1.1")
     let failed = false
-    try { plain.readLine(); failed = plain.eof() } catch (e: NetError) { failed = true }
+    // (the server may refuse before the write is done: a reset then, not a clean end)
+    try { plain.writeLine("GET / HTTP/1.1"); plain.readLine(); failed = plain.eof() } catch (e: NetError) { failed = true }
     assert(failed)
     plain.close()
     server.finish()
