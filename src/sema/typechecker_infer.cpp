@@ -156,7 +156,7 @@ static bool stringKeyedMapLiteral(const Expr &e) {
 
 bool TypeChecker::inferArgs(const GenericSig &sig, std::vector<ExprPtr> &args,
                             const std::vector<TypeRef> &explicitArgs, const TypeRef *expected,
-                            Subst &s, std::string &why) {
+                            Subst &s, std::string &why, bool spread) {
     for (size_t i = 0; i < explicitArgs.size() && i < sig.typeParams.size(); ++i)
         if (!hasAutoInside(explicitArgs[i])) s[sig.typeParams[i]] = explicitArgs[i];
     if (expected && !expected->isError()) unify(sig.ret, *expected, sig.typeParams, s);
@@ -166,6 +166,10 @@ bool TypeChecker::inferArgs(const GenericSig &sig, std::vector<ExprPtr> &args,
               std::to_string(args.size());
         return false;
     }
+    if (spread && !(sig.variadic && args.size() == sig.params.size())) {
+        why = "'...' spreads into a variadic parameter, and it has none in that position";
+        return false;
+    }
     auto paramFor = [&](size_t i) -> const TypeRef & {
         return i < sig.params.size() ? sig.params[i] : sig.params.back();
     };
@@ -173,6 +177,10 @@ bool TypeChecker::inferArgs(const GenericSig &sig, std::vector<ExprPtr> &args,
     // type parameters they depend on are known.
     std::vector<size_t> later;
     for (size_t i = 0; i < args.size(); ++i) {
+        if (spread && i + 1 == args.size()) { // `...xs`: its elements are the arguments
+            unify(paramFor(i), spreadElement(*args[i]), sig.typeParams, s);
+            continue;
+        }
         auto *lam = as<LambdaExpr>(args[i].get());
         bool untyped = false;
         if (lam) for (bool b : lam->paramTyped) if (!b) untyped = true;
@@ -260,7 +268,7 @@ std::optional<TypeRef> TypeChecker::tryInferCall(CallExpr &e, const std::string 
     for (const auto &sig : sigs) {
         Subst s;
         std::string why;
-        if (!inferArgs(sig, e.args, e.typeArgs, expected, s, why)) { lastWhy = why; continue; }
+        if (!inferArgs(sig, e.args, e.typeArgs, expected, s, why, e.spreadLast)) { lastWhy = why; continue; }
         e.kind = CallKind::Builtin; // placeholder until the next pass instantiates it
         return recordInference(e.line, e.col, name, sig.typeParams, s, sig.ret);
     }
@@ -283,7 +291,7 @@ std::optional<TypeRef> TypeChecker::tryInferNew(NewExpr &e, const TypeRef *expec
     for (const auto &sig : it->second) {
         Subst s;
         std::string why;
-        if (!inferArgs(sig, e.args, e.typeArgs, expected, s, why)) { lastWhy = why; continue; }
+        if (!inferArgs(sig, e.args, e.typeArgs, expected, s, why, e.spreadLast)) { lastWhy = why; continue; }
         return recordInference(e.line, e.col, e.className, sig.typeParams, s, sig.ret);
     }
     error(e.line, e.col, "cannot infer the type arguments of 'new " + e.className + "': " + lastWhy +

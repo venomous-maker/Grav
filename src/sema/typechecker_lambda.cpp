@@ -224,6 +224,11 @@ TypeRef TypeChecker::inferReturnType(const std::vector<TypeRef> &types, int line
 
 TypeRef TypeChecker::checkFnValueCall(CallExpr &e, const TypeRef &fnType) {
     e.kind = CallKind::FnValue;
+    if (e.spreadLast) {
+        error(e.line, e.col, "'...' spreads into a variadic parameter, and a function value has none");
+        checkArgValues(e.args);
+        return fnType.fnReturn();
+    }
     checkArgs(e.args, fnType.fnParams, e.line, e.col, "function value of type " + typeRefName(fnType));
     return fnType.fnReturn();
 }

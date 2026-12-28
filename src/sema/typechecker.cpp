@@ -217,6 +217,12 @@ void TypeChecker::checkStaticFields(ClassDecl &cls) {
     }
 }
 
+void TypeChecker::declareParams(const std::vector<Param> &params, int line, int col) {
+    // A variadic parameter is bound as a slice (runtime-length sequence).
+    for (const auto &p : params)
+        declareLocal(p.name, p.variadic ? TypeRef::array(p.type, -1) : p.type, true, false, line, col);
+}
+
 void TypeChecker::checkFunction(FunctionDecl &fn) {
     currentClass_.clear();
     currentFunction_ = fn.fqName;
@@ -228,11 +234,7 @@ void TypeChecker::checkFunction(FunctionDecl &fn) {
     inAsync_ = fn.isAsync;
     checkDefaults(fn.params);
     pushScope();
-    for (auto &p : fn.params) {
-        // A variadic parameter is bound as a slice (runtime-length sequence).
-        TypeRef pt = p.variadic ? TypeRef::array(p.type, -1) : p.type;
-        declareLocal(p.name, pt, true, false, fn.line, fn.col);
-    }
+    declareParams(fn.params, fn.line, fn.col);
     checkBlock(fn.body);
     popScope();
     inAsync_ = false;
@@ -252,7 +254,7 @@ void TypeChecker::checkClass(ClassDecl &cls) {
         currentReturn_ = TypeRef::prim(TypeRef::Kind::Void);
         checkDefaults(ctor.params);
         pushScope();
-        for (auto &p : ctor.params) declareLocal(p.name, p.type, true, false, ctor.line, ctor.col);
+        declareParams(ctor.params, ctor.line, ctor.col);
         checkBlock(ctor.body);
         popScope();
     };
@@ -279,7 +281,7 @@ void TypeChecker::checkClass(ClassDecl &cls) {
         checkDefaults(m.params);
         if (m.stub) continue;            // (a library instance's method nothing uses: see LazyPlan)
         pushScope();
-        for (auto &p : m.params) declareLocal(p.name, p.type, true, false, m.line, m.col);
+        declareParams(m.params, m.line, m.col);
         checkBlock(m.body);
         popScope();
         currentInferScope_.clear();
@@ -573,6 +575,13 @@ void TypeChecker::checkLet(LetStmt &s) {
     if (s.quietUnused) lookupLocal(s.name)->used = true;
 }
 
+// Whether a value of type `t` is, or holds, a counted reference.
+bool TypeChecker::holdsRefs(const TypeRef &t) const {
+    if (t.kind == TypeRef::Kind::String || t.isFunction() || t.isAny()) return true;
+    if ((t.isArray() || t.isNullable()) && t.elem) return holdsRefs(*t.elem);
+    return t.isNamed() && (reg_->isClass(t.name) || reg_->isInterface(t.name) || reg_->structHoldsRefs(t.name));
+}
+
 void TypeChecker::checkAssign(AssignStmt &s) {
     bool blockLevel = std::exchange(assignAtBlockLevel_, false);
     if (blockLevel && rewriteElementStore(s)) return;
@@ -585,6 +594,31 @@ void TypeChecker::checkAssign(AssignStmt &s) {
     if (auto *ix = as<IndexExpr>(s.target.get())) {
         TypeRef bt = checkExpr(*ix->base);
         if (bt.isNamed() && reg_->isClass(bt.name)) { checkIndexAssign(s, *ix, bt); return; }
+    }
+    // `xs[0] = v` (or `xs[0].name = v` on a struct) through a variadic parameter: the
+    // elements are the caller's, lent without a reference of their own, so storing one
+    // that is counted would release what the caller still holds.
+    std::vector<Expr *> holders; // what the target is inside of, innermost first
+    for (Expr *t = s.target.get(); t;) {
+        auto *m = as<MemberExpr>(t);
+        auto *ix = as<IndexExpr>(t);
+        if (!m && !ix) break;
+        Expr *in = m ? m->object.get() : ix->base.get();
+        auto *n = as<NameExpr>(in);
+        LocalVar *lv = ix && n ? lookupLocal(n->name) : nullptr;
+        if (!lv || !lv->type.isSlice()) { holders.push_back(in); t = in; continue; }
+        // (a place reached through an object or a pointer is that object's own)
+        bool lent = true;
+        for (Expr *h : holders) {
+            TypeRef ht = checkExpr(*h);
+            if (!ht.isArray() && !(ht.isNamed() && reg_->isStruct(ht.name))) lent = false;
+        }
+        if (lent && holdsRefs(checkExpr(*s.target))) {
+            error(s.line, s.col, "cannot assign to an element of the variadic parameter '" + n->name + "' (" +
+                                     typeRefName(*lv->type.elem) + "): it belongs to the caller; copy it into a variable first");
+            return;
+        }
+        break;
     }
     // `x op= v` on a class value (operator+ and friends): rewrite to `x = x op v`.
     if (s.isCompound) {

@@ -105,7 +105,7 @@ private:
     // Unifies the signature with the arguments (and expected result); binds `out`.
     bool inferArgs(const GenericSig &sig, std::vector<ExprPtr> &args,
                    const std::vector<TypeRef> &explicitArgs, const TypeRef *expected, Subst &out,
-                   std::string &why);
+                   std::string &why, bool spread = false);
     void unify(const TypeRef &param, const TypeRef &arg, const std::vector<std::string> &tps,
                Subst &s) const;
     TypeRef substitute(const TypeRef &t, const Subst &s) const;
@@ -140,18 +140,28 @@ private:
     // parameters all have defaults. Reports and returns null when nothing
     // matches. `cands` must already be filtered to static/instance; `pls`, when
     // given, are their parameter lists (names and defaults: constructors).
+    // `spread`: the last argument is `...xs`.
     const MethodInfo *resolveMethodOverload(const std::vector<const MethodInfo *> &cands,
                                             std::vector<ExprPtr> &args, int line, int col,
                                             const std::string &what,
-                                            const std::vector<ParamList> *pls = nullptr);
+                                            const std::vector<ParamList> *pls = nullptr,
+                                            bool spread = false);
     const MethodInfo *chooseMethodOverload(const std::vector<const MethodInfo *> &cands,
                                            std::vector<ExprPtr> &args, int line, int col,
                                            const std::string &what,
-                                           const std::vector<ParamList> *pls);
+                                           const std::vector<ParamList> *pls, bool spread);
+    // `f(a, ...xs)`: the index of the variadic signature that takes these arguments
+    // (`sigs`: each candidate's parameter types, null for one without a variadic
+    // parameter), or -1 after reporting an error. `what` names the callee.
+    int resolveSpread(const std::vector<const std::vector<TypeRef> *> &sigs, std::vector<ExprPtr> &args,
+                      int line, int col, const std::string &what);
+    bool holdsRefs(const TypeRef &t) const;
+    // Declares a function's, method's or constructor's parameters as locals.
+    void declareParams(const std::vector<Param> &params, int line, int col);
     // Chooses a constructor overload of `classFq` for `args` (checks them); returns
     // its index, or -1 after reporting an error.
     int resolveCtor(const std::string &classFq, std::vector<ExprPtr> &args, int line, int col,
-                    const std::string &what);
+                    const std::string &what, bool spread = false);
     // Overload choice for a single right-hand operand / index (no expressions).
     const MethodInfo *pickByOperand(const std::vector<const MethodInfo *> &cands,
                                     const TypeRef &operand) const;
