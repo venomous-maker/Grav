@@ -1,0 +1,61 @@
+// The std's variadic forms: Path.join(...parts), setOf(...items), HashSet.addAll(...items),
+// Cors.allowOrigins(...origins) and Process.trapSignals(...signals), beside their Array forms;
+// and Path.join's one-allocation join, which must give what the old loop gave.
+import "std"
+import "std/net"
+
+fn joined(parts: Array<string>) -> string { return "[" + Path.join(parts) + "]" }
+
+test "Path.join: the parts with one slash between, from the last absolute one" {
+    assertEq(Path.join("usr", "local", "bin"), "usr/local/bin")
+    assertEq(Path.join("a"), "a")
+    assertEq(Path.join(), "")
+    assertEq(joined(["a", "b"]), "[a/b]")
+    assertEq(joined(["a/", "b"]), "[a/b]")                 // no second slash after one
+    assertEq(joined(["", "a", "", "b"]), "[a/b]")          // empty parts skipped
+    assertEq(joined(["a", "/abs", "c"]), "[/abs/c]")       // an absolute part starts over
+    assertEq(joined(["/", "x"]), "[/x]")
+    assertEq(joined([]), "[]")
+    assertEq(joined([""]), "[]")
+    assertEq(joined(["a", "b/", "/r/", "", "s"]), "[/r/s]")
+    assertEq(joined(["a//", "b"]), "[a//b]")               // slashes inside a part are kept
+    assertEq(joined(["/a", "/b"]), "[/b]")
+    assertEq(joined(["é", "ü"]), "[é/ü]")
+    assertEq(Path.join("ab", "c").length(), 4)             // its length is right
+    let parts: Array<string> = ["x", "y"]
+    assertEq(Path.join(...parts), "x/y")
+}
+
+test "Path.combine" {
+    assertEq(Path.combine("/home", "u"), "/home/u")
+    assertEq(Path.combine("a", "b", "c.txt"), "a/b/c.txt")
+    assertEq(Path.combine("a/", "/b"), "/b")
+    assertEq(Path.combine("", "b"), "b")
+}
+
+test "setOf and HashSet.addAll" {
+    let s = setOf("a", "b", "a")
+    assertEq(s.size(), 2)
+    s.addAll("c", "d", "c")
+    assertEq(s.size(), 4)
+    let more: Array<string> = ["e", "a"]
+    s.addAll(more)
+    assertEq(s.size(), 5)
+    assertEq(s.contains("e"), true)
+    let none: HashSet<int> = setOf()
+    assertEq(none.size(), 0)
+    let nums = setOf(3, 1, 3, 2)
+    assertEq(nums.size(), 3)
+}
+
+test "Cors.allowOrigins and Process.trapSignals take a list or an array" {
+    let c = Cors.allowOrigins("https://a.example", "https://b.example/")
+    let c2 = Cors.allowOrigins(["https://a.example", "https://b.example/"])
+    assertEq(c.origins.size(), 2)
+    assertEq(c.origins.size(), c2.origins.size())
+    assertEq(c.origins[1], "https://b.example")            // a trailing slash dropped, as allowOrigin does
+    assertEq(c2.origins[1], c.origins[1])
+    Process.trapSignals(Process.SIGUSR1(), Process.SIGUSR2())
+    Process.trapSignals([Process.SIGUSR1()])
+    assertEq(Process.signalReceived(), 0)
+}
