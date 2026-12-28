@@ -22,6 +22,10 @@ Packages state the compiler versions they need in `grav.toml`
   error at check time: other parameters, another result type, an `async` main with a result, a
   generic one, or a second `main`.
 
+- `Crypto.pbkdf2(algorithm, password, salt, iterations, length)`: PBKDF2 over `Bytes` with SHA-1,
+  SHA-256, SHA-384 or SHA-512 through OpenSSL, for protocols such as SCRAM (MongoDB, PostgreSQL,
+  SASL): about 7 times as fast as a loop over `Crypto.hmac`, and 3 times `Hash.pbkdf2Sha256`.
+
 - `HttpResponse.fromFile(path)`, `HttpResponse.fileBody`, `bodySize()` and `loadFile()`, the
   class `FileBody` (a file sent in 64 KB pieces), and `HttpServer.maxStaticCompressBytes`
   (8 MiB) (see Security, #174).
@@ -194,6 +198,12 @@ Packages state the compiler versions they need in `grav.toml`
 
 - `fn main(args: Array<string>)`, or a `main` with any parameter, passed `grav check` and then
   failed to build in the C compiler ("too few arguments to function 'vf_main'").
+
+- `--race` reported data races in the runtime's reference counting (`grav_strong_guess`,
+  `grav_retain`, `grav_release`) for any object handed between threads, such as one kept in a
+  pool, burying the program's own races. The owning thread's count is now read and written
+  with relaxed atomics in race builds. Other builds are unchanged: their binaries are byte
+  for byte the same.
 
 - `Http2Client` returned an answer empty when its HEADERS ended the stream but went on
   in a CONTINUATION frame, and for a stream already reset decoded only the last

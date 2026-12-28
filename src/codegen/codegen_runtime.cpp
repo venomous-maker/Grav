@@ -80,6 +80,18 @@ const char* __asan_default_options(void) { return "detect_leaks=0:allow_user_seg
 #ifdef GRAV_TSAN
 const char* __tsan_default_options(void) { return "allow_user_segv_handler=1"; }
 #endif
+/* The owner's own count of a biased object (`__local`): changed by the owner alone,
+   with plain loads and stores, while other threads only read it as a hint
+   (grav_strong_guess). Under ThreadSanitizer the owner's accesses are relaxed
+   atomics as well, so that hint is not reported as a race; elsewhere they are the
+   plain accesses they always were (the same code). */
+#ifdef GRAV_TSAN
+#define GRAV_LOCAL_GET(g)    __atomic_load_n(&(g)->__local, __ATOMIC_RELAXED)
+#define GRAV_LOCAL_SET(g, v) __atomic_store_n(&(g)->__local, (v), __ATOMIC_RELAXED)
+#else
+#define GRAV_LOCAL_GET(g)    ((g)->__local)
+#define GRAV_LOCAL_SET(g, v) ((g)->__local = (v))
+#endif
 #if defined(GRAV_ASAN) || defined(GRAV_TSAN)
 #define GRAV_SANITIZED 1
 #define GRAV_SANITIZED_BUILD 1
@@ -657,7 +669,7 @@ static inline void* grav_retain(void* o) {
         struct GravObject* g = (struct GravObject*)o;
 #if GRAV_BIASED
         if (GRAV_LIKELY(!grav_mt)) g->__local++;        /* one thread: always biased */
-        else if (GRAV_OWNER(g) == grav_tid_) g->__local++; /* the owner: non-atomic fast path */
+        else if (GRAV_OWNER(g) == grav_tid_) GRAV_LOCAL_SET(g, GRAV_LOCAL_GET(g) + 1); /* the owner: non-atomic fast path */
         else __atomic_add_fetch(&g->__shared, GRAV_SH_ONE, __ATOMIC_RELAXED);
 #else
         if (GRAV_LIKELY(!grav_mt)) g->__rc++;
@@ -759,8 +771,8 @@ static int grav_dec_shared_dead(void* o);  /* forward: used by the queue */
    thread already known to have exited. */
 static long long grav_explicit_merge(void* o, long long extra) {
     struct GravObject* g = (struct GravObject*)o;
-    long long local = (long long)g->__local;
-    g->__local = 0;
+    long long local = (long long)GRAV_LOCAL_GET(g);
+    GRAV_LOCAL_SET(g, 0);
     __atomic_store_n(&g->__owner, 0u, __ATOMIC_RELAXED);
     long long shared = __atomic_load_n(&g->__shared, __ATOMIC_RELAXED);
     long long refcnt, nw;
@@ -1022,9 +1034,11 @@ static inline void grav_release(void* o) {
     if (GRAV_OWNER(g) == grav_tid_) {                   /* the owner: non-atomic */
         /* Its last reference while other threads hold some: listed before letting
            go (after it, they may free it), as any release that leaves it alive. */
-        if (g->__local == 1 && GRAV_SH_COUNT(__atomic_load_n(&g->__shared, __ATOMIC_RELAXED)) > 0)
+        if (GRAV_LOCAL_GET(g) == 1 && GRAV_SH_COUNT(__atomic_load_n(&g->__shared, __ATOMIC_RELAXED)) > 0)
             grav_maybe_candidate(g, o);
-        if (--g->__local == 0) grav_merge_zero_local(o);
+        unsigned int left = GRAV_LOCAL_GET(g) - 1;      /* (read again: listing it may have retained it) */
+        GRAV_LOCAL_SET(g, left);
+        if (left == 0) grav_merge_zero_local(o);
         else grav_maybe_candidate(g, o);
         return;
     }

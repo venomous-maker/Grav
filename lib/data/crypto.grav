@@ -48,6 +48,7 @@ namespace std.data {
         const void* (*EVP_sha512)(void);
         unsigned char* (*HMAC)(const void*, const void*, int, const unsigned char*, size_t, unsigned char*, unsigned int*);
         int (*RAND_bytes)(unsigned char*, int);
+        int (*PKCS5_PBKDF2_HMAC)(const char*, int, const unsigned char*, int, int, const void*, int, unsigned char*);
         void* (*EVP_CIPHER_CTX_new)(void);
         void (*EVP_CIPHER_CTX_free)(void*);
         const void* (*EVP_aes_128_gcm)(void);
@@ -122,6 +123,7 @@ namespace std.data {
         if (!grav_cr.EVP_PKEY_base_id || !grav_cr.EVP_PKEY_bits) missing++;
         GRAV_CR_OPT(EVP_PKEY_Q_keygen); GRAV_CR_OPT(EVP_PKEY_get_bn_param); GRAV_CR_OPT(EVP_PKEY_get_utf8_string_param);
         GRAV_CR_OPT(BN_num_bits); GRAV_CR_OPT(BN_bn2binpad); GRAV_CR_OPT(BN_free);
+        GRAV_CR_OPT(PKCS5_PBKDF2_HMAC);
     #undef GRAV_CR_FN
     #undef GRAV_CR_OPT
         grav_cr_ok = missing == 0;
@@ -310,6 +312,28 @@ namespace std.data {
                                                       p ? p : (const unsigned char*)"", (size_t)n, out->data, &grav_l) != 0;
                            out->len = (int)grav_l; grav_ok; }) %} as bool;
             if (!ok) { throw new StateError("HMAC failed"); }
+            return out;
+        }
+        // PBKDF2 (RFC 8018) of `password` with `salt` and HMAC with "sha1", "sha256",
+        // "sha384" or "sha512": `length` bytes (1 to 1024). For password hashing use a
+        // random salt and at least 600000 iterations with sha256 (SCRAM and other
+        // protocols set their own). ValueError for fewer than 1 iteration (or more
+        // than 2147483647) or a length outside 1..1024.
+        static fn pbkdf2(algorithm: string, password: Bytes, salt: Bytes, iterations: long, length: int) -> Bytes {
+            Crypto.require();
+            let which = Crypto.digestId(algorithm);
+            if (iterations < 1 || iterations > 2147483647) { throw new ValueError("PBKDF2 needs 1 to 2147483647 iterations (600000 or more for passwords), not ${iterations}"); }
+            if (length < 1 || length > 1024) { throw new ValueError("a PBKDF2 key is 1 to 1024 bytes, not ${length}"); }
+            if (%{ grav_cr.PKCS5_PBKDF2_HMAC == 0 %} as bool) { throw new StateError("this libcrypto has no PKCS5_PBKDF2_HMAC"); }
+            let pp = password.rawData();
+            let pn = password.size();
+            let sp = salt.rawData();
+            let sn = salt.size();
+            let out = new Bytes(length);
+            let ok = %{ grav_cr.PKCS5_PBKDF2_HMAC(pp ? (const char*)pp : "", pn, sp ? sp : (const unsigned char*)"", sn,
+                                                  (int)iterations, grav_cr_md(which), length, out->data) == 1 %} as bool;
+            if (!ok) { throw new StateError("PBKDF2 failed"); }
+            %{ out->len = length; %};
             return out;
         }
         // `n` bytes from the system's secure random source.
