@@ -30,6 +30,26 @@ void CodeGen::emitPrelude() {
 #ifndef __atomic_exchange_n
 #define __atomic_exchange_n(p, v, o) atomic_exchange_explicit((_Atomic __typeof__(*(p)) *)(p), (v), (o))
 #endif
+/* Nor GCC's checked arithmetic, which the std's inline C uses for signed 32- and
+   64-bit operands: the same answers, computed in 64 bits with the limits checked. */
+#define GRAV_TCC_LL_MAX 0x7fffffffffffffffLL
+#define GRAV_TCC_LL_MIN (-GRAV_TCC_LL_MAX - 1)
+static int grav_tcc_overflow(int op, long long a, long long b, void *r, int size) {
+    long long v; int o = 0;
+    if (op == 0) { o = b > 0 ? a > GRAV_TCC_LL_MAX - b : a < GRAV_TCC_LL_MIN - b; v = (long long)((unsigned long long)a + (unsigned long long)b); }
+    else if (op == 1) { o = b < 0 ? a > GRAV_TCC_LL_MAX + b : a < GRAV_TCC_LL_MIN + b; v = (long long)((unsigned long long)a - (unsigned long long)b); }
+    else {
+        if (a > 0) o = b > 0 ? a > GRAV_TCC_LL_MAX / b : b < GRAV_TCC_LL_MIN / a;
+        else if (a < 0) o = b > 0 ? a < GRAV_TCC_LL_MIN / b : b != 0 && b < GRAV_TCC_LL_MAX / a;
+        v = (long long)((unsigned long long)a * (unsigned long long)b);
+    }
+    if (size == 4) { *(int *)r = (int)v; return o || v != (int)v; }
+    *(long long *)r = v; return o;
+}
+#define __builtin_add_overflow(a, b, r) grav_tcc_overflow(0, (a), (b), (r), (int)sizeof(*(r)))
+#define __builtin_sub_overflow(a, b, r) grav_tcc_overflow(1, (a), (b), (r), (int)sizeof(*(r)))
+#define __builtin_mul_overflow(a, b, r) grav_tcc_overflow(2, (a), (b), (r), (int)sizeof(*(r)))
+#define __builtin_nan(s) (0.0 / 0.0)
 #endif
 #if defined(__GNUC__) && !defined(__clang__)
 /* Locals at real risk across setjmp/longjmp are declared volatile by the
