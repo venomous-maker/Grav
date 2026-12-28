@@ -14,6 +14,9 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Added
 
+- `Format.isFloat`, `isLong`, `isUInt`, `isByte` and `isBool`: whether the text is one, without
+  an exception. `Format.toDoubleOr`, `toUIntOr`, `toByteOr` and `toBoolOr`: with a fallback.
+
 - `HttpResponse.fromFile(path)`, `HttpResponse.fileBody`, `bodySize()` and `loadFile()`, the
   class `FileBody` (a file sent in 64 KB pieces), and `HttpServer.maxStaticCompressBytes`
   (8 MiB) (see Security, #174).
