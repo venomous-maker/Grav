@@ -18,6 +18,7 @@ import "../core/exception.grav"
 import "../collections/array.grav"
 import "bytes.grav"
 import "compress.grav"
+import "../sys/dynlib.grav"
 
 namespace std.data {
     %{
@@ -25,7 +26,6 @@ namespace std.data {
     #include <string.h>
     #include <stdio.h>
     #include <math.h>
-    #include <dlfcn.h>
     #include <pthread.h>
 
     #define GI_MAX_PIXELS (1LL << 28)
@@ -262,25 +262,20 @@ namespace std.data {
         int (*destroy)(void*);
         char* (*errorStr2)(void*);
     } gi_tj;
-    static int gi_tj_ok = 0;
-    static pthread_once_t gi_tj_once = PTHREAD_ONCE_INIT;
-    static void gi_tj_load(void) {
-        static const char* const names[] = { "libturbojpeg.so.0", "libturbojpeg.so", "libturbojpeg.0.dylib", "libturbojpeg.dylib", "/opt/homebrew/lib/libturbojpeg.dylib", "/usr/local/lib/libturbojpeg.dylib", 0 };
-        void* h = 0;
-        for (int i = 0; names[i] && !h; i++) h = dlopen(names[i], RTLD_NOW | RTLD_LOCAL);
-        if (!h) return;
-        *(void**)(&gi_tj.initDecompress) = dlsym(h, "tjInitDecompress");
-        *(void**)(&gi_tj.initCompress) = dlsym(h, "tjInitCompress");
-        *(void**)(&gi_tj.decompressHeader3) = dlsym(h, "tjDecompressHeader3");
-        *(void**)(&gi_tj.decompress2) = dlsym(h, "tjDecompress2");
-        *(void**)(&gi_tj.compress2) = dlsym(h, "tjCompress2");
-        *(void**)(&gi_tj.tjFree) = dlsym(h, "tjFree");
-        *(void**)(&gi_tj.destroy) = dlsym(h, "tjDestroy");
-        *(void**)(&gi_tj.errorStr2) = dlsym(h, "tjGetErrorStr2");
-        gi_tj_ok = gi_tj.initDecompress && gi_tj.initCompress && gi_tj.decompressHeader3 && gi_tj.decompress2 &&
-                   gi_tj.compress2 && gi_tj.tjFree && gi_tj.destroy;
-    }
-    static int grav_jpeg_ready(void) { pthread_once(&gi_tj_once, gi_tj_load); return gi_tj_ok; }
+    static const GravDynSym gi_tj_syms[] = {
+        GRAV_DYN_SYM(0, gi_tj.initDecompress, "tjInitDecompress"),
+        GRAV_DYN_SYM(0, gi_tj.initCompress, "tjInitCompress"),
+        GRAV_DYN_SYM(0, gi_tj.decompressHeader3, "tjDecompressHeader3"),
+        GRAV_DYN_SYM(0, gi_tj.decompress2, "tjDecompress2"), GRAV_DYN_SYM(0, gi_tj.compress2, "tjCompress2"),
+        GRAV_DYN_SYM(0, gi_tj.tjFree, "tjFree"), GRAV_DYN_SYM(0, gi_tj.destroy, "tjDestroy"),
+        GRAV_DYN_OPTIONAL(0, gi_tj.errorStr2, "tjGetErrorStr2"),
+    };
+    static GravDynTable gi_tj_lib = {
+        .file = { { { "libturbojpeg.so.0", "libturbojpeg.so", "libturbojpeg.0.dylib", "libturbojpeg.dylib",
+                      "/opt/homebrew/lib/libturbojpeg.dylib", "/usr/local/lib/libturbojpeg.dylib" } } },
+        .syms = gi_tj_syms, .count = GRAV_DYN_COUNT(gi_tj_syms),
+    };
+    static int grav_jpeg_ready(void) { return grav_dyn_ready(&gi_tj_lib); }
     static unsigned char* grav_jpeg_decode(const unsigned char* d, long long n, long long maxPixels, int* W, int* H, int* CH, const char** err) {
         if (!grav_jpeg_ready()) { *err = "JPEG needs libturbojpeg (Debian/Ubuntu: libturbojpeg0), which could not be loaded"; return NULL; }
         void* tj = gi_tj.initDecompress();

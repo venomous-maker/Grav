@@ -25,12 +25,11 @@ import "../collections/array.grav"
 import "bytes.grav"
 import "encoding.grav"
 import "json.grav"
+import "../sys/dynlib.grav"
 
 namespace std.data {
 
     %{
-    #include <dlfcn.h>
-    #include <pthread.h>
     #include <stdint.h>
     #include <stdio.h>
     #include <stdlib.h>
@@ -89,46 +88,38 @@ namespace std.data {
         int (*BN_bn2binpad)(const void*, unsigned char*, int);
         void (*BN_free)(void*);
     } grav_cr;
-    static int grav_cr_ok = 0;
-    static pthread_once_t grav_cr_once = PTHREAD_ONCE_INIT;
     enum { GRAV_PKEY_RSA = 6, GRAV_PKEY_EC = 408, GRAV_PKEY_ED25519 = 1087 };
 
-    static void grav_cr_load(void) {
-        static const char* const names[] = { "libcrypto.so.3", "libcrypto.so", "libcrypto.3.dylib", "libcrypto.dylib",
-                                             "libcrypto.so.1.1", 0 };
-        void* h = 0;
-        for (int i = 0; names[i] && !h; i++) h = dlopen(names[i], RTLD_NOW | RTLD_GLOBAL);
-        if (!h) return;
-        int missing = 0;
-    #define GRAV_CR_FN(name) do { *(void**)(&grav_cr.name) = dlsym(h, #name); if (!grav_cr.name) missing++; } while (0)
-    #define GRAV_CR_OPT(name) *(void**)(&grav_cr.name) = dlsym(h, #name)
-        GRAV_CR_FN(EVP_MD_CTX_new); GRAV_CR_FN(EVP_MD_CTX_free); GRAV_CR_FN(EVP_DigestInit_ex);
-        GRAV_CR_FN(EVP_DigestUpdate); GRAV_CR_FN(EVP_DigestFinal_ex); GRAV_CR_FN(EVP_sha1); GRAV_CR_FN(EVP_sha256);
-        GRAV_CR_FN(EVP_sha384); GRAV_CR_FN(EVP_sha512); GRAV_CR_FN(HMAC); GRAV_CR_FN(RAND_bytes);
-        GRAV_CR_FN(EVP_CIPHER_CTX_new); GRAV_CR_FN(EVP_CIPHER_CTX_free); GRAV_CR_FN(EVP_aes_128_gcm);
-        GRAV_CR_FN(EVP_aes_256_gcm); GRAV_CR_FN(EVP_EncryptInit_ex); GRAV_CR_FN(EVP_EncryptUpdate);
-        GRAV_CR_FN(EVP_EncryptFinal_ex); GRAV_CR_FN(EVP_DecryptInit_ex); GRAV_CR_FN(EVP_DecryptUpdate);
-        GRAV_CR_FN(EVP_DecryptFinal_ex); GRAV_CR_FN(EVP_CIPHER_CTX_ctrl); GRAV_CR_FN(BIO_new_mem_buf);
-        GRAV_CR_FN(BIO_new); GRAV_CR_FN(BIO_s_mem); GRAV_CR_FN(BIO_ctrl); GRAV_CR_FN(BIO_free);
-        GRAV_CR_FN(PEM_read_bio_PrivateKey); GRAV_CR_FN(PEM_read_bio_PUBKEY); GRAV_CR_FN(PEM_write_bio_PrivateKey);
-        GRAV_CR_FN(PEM_write_bio_PUBKEY); GRAV_CR_FN(EVP_PKEY_free); GRAV_CR_FN(EVP_PKEY_up_ref);
-        GRAV_CR_FN(EVP_DigestSignInit); GRAV_CR_FN(EVP_DigestSign); GRAV_CR_FN(EVP_DigestVerifyInit);
-        GRAV_CR_FN(EVP_DigestVerify); GRAV_CR_FN(EVP_PBE_scrypt); GRAV_CR_FN(EVP_PKEY_get_raw_public_key);
-        GRAV_CR_FN(ERR_get_error); GRAV_CR_FN(ERR_error_string_n);
+    #define GRAV_CR_FN(name) GRAV_DYN_SYM(0, grav_cr.name, #name)
+    #define GRAV_CR_OPT(name) GRAV_DYN_OPTIONAL(0, grav_cr.name, #name)
+    static const GravDynSym grav_cr_syms[] = {
+        GRAV_CR_FN(EVP_MD_CTX_new), GRAV_CR_FN(EVP_MD_CTX_free), GRAV_CR_FN(EVP_DigestInit_ex),
+        GRAV_CR_FN(EVP_DigestUpdate), GRAV_CR_FN(EVP_DigestFinal_ex), GRAV_CR_FN(EVP_sha1), GRAV_CR_FN(EVP_sha256),
+        GRAV_CR_FN(EVP_sha384), GRAV_CR_FN(EVP_sha512), GRAV_CR_FN(HMAC), GRAV_CR_FN(RAND_bytes),
+        GRAV_CR_FN(EVP_CIPHER_CTX_new), GRAV_CR_FN(EVP_CIPHER_CTX_free), GRAV_CR_FN(EVP_aes_128_gcm),
+        GRAV_CR_FN(EVP_aes_256_gcm), GRAV_CR_FN(EVP_EncryptInit_ex), GRAV_CR_FN(EVP_EncryptUpdate),
+        GRAV_CR_FN(EVP_EncryptFinal_ex), GRAV_CR_FN(EVP_DecryptInit_ex), GRAV_CR_FN(EVP_DecryptUpdate),
+        GRAV_CR_FN(EVP_DecryptFinal_ex), GRAV_CR_FN(EVP_CIPHER_CTX_ctrl), GRAV_CR_FN(BIO_new_mem_buf),
+        GRAV_CR_FN(BIO_new), GRAV_CR_FN(BIO_s_mem), GRAV_CR_FN(BIO_ctrl), GRAV_CR_FN(BIO_free),
+        GRAV_CR_FN(PEM_read_bio_PrivateKey), GRAV_CR_FN(PEM_read_bio_PUBKEY), GRAV_CR_FN(PEM_write_bio_PrivateKey),
+        GRAV_CR_FN(PEM_write_bio_PUBKEY), GRAV_CR_FN(EVP_PKEY_free), GRAV_CR_FN(EVP_PKEY_up_ref),
+        GRAV_CR_FN(EVP_DigestSignInit), GRAV_CR_FN(EVP_DigestSign), GRAV_CR_FN(EVP_DigestVerifyInit),
+        GRAV_CR_FN(EVP_DigestVerify), GRAV_CR_FN(EVP_PBE_scrypt), GRAV_CR_FN(EVP_PKEY_get_raw_public_key),
+        GRAV_CR_FN(ERR_get_error), GRAV_CR_FN(ERR_error_string_n),
         /* (renamed in OpenSSL 3: get_base_id / get_bits) */
-        *(void**)(&grav_cr.EVP_PKEY_base_id) = dlsym(h, "EVP_PKEY_get_base_id");
-        if (!grav_cr.EVP_PKEY_base_id) *(void**)(&grav_cr.EVP_PKEY_base_id) = dlsym(h, "EVP_PKEY_base_id");
-        *(void**)(&grav_cr.EVP_PKEY_bits) = dlsym(h, "EVP_PKEY_get_bits");
-        if (!grav_cr.EVP_PKEY_bits) *(void**)(&grav_cr.EVP_PKEY_bits) = dlsym(h, "EVP_PKEY_bits");
-        if (!grav_cr.EVP_PKEY_base_id || !grav_cr.EVP_PKEY_bits) missing++;
-        GRAV_CR_OPT(EVP_PKEY_Q_keygen); GRAV_CR_OPT(EVP_PKEY_get_bn_param); GRAV_CR_OPT(EVP_PKEY_get_utf8_string_param);
-        GRAV_CR_OPT(BN_num_bits); GRAV_CR_OPT(BN_bn2binpad); GRAV_CR_OPT(BN_free);
-        GRAV_CR_OPT(PKCS5_PBKDF2_HMAC);
+        GRAV_DYN_EITHER(0, grav_cr.EVP_PKEY_base_id, "EVP_PKEY_get_base_id", "EVP_PKEY_base_id"),
+        GRAV_DYN_EITHER(0, grav_cr.EVP_PKEY_bits, "EVP_PKEY_get_bits", "EVP_PKEY_bits"),
+        GRAV_CR_OPT(EVP_PKEY_Q_keygen), GRAV_CR_OPT(EVP_PKEY_get_bn_param),
+        GRAV_CR_OPT(EVP_PKEY_get_utf8_string_param), GRAV_CR_OPT(BN_num_bits), GRAV_CR_OPT(BN_bn2binpad),
+        GRAV_CR_OPT(BN_free), GRAV_CR_OPT(PKCS5_PBKDF2_HMAC),
+    };
     #undef GRAV_CR_FN
     #undef GRAV_CR_OPT
-        grav_cr_ok = missing == 0;
-    }
-    static int grav_cr_ready(void) { pthread_once(&grav_cr_once, grav_cr_load); return grav_cr_ok; }
+    static GravDynTable grav_cr_lib = {
+        .file = { { { "libcrypto.so.3", "libcrypto.so", "libcrypto.3.dylib", "libcrypto.dylib", "libcrypto.so.1.1" }, 1 } },
+        .syms = grav_cr_syms, .count = GRAV_DYN_COUNT(grav_cr_syms),
+    };
+    static int grav_cr_ready(void) { return grav_dyn_ready(&grav_cr_lib); }
     static int grav_cr_v3(void) { return grav_cr_ready() && grav_cr.EVP_PKEY_Q_keygen && grav_cr.EVP_PKEY_get_bn_param &&
                                          grav_cr.BN_bn2binpad && grav_cr.BN_num_bits && grav_cr.BN_free; }
 
