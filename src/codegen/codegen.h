@@ -399,9 +399,19 @@ private:
     std::string methodCall(const std::string &obj, const TypeRef &recv,
                            const std::string &method, const std::string &args,
                            bool nullSafe = false) const;
-    // Converted argument list (no receiver) for a call to `method` of `recvFq`.
-    std::string methodArgs(const std::vector<ExprPtr> &args,
-                           const std::vector<TypeRef> &params, bool borrowed = false) const;
+    // The converted argument list ("" or "a, b", no receiver) of a call to something
+    // taking `params`. With `variadic`, the last one is the element type of the
+    // trailing arguments: they become a count and an element pointer (a compound
+    // literal on the caller's stack, null when there are none, or with `spread` the
+    // elements of the array given last). `borrowed`: a call that can release
+    // nothing, so what it is given needs no holding.
+    std::string argList(const std::vector<ExprPtr> &args, const std::vector<TypeRef> &params,
+                        bool variadic, bool spread, bool borrowed = false) const;
+    // The same for the constructor a `new` or `super(...)` chose (null: it has none).
+    std::string ctorArgs(const std::vector<ExprPtr> &args, const ConstructorDecl *ctor, bool spread) const;
+    const ConstructorDecl *chosenCtor(const NewExpr &e) const;
+    // The C types a callable's parameters have: a variadic one is an int and a pointer.
+    std::vector<std::string> cParamTypes(const std::vector<TypeRef> &params, bool variadic) const;
     mutable std::map<std::string, std::string> thunks_; // name -> definition
     std::string rfDefs_; // reflection's method callers and constructors (they use the thunks)
     mutable std::set<std::string> enumNameFns_;          // enums needing a name table
@@ -433,7 +443,7 @@ private:
     void collectHoists(const Expr *e, std::vector<const Expr *> &out) const;
     void endTemps(const std::vector<std::string> &temps);
     void orderOperands(const std::vector<const Expr *> &ops, std::vector<const Expr *> &out,
-                       bool hoistLast = true) const;
+                       bool hoistLast = true, bool spread = false) const;
     std::string hoistValue(const Expr &h) const;
     // Chain pieces in source order; when 2+ can run code they are hoisted in order.
     void orderChain(const Expr &chain, std::vector<const Expr *> &out) const;
@@ -478,13 +488,6 @@ private:
     // Emits an expression, adding a C pointer cast when the value flows into a
     // named (class/interface) slot of a different static type (upcasts).
     std::string emitAs(const Expr &expr, const TypeRef &target) const;
-    void emitArgs(std::string &out, const CallExpr &call,
-                  const std::vector<TypeRef> &params, bool leadingSelf,
-                  const std::string &self, bool borrowed = false) const;
-    // Emits args for a variadic call: fixed args, then the trailing count and an
-    // element-pointer (a C compound literal, or null when there are none).
-    void emitVariadicArgs(std::string &out, const CallExpr &call,
-                          const std::vector<TypeRef> &params) const;
     static std::string escapeC(const std::string &s);
     // Moves `#include`/`#pragma` lines from an inline-C block to file scope
     // (`hoisted_`) and returns the remaining code for in-place emission.

@@ -193,12 +193,8 @@ void CodeGen::emitStmt(const Stmt &stmt) {
                 cur_->append(stringDefaults(stor + "." + memberCName(f.name), f.type));
             line(cTy(t) + (vol ? " volatile " : " ") + s->name + " = &" + stor + ";");
             if (hasInit) {
-                std::vector<TypeRef> params;
-                for (const auto &p : ci->ctors[ne->ctorIndex]->params) params.push_back(p.type);
-                std::string args;
-                for (size_t i = 0; i < ne->args.size(); ++i)
-                    args += ", " + ((i < params.size()) ? emitStable(*ne->args[i], params[i])
-                                                         : emitExpr(*ne->args[i]));
+                std::string args = ctorArgs(ne->args, chosenCtor(*ne), ne->spreadLast);
+                if (!args.empty()) args = ", " + args;
                 // A throwing constructor releases the fields it set (no free).
                 if (stkDispose) line("grav_uw_push((void*)&" + s->name + ", grav_uw_stack_unbuilt);");
                 line(ctorInitCName(fq, ne->ctorIndex) + "(&" + stor + args + ");");

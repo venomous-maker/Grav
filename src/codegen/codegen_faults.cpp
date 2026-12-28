@@ -172,7 +172,7 @@ void CodeGen::emitFaultRaisers() {
     auto raise = [&](const std::string &fq) -> std::string {
         const ClassInfo *ci = reg_->cls(fq);
         if (!ci || ci->ctors.empty() || ci->ctors[0]->params.size() != 1 ||
-            ci->ctors[0]->params[0].type.kind != TypeRef::Kind::String)
+            ci->ctors[0]->params[0].variadic || ci->ctors[0]->params[0].type.kind != TypeRef::Kind::String)
             return "";
         std::string S = structName(fq);
         std::string describe = emitDescribe("e", TypeRef::named(fq));

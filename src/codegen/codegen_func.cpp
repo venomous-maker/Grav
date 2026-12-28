@@ -81,8 +81,12 @@ std::string CodeGen::accessorSig(const std::string &classFq,
     if (m.accessor == AccessorKind::Setter)
         sig += ", " + cTy(m.paramTypes[0]) + " value";
     else if (m.accessor == AccessorKind::Delegate)
-        for (size_t i = 0; i < m.paramTypes.size(); ++i)
-            sig += ", " + cTy(m.paramTypes[i]) + " " + safeLocalName(m.paramNames[i]);
+        for (size_t i = 0; i < m.paramTypes.size(); ++i) {
+            bool rest = m.isVariadic && i + 1 == m.paramTypes.size();
+            std::string n = safeLocalName(m.paramNames[i]);
+            if (rest) sig += ", int " + n + "__n";
+            sig += ", " + cTy(m.paramTypes[i]) + (rest ? "* " : " ") + n;
+        }
     return sig + ")";
 }
 
@@ -118,7 +122,11 @@ void CodeGen::emitAccessorBody(const std::string &classFq, const MethodInfo &m) 
         if (reg_->isClass(slotOwner) && !reg_->isOverridden(slotOwner, m.name))
             disp = methodCName(reg_->findMethodImpl(slotOwner, m.name), m.name);
         std::string args = "(" + structName(slotOwner) + "*)(" + obj + ")";
-        for (const auto &p : m.paramNames) args += ", " + safeLocalName(p);
+        for (size_t i = 0; i < m.paramNames.size(); ++i) {
+            std::string n = safeLocalName(m.paramNames[i]);
+            if (m.isVariadic && i + 1 == m.paramNames.size()) args += ", " + n + "__n";
+            args += ", " + n;
+        }
         defs_ += (m.returnType.isVoid() ? "    " : "    return ") + disp + "(" + args + ");\n";
     }
     defs_ += "}\n\n";
@@ -271,7 +279,7 @@ void CodeGen::emitConstructorAt(const ClassDecl &cls, const ConstructorDecl *cto
         // A constructor that throws frees the half-built object (see grav_uw_unbuilt).
         defs_ += "    grav_uw_push((void*)&self, grav_uw_unbuilt);\n";
         defs_ += "    " + ctorInitCName(cls.fqName, idx) + "(self";
-        for (const auto &p : params) defs_ += ", " + p.name;
+        for (const auto &p : params) defs_ += (p.variadic ? ", " + p.name + "__n, " : ", ") + p.name;
         defs_ += ");\n";
         defs_ += "    grav_uw_top--;\n";
     }

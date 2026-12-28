@@ -532,7 +532,7 @@ std::string CodeGen::slotFnType(const VTableSlot &slot) const {
     std::string ret = mi ? cTy(mi->returnType) : "void";
     std::string params = structName(slot.slotOwner) + "*";
     if (mi) {
-        for (const auto &pt : mi->paramTypes) params += ", " + cTy(pt);
+        for (const auto &ct : cParamTypes(mi->paramTypes, mi->isVariadic)) params += ", " + ct;
     }
     return ret + " (*)(" + params + ")";
 }
@@ -1055,9 +1055,10 @@ std::string CodeGen::emitReflection(const std::string &fq) {
                    "    (void)a;\n" + body + "    return 0;\n}\n";
         return fname;
     };
-    auto typeList = [&](const std::vector<TypeRef> &ps) {
+    auto typeList = [&](const std::vector<TypeRef> &ps, bool variadic = false) {
         std::string out;
-        for (const auto &p : ps) out += (out.empty() ? "" : ", ") + typeRefName(p);
+        for (size_t i = 0; i < ps.size(); ++i)
+            out += std::string(i ? ", " : "") + (variadic && i + 1 == ps.size() ? "..." : "") + typeRefName(ps[i]);
         return "\"" + escapeC(out) + "\"";
     };
     // Methods as written (not the copies the compiler makes: `find$User`, `map$int`).
@@ -1073,10 +1074,11 @@ std::string CodeGen::emitReflection(const std::string &fq) {
         size_t np = 0;
         if (mi) {
             np = mi->paramTypes.size();
-            params = typeList(mi->paramTypes);
+            params = typeList(mi->paramTypes, mi->isVariadic);
             if (!mi->returnType.isVoid()) result = typeList({mi->returnType});
             std::string fname = m + "__rc" + std::to_string(counter++);
-            if (mi->isStatic) {
+            if (mi->isVariadic) { // listed, but reflection cannot call it (canInvoke() is false)
+            } else if (mi->isStatic) {
                 std::string direct = methodCName(fq, md.name);
                 fn = caller(fname, "    (void)self_;\n", mi->paramTypes, mi->returnType,
                             [&](const std::string &args) { return direct + "(" + args + ")"; });
@@ -1157,7 +1159,7 @@ void CodeGen::emitInterfaceTables() {
         vtableTypes_ += "typedef struct " + itabType(id->fqName) + " {\n";
         for (const auto &m : ii->methods) {
             std::string params = "void*";
-            for (const auto &pt : m.paramTypes) params += ", " + cTy(pt);
+            for (const auto &ct : cParamTypes(m.paramTypes, m.isVariadic)) params += ", " + ct;
             vtableTypes_ += "    " + cTy(m.returnType) + " (*" + memberCName(m.name) + ")(" +
                             params + ");\n";
         }
@@ -1183,7 +1185,7 @@ void CodeGen::emitInterfaceTables() {
                 if (mname.empty()) mname = m.name;
                 std::string impl = reg_->findMethodImpl(c->fqName, mname);
                 std::string sig = cTy(m.returnType) + " (*)(void*";
-                for (const auto &pt : m.paramTypes) sig += ", " + cTy(pt);
+                for (const auto &ct : cParamTypes(m.paramTypes, m.isVariadic)) sig += ", " + ct;
                 sig += ")";
                 const MethodInfo *have = impl.empty() ? nullptr : reg_->findMethod(c->fqName, mname);
                 if (impl.empty()) {
@@ -1194,9 +1196,10 @@ void CodeGen::emitInterfaceTables() {
                     // makes the interface value (the same object, with its table).
                     std::string thunk = mangle(c->fqName) + "__ithunk__" + mangle(ifq) + "__" + memberCName(m.name);
                     std::string params = "void* self", args = "(" + structName(impl) + "*)self";
-                    for (size_t i = 0; i < m.paramTypes.size(); ++i) {
-                        params += ", " + cTy(m.paramTypes[i]) + " a" + std::to_string(i);
-                        args += ", a" + std::to_string(i);
+                    size_t n = 0;
+                    for (const auto &ct : cParamTypes(m.paramTypes, m.isVariadic)) {
+                        params += ", " + ct + " a" + std::to_string(n);
+                        args += ", a" + std::to_string(n++);
                     }
                     std::string head = "static " + cTy(m.returnType) + " " + thunk + "(" + params + ")";
                     vtables_ = head + ";\n" + vtables_;
