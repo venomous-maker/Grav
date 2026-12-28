@@ -34,6 +34,7 @@ namespace std.net {
     #include <netinet/in.h>
     #include <netinet/tcp.h>
     #include <poll.h>
+    #include <pthread.h>
     #include <signal.h>
     #include <stdio.h>
     #include <stdlib.h>
@@ -78,13 +79,71 @@ namespace std.net {
         struct {                                              /* how far an HTTP server has looked into the request at stream offset `at` */
             long long at, clen, total; int off, phase, lines, chunked, expect, trailers;
         } rdy;
+        /* One thread may read while another writes, and any may close (lib/net/tls.grav):
+           TLS calls on the session take tlsMu, one at a time (OpenSSL allows no more), and
+           never wait while holding it; writes are one at a time (tlsWriteMu), as a write
+           OpenSSL could not finish must be retried before any other. */
+        pthread_mutex_t tlsMu, tlsWriteMu;
+        int tlsFlowing;                                       /* the last TLS read found input waiting */
+        int rcvMs, sndMs;                                     /* SO_RCVTIMEO / SO_SNDTIMEO as set (0 none; -1 not known) */
+        int users;                                            /* threads inside a read or a write (atomic) */
+        int closing;                                          /* close() has begun (atomic) */
+        int fdClosed;                                         /* the descriptor is closed (atomic: once) */
     } GravSock;
+    /* Whether the connection's reads and writes go through TLS: set by the handshake
+       and never cleared (a closed session fails them; they never fall back to the
+       socket itself, which would send in the clear). */
+    #define GRAV_SOCK_TLS(s) ((s)->tlsRead != 0)
+    /* Set while this thread reads only what has arrived (grav_sock_fill_now): a TLS
+       read then returns EAGAIN instead of waiting. Per thread: another thread reading
+       the same connection still waits. */
+    static __thread int grav_tls_nowait;
 
     static GravSock* grav_sock_new(int fd) {
         GravSock* s = (GravSock*)calloc(1, sizeof(GravSock));
         if (!s) abort();
         s->fd = fd;
+        s->rcvMs = -1; s->sndMs = -1;
+        pthread_mutex_init(&s->tlsMu, 0);
+        pthread_mutex_init(&s->tlsWriteMu, 0);
         return s;
+    }
+    static void grav_sock_free(GravSock* s) {
+        pthread_mutex_destroy(&s->tlsMu);
+        pthread_mutex_destroy(&s->tlsWriteMu);
+        free(s->buf);
+        free(s);
+    }
+    /* Closes the descriptor, once. */
+    static void grav_sock_close_fd(GravSock* s) {
+        if (__atomic_exchange_n(&s->fdClosed, 1, __ATOMIC_SEQ_CST) == 0) close(s->fd);
+    }
+    /* Around a read or a write, which another thread's close() must not pull the
+       descriptor from under (its number could be another file's a moment later): the
+       last thread out closes it. 0 when the connection is closing (errno EBADF). */
+    static int grav_sock_enter(GravSock* s) {
+        __atomic_add_fetch(&s->users, 1, __ATOMIC_SEQ_CST);
+        if (__atomic_load_n(&s->closing, __ATOMIC_SEQ_CST)) {
+            if (__atomic_sub_fetch(&s->users, 1, __ATOMIC_SEQ_CST) == 0) grav_sock_close_fd(s);
+            errno = EBADF;
+            return 0;
+        }
+        return 1;
+    }
+    static void grav_sock_leave(GravSock* s) {
+        int e = errno;
+        if (__atomic_sub_fetch(&s->users, 1, __ATOMIC_SEQ_CST) == 0 && __atomic_load_n(&s->closing, __ATOMIC_SEQ_CST))
+            grav_sock_close_fd(s);
+        errno = e;
+    }
+    /* close(): a read or write under way on another thread is woken (shutdown) and
+       closes the descriptor as it leaves; otherwise it is closed now. */
+    static void grav_sock_close(GravSock* s) {
+        __atomic_add_fetch(&s->users, 1, __ATOMIC_SEQ_CST);     /* (itself: close_notify goes out on the descriptor) */
+        __atomic_store_n(&s->closing, 1, __ATOMIC_SEQ_CST);
+        if (s->tlsClose) s->tlsClose(s);                         /* close_notify, then free the session (under its lock) */
+        if (__atomic_load_n(&s->users, __ATOMIC_SEQ_CST) > 1) shutdown(s->fd, SHUT_RDWR);
+        grav_sock_leave(s);                                      /* the last one out closes the descriptor */
     }
     static const char* grav_net_errstr(int e) {
         const char* m = strerror(e);
@@ -108,8 +167,10 @@ namespace std.net {
     }
     /* The pending TLS failure reason ("" if none), cleared. */
     static const char* grav_net_take_err(GravSock* s) {
+        pthread_mutex_lock(&s->tlsMu);                        /* (TLS failures write it under the session's lock) */
         const char* m = grav_net_copy(s->err);
         s->err[0] = 0;
+        pthread_mutex_unlock(&s->tlsMu);
         return m;
     }
     static void grav_net_init(void) {
@@ -258,12 +319,18 @@ namespace std.net {
         do { r = poll(&p, 1, 0); } while (r < 0 && errno == EINTR);
         return r == 0;
     }
-    static void grav_sock_timeout(int fd, int ms) {
+    /* How long one of the socket's reads (SO_RCVTIMEO) or writes (SO_SNDTIMEO) waits,
+       0 for ever; kept on the socket too, so a TLS wait needs no getsockopt. */
+    static void grav_sock_set_wait(GravSock* s, int which, int ms) {
         struct timeval tv;
         tv.tv_sec = ms > 0 ? ms / 1000 : 0;
         tv.tv_usec = ms > 0 ? (ms % 1000) * 1000 : 0;
-        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
-        setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+        setsockopt(s->fd, SOL_SOCKET, which, &tv, sizeof tv);
+        __atomic_store_n(which == SO_RCVTIMEO ? &s->rcvMs : &s->sndMs, ms > 0 ? ms : 0, __ATOMIC_RELAXED);
+    }
+    static void grav_sock_timeout(GravSock* s, int ms) {
+        grav_sock_set_wait(s, SO_RCVTIMEO, ms);
+        grav_sock_set_wait(s, SO_SNDTIMEO, ms);
     }
     /* With a context: whether it has ended (marking how: a deadline as a timeout). */
     static int grav_sock_ctx_ended(GravSock* s) {
@@ -280,7 +347,7 @@ namespace std.net {
         if (left > 0) {
             int ms = left > 2000000000LL ? 2000000000 : (int)left;
             if (s->ioTimeout > 0 && s->ioTimeout < ms) ms = s->ioTimeout;
-            grav_sock_timeout(s->fd, ms);
+            grav_sock_timeout(s, ms);
         }
         return 0;
     }
@@ -307,11 +374,14 @@ namespace std.net {
     static int grav_sock_fill(GravSock* s) {
         grav_sock_room(s);
         if (s->ctx && grav_sock_ctx_before(s)) return -1;
+        if (!grav_sock_enter(s)) return -1;
         ssize_t n;
-        if (s->tls) n = s->tlsRead(s, s->buf + s->len, s->cap - s->len);
+        if (GRAV_SOCK_TLS(s)) n = s->tlsRead(s, s->buf + s->len, s->cap - s->len);
         else { grav_blocking_enter(); do { n = recv(s->fd, s->buf + s->len, (size_t)(s->cap - s->len), 0); } while (n < 0 && errno == EINTR); grav_blocking_leave(); }
+        grav_sock_leave(s);
         if (n > 0) { s->len += (int)n; return 1; }
         if (s->ctx && grav_sock_ctx_ended(s)) return -1;    /* (cancel shuts the socket down: not its end) */
+        if (n <= 0 && __atomic_load_n(&s->closing, __ATOMIC_SEQ_CST)) { errno = EBADF; return -1; }   /* close() on another thread */
         if (n == 0) { s->eof = 1; return 0; }
         if (errno == EAGAIN || errno == EWOULDBLOCK) s->timedOut = 1;
         return -1;
@@ -346,17 +416,18 @@ namespace std.net {
     /* Buffers what has already arrived, without waiting, until `limit` bytes are
        buffered: 1 while the connection is open, 0 at its end, -1 on an error. */
     static int grav_sock_fill_now(GravSock* s, long long limit) {
-        int flags = -1, r = 1;
-        if (s->tls) { flags = fcntl(s->fd, F_GETFL, 0); fcntl(s->fd, F_SETFL, flags | O_NONBLOCK); }
+        int r = 1;
+        if (!grav_sock_enter(s)) return -1;
+        grav_tls_nowait = 1;                                  /* (a TLS socket never blocks: see grav_tls_attach) */
         while (s->len - s->pos < limit) {
             grav_sock_room(s);
             int room = s->cap - s->len;
             ssize_t n;
-            if (s->tls) n = s->tlsRead(s, s->buf + s->len, room);
+            if (GRAV_SOCK_TLS(s)) n = s->tlsRead(s, s->buf + s->len, room);
             else do { n = recv(s->fd, s->buf + s->len, (size_t)room, MSG_DONTWAIT); } while (n < 0 && errno == EINTR);
             if (n > 0) {
                 s->len += (int)n;
-                if (!s->tls && n < room) break;               /* drained (TLS reads a record at a time) */
+                if (!GRAV_SOCK_TLS(s) && n < room) break;               /* drained (TLS reads a record at a time) */
                 continue;
             }
             if (n == 0) { s->eof = 1; r = 0; break; }
@@ -364,33 +435,45 @@ namespace std.net {
             r = -1;
             break;
         }
-        if (flags != -1) fcntl(s->fd, F_SETFL, flags);
+        grav_tls_nowait = 0;
+        grav_sock_leave(s);
         return r;
     }
     /* Writes what the socket takes now, without waiting: the bytes written (maybe
        fewer than n), or -1 on an error. TLS connections write everything. */
     static int grav_sock_write(GravSock* s, const char* p, long long n);
     static long long grav_sock_write_now(GravSock* s, const char* p, long long n) {
-        if (s->tls) return grav_sock_write(s, p, n) == 0 ? n : -1;
+        if (GRAV_SOCK_TLS(s)) return grav_sock_write(s, p, n) == 0 ? n : -1;
+        if (!grav_sock_enter(s)) return -1;
         long long done = 0;
         while (done < n) {
             ssize_t w = send(s->fd, p + done, (size_t)(n - done), MSG_NOSIGNAL | MSG_DONTWAIT);
             if (w < 0) {
                 if (errno == EINTR) continue;
                 if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+                grav_sock_leave(s);
                 return -1;
             }
             done += w;
         }
+        grav_sock_leave(s);
         return done;
     }
     /* Write everything; 0 on success, else errno. */
+    static int grav_sock_write_in(GravSock* s, const char* p, long long n);
     static int grav_sock_write(GravSock* s, const char* p, long long n) {
         if (s->ctx && n > 0 && grav_sock_ctx_before(s)) return errno;
+        if (!grav_sock_enter(s)) return EBADF;
+        int r = grav_sock_write_in(s, p, n);
+        grav_sock_leave(s);
+        return r;
+    }
+    static int grav_sock_write_in(GravSock* s, const char* p, long long n) {
         while (n > 0) {
             ssize_t w;
-            if (s->tls) {
-                w = s->tlsWrite(s, p, n > (1 << 30) ? (1 << 30) : (int)n);
+            if (GRAV_SOCK_TLS(s)) {
+                /* (a record at a time: a reader on another thread gets the session between them) */
+                w = s->tlsWrite(s, p, n > 16384 ? 16384 : (int)n);
                 if (w < 0 && s->ctx && grav_sock_ctx_ended(s)) return errno;
                 if (w < 0) return errno ? errno : EPROTO;
                 p += w; n -= w;
@@ -441,7 +524,8 @@ namespace std.net {
         public fn kind() -> string { return "NetError"; }
     }
 
-    // One TCP connection.
+    // One TCP connection. One thread may read while another writes, plain or TLS;
+    // two threads reading at once (or two writing) need a lock of their own.
     class TcpStream {
         private s: byte*     // GravSock*
         private peer: string
@@ -456,7 +540,7 @@ namespace std.net {
         }
         destructor() {
             self.close();
-            %{ free(((GravSock*)self->s)->buf); free(self->s); %};
+            %{ grav_sock_free((GravSock*)self->s); %};
         }
 
         // Connect to host:port (a name or an IPv4/IPv6 address).
@@ -486,6 +570,7 @@ namespace std.net {
 
         private fn fd() -> int { return %{ ((GravSock*)self->s)->fd %} as int; }
         private fn failed(what: string) {
+            if (self.isClosed()) { throw new NetError(what + " ended: the connection was closed (" + self.peer + ")"); }
             if (%{ ((GravSock*)self->s)->ctxEnded %} as bool) {
                 %{ ((GravSock*)self->s)->ctxEnded = 0; %};
                 let why = self.ctx != null ? self.ctx.reason() : "cancelled";
@@ -500,7 +585,7 @@ namespace std.net {
             throw new NetError(what + " failed: " + why + " (" + self.peer + ")");
         }
         private fn ensureOpen() {
-            if (self.closed) { throw new NetError("the connection to " + self.peer + " is closed"); }
+            if (self.isClosed()) { throw new NetError("the connection to " + self.peer + " is closed"); }
         }
 
         // ── writing ────────────────────────────────────────────────────────────
@@ -620,13 +705,13 @@ namespace std.net {
 
         // ── options ────────────────────────────────────────────────────────────
         // Reads and writes that wait longer than `ms` throw TimeoutError (0 = never).
-        public fn setTimeoutMs(ms: int) { %{ ((GravSock*)self->s)->ioTimeout = ms > 0 ? ms : 0; grav_sock_timeout(((GravSock*)self->s)->fd, ms); %}; }
+        public fn setTimeoutMs(ms: int) { %{ ((GravSock*)self->s)->ioTimeout = ms > 0 ? ms : 0; grav_sock_timeout((GravSock*)self->s, ms); %}; }
         // Reads and writes wait no longer than `ctx`'s deadline (then TimeoutError),
         // and cancelling it ends them at once (CancelledError; the connection is
         // shut down: close it). null, or clearContext(), unbinds it.
         public fn setContext(ctx: Context) {
             self.clearContext();
-            if (ctx == null || self.closed) { return; }
+            if (ctx == null || self.isClosed()) { return; }
             self.ctx = ctx;
             let h = ctx.handle();
             %{ GravSock* gs = (GravSock*)self->s; gs->ctx = h; gs->ctxEnded = 0;
@@ -639,7 +724,7 @@ namespace std.net {
             %{ GravSock* gs = (GravSock*)self->s;
                grav_ctx_unwatch((GravCtx*)h, (GravCtxWaker*)gs->ctxWaker);
                gs->ctxWaker = 0; gs->ctx = 0; gs->ctxEnded = 0;
-               if (!self->closed) grav_sock_timeout(gs->fd, gs->ioTimeout); %};
+               if (!__atomic_load_n(&self->closed, __ATOMIC_SEQ_CST)) grav_sock_timeout(gs, gs->ioTimeout); %};
             self.ctx = null;
         }
         // Send small writes immediately (disable Nagle's algorithm).
@@ -652,7 +737,7 @@ namespace std.net {
         // from the socket rather than the name it was opened with; "" when closed.
         public fn remoteIp() -> string {
             return %{ ({ struct sockaddr_storage grav_ss; socklen_t grav_l = sizeof grav_ss; char grav_b[INET6_ADDRSTRLEN] = "";
-                if (!self->closed && getpeername(((GravSock*)self->s)->fd, (struct sockaddr*)&grav_ss, &grav_l) == 0) {
+                if (!__atomic_load_n(&self->closed, __ATOMIC_SEQ_CST) && getpeername(((GravSock*)self->s)->fd, (struct sockaddr*)&grav_ss, &grav_l) == 0) {
                     if (grav_ss.ss_family == AF_INET) inet_ntop(AF_INET, &((struct sockaddr_in*)&grav_ss)->sin_addr, grav_b, sizeof grav_b);
                     else if (grav_ss.ss_family == AF_INET6) inet_ntop(AF_INET6, &((struct sockaddr_in6*)&grav_ss)->sin6_addr, grav_b, sizeof grav_b);
                 }
@@ -664,19 +749,24 @@ namespace std.net {
         // close_notify first, so the peer sees a clean end rather than a cut one.
         public fn shutdownWrite() {
             %{ GravSock* gs = (GravSock*)self->s;
-               if (gs->tls && gs->tlsEndWrite) gs->tlsEndWrite(gs);
+               if (gs->tlsEndWrite) gs->tlsEndWrite(gs);          /* (checks the session under its lock) */
                shutdown(gs->fd, SHUT_WR); %};
         }
-        // Closes the connection (a second close does nothing).
+        // Closes the connection (a second close does nothing). A thread waiting to read
+        // or write on it wakes with a NetError.
         public fn close() {
-            if (self.closed) { return; }
-            self.clearContext();           // (before the descriptor can be reused)
-            self.closed = true;
-            %{
-                GravSock* gs = (GravSock*)self->s;
-                if (gs->tls || gs->tlsAccepting) gs->tlsClose(gs);   /* close_notify, then free the session */
-                close(gs->fd);
-            %};
+            // (once, even when two threads close it at the same time; reads of `closed` on
+            // other threads are atomic too)
+            if (%{ __atomic_exchange_n(&self->closed, 1, __ATOMIC_SEQ_CST) %} as int == 1) { return; }
+            // A context stops watching the descriptor (it could be another file's once
+            // closed), but stays bound: a read on another thread may still look at it.
+            if (self.ctx != null) {
+                let h = self.ctx.handle();
+                %{ GravSock* gs = (GravSock*)self->s;
+                   grav_ctx_unwatch((GravCtx*)h, (GravCtxWaker*)gs->ctxWaker);
+                   gs->ctxWaker = 0; %};
+            }
+            %{ grav_sock_close((GravSock*)self->s); %};   /* (safe while another thread reads or writes) */
         }
         // The connection's internal state, for lib/net code (TLS).
         public fn handle() -> byte* { return self.s; }
@@ -686,12 +776,12 @@ namespace std.net {
         // waiting (bytes in the buffer, or decrypted TLS data).
         public fn hasBufferedInput() -> bool {
             return %{ ((GravSock*)self->s)->len > ((GravSock*)self->s)->pos ||
-                      (((GravSock*)self->s)->tls && ((GravSock*)self->s)->tlsPending((GravSock*)self->s) > 0) %} as bool;
+                      (GRAV_SOCK_TLS((GravSock*)self->s) && ((GravSock*)self->s)->tlsPending((GravSock*)self->s) > 0) %} as bool;
         }
         // Whether the connection is open with nothing to read: one kept for later that
         // the other side has closed (or written to unasked) is not. Does not wait.
         public fn isIdle() -> bool {
-            if (self.closed || self.hasBufferedInput()) { return false; }
+            if (self.isClosed() || self.hasBufferedInput()) { return false; }
             return %{ !((GravSock*)self->s)->eof && grav_sock_quiet(((GravSock*)self->s)->fd) %} as bool;
         }
         // Reads whatever has already arrived, without waiting, into the buffer the
@@ -715,13 +805,13 @@ namespace std.net {
         // connections calls it as each goes quiet.
         public fn shedBuffer() { %{ grav_sock_shed((GravSock*)self->s); %}; }
         // Whether the connection is encrypted with TLS (see lib/net/tls.grav).
-        public fn isTls() -> bool { return %{ ((GravSock*)self->s)->tls != 0 %} as bool; }
+        public fn isTls() -> bool { return %{ GRAV_SOCK_TLS((GravSock*)self->s) %} as bool; }
         // Whether the TLS handshake resumed an earlier session (no full handshake).
         public fn tlsResumed() -> bool { return %{ ((GravSock*)self->s)->tlsResumed != 0 %} as bool; }
         // The TLS protocol in use ("TLSv1.3"), or "" for a plain connection.
         public fn tlsVersion() -> string { return %{ grav_net_copy(((GravSock*)self->s)->tlsVersion) %} as string; }
         // Whether close() was called.
-        public fn isClosed() -> bool { return self.closed; }
+        public fn isClosed() -> bool { return %{ __atomic_load_n(&self->closed, __ATOMIC_SEQ_CST) %} as bool; }
     }
 
     // A listening socket that accepts TCP connections.
