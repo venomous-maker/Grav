@@ -1,0 +1,4 @@
+gravc: tests/errors/main_async_int.grav:2:7: check error: an async 'main' returns nothing (use 'fn main() -> int' for an exit status)
+    async fn main() -> int {
+          ^
+gravc: 1 error(s); aborting

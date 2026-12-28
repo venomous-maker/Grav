@@ -1,0 +1,3 @@
+// not a variadic parameter either
+fn main(...args: string) {
+}

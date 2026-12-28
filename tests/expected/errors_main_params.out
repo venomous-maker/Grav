@@ -1,0 +1,4 @@
+gravc: tests/errors/main_params.grav:2:1: check error: 'main' takes no parameters, or one 'args: Array<string>' (the command-line arguments)
+    fn main(port: int) {
+    ^
+gravc: 1 error(s); aborting
