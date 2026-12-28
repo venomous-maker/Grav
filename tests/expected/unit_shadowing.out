@@ -1,0 +1,6 @@
+running 4 tests
+  ok    let, parameters and loops
+  ok    catch
+  ok    defer and finally see their own
+  ok    closures and inline C
+result: 4 passed, 0 failed
