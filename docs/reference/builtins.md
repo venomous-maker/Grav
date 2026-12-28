@@ -99,6 +99,8 @@ argv(i: int) -> string
 
 `argc()` counts the command-line arguments including the program name, which is
 `argv(0)`. With `grav run file.grav -- a b`, `argc()` is 3 and `argv(1)` is `"a"`.
+`fn main(args: Array<string>)` gets the same arguments as an array, without the
+program name (`args[0]` is `"a"`), as `Process.args()` does.
 
 ```grav
 fn main() {

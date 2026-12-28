@@ -37,6 +37,10 @@ test "name" { statements }
 - One variadic parameter, `...name: T`, may come last (not in `async` functions).
 - Functions may be overloaded by parameter types.
 - A non-`void` function must return on every path.
+- The program's `main` is `fn main()` or `fn main(args: Array<string>)` (the
+  command-line arguments, without the program's name), and returns nothing or an
+  `int`, the exit status. An `async` `main` returns nothing. There is one `main`,
+  and it is not generic.
 
 ### Class members
 
