@@ -409,7 +409,9 @@ WARNING: ThreadSanitizer: data race (pid=4242)
     #0 vf_bump app.grav:12
 ```
 
-Run your tests with `--race` whenever you add concurrency.
+Run your tests with `--race` whenever you add concurrency. Every report is about
+your program: the runtime's own bookkeeping (the reference counts of objects that
+threads share) is not reported.
 
 ## Guidelines
 
