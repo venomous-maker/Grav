@@ -68,7 +68,7 @@ namespace std.collections {
     /* The bit a hash stands for: its share of the range (a multiply, where a remainder
        is a slow division). A filter without a secret keeps the remainder it was made with. */
     static inline uint64_t grav_bloom_bit(uint64_t h, uint64_t nbits, int seeded) {
-    #ifdef __SIZEOF_INT128__
+    #if defined(__SIZEOF_INT128__) && !defined(GRAV_NO_INT128)     /* (GRAV_NO_INT128: test the other) */
         if (seeded) return (uint64_t)(((unsigned __int128)h * nbits) >> 64);
     #else
         if (seeded) {

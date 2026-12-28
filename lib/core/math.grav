@@ -9,10 +9,26 @@ namespace std.core {
 
     %{
     #include <math.h>
-    /* 64-bit number theory without overflow: products go through unsigned __int128. */
+    /* 64-bit number theory without overflow: products go through unsigned __int128.
+       Without one (TinyCC, used for quick debug builds; GRAV_NO_INT128 forces it, to
+       test it) a*b mod m is built by doubling, which never leaves 64 bits. */
+    #if defined(__SIZEOF_INT128__) && !defined(GRAV_NO_INT128)
     static unsigned long long grav_math_mulmod(unsigned long long a, unsigned long long b, unsigned long long m) {
         return (unsigned long long)(((unsigned __int128)a * b) % m);
     }
+    #else
+    /* a + b mod m, for a and b below m */
+    static unsigned long long grav_math_addmod(unsigned long long a, unsigned long long b, unsigned long long m) {
+        return a >= m - b ? a - (m - b) : a + b;
+    }
+    static unsigned long long grav_math_mulmod(unsigned long long a, unsigned long long b, unsigned long long m) {
+        a %= m; b %= m;
+        if ((a | b) >> 32 == 0) return a * b % m;                    /* the product fits */
+        unsigned long long r = 0;
+        while (b) { if (b & 1) r = grav_math_addmod(r, a, m); a = grav_math_addmod(a, a, m); b >>= 1; }
+        return r;
+    }
+    #endif
     static unsigned long long grav_math_powmod(unsigned long long b, unsigned long long e, unsigned long long m) {
         unsigned long long r = 1; b %= m;
         while (e) { if (e & 1) r = grav_math_mulmod(r, b, m); b = grav_math_mulmod(b, b, m); e >>= 1; }
@@ -76,8 +92,14 @@ namespace std.core {
     static long long grav_math_isqrt(long long n) {
         unsigned long long u = (unsigned long long)n;
         unsigned long long r = (unsigned long long)sqrtl((long double)u);
+    #if defined(__SIZEOF_INT128__) && !defined(GRAV_NO_INT128)
         while ((unsigned __int128)r * r > u) r--;
         while ((unsigned __int128)(r + 1) * (r + 1) <= u) r++;
+    #else
+        /* (r*r > u is r > u/r for r > 0; r stays near 2^32, so r + 1 does not overflow) */
+        while (r > 0 && r > u / r) r--;
+        while (r + 1 <= u / (r + 1)) r++;
+    #endif
         return (long long)r;
     }
     %}
