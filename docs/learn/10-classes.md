@@ -286,6 +286,10 @@ ID-1
 ID-2
 ```
 
+`static const PREFIX: string = "ID-"` (or `const PREFIX: string = "ID-"` in a
+class body) means the same as `static readonly`: a static field that cannot be
+assigned.
+
 A static field can hold any value, objects and collections included; like a
 global's, its initializer runs once at start-up when it is not a plain literal.
 Methods can be called on it directly (`Cache.items.size()`), and a lock or

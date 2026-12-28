@@ -185,6 +185,10 @@ Overloading suits functions that do the same job for different kinds of input.
 If two overloads would fit a call equally well, the compiler reports the call as
 ambiguous and lists them.
 
+Named arguments and defaults choose the same way. With
+`put(key: string, ttl: int = 0)` and `put(key: Bytes, ttl: int = 0)`, the call
+`put("k", ttl: 5)` fits both by name and count; the type of `"k"` decides.
+
 ## Any number of arguments
 
 A last parameter written `...name: T` collects any number of arguments of type
@@ -314,7 +318,9 @@ root
 
 It uses the block's variables just like a lambda does
 ([chapter 6](06-lambdas-and-closures.md)). A local function can call itself,
-but cannot have default values.
+and can have default values and be called with named arguments
+(`fn pad(s: string, width: int = 8)`, then `pad("x")` or `pad("x", width: 4)`).
+A default can use constants, globals and functions, not the block's variables.
 
 A local function can be generic. It can use the block's variables declared
 before it too. Each call passes it their values, so it cannot assign them;
