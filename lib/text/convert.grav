@@ -138,6 +138,25 @@ namespace std.text {
         static fn isInt(s: string) -> bool { return %{ grav_is_number(s, 1) %} as bool; }
         // Whether the text (spaces around allowed) is exactly one finite decimal number.
         static fn isNumber(s: string) -> bool { return %{ grav_is_number(s, 0) %} as bool; }
+        // Whether toFloat reads the text: the same as isNumber (a whole number is one too).
+        static fn isFloat(s: string) -> bool { return Format.isNumber(s); }
+        // Whether toLong reads the text: an integer that fits in a long (isInt looks at the
+        // form alone, whatever the size).
+        static fn isLong(s: string) -> bool {
+            let range = 0
+            %{ grav_parse_ll(s, &range); %}
+            return Format.isInt(s) && range == 0;
+        }
+        // Whether toUInt reads the text: an integer from 0 to 4294967295.
+        static fn isUInt(s: string) -> bool { let v = Format.toLongOr(s, -1); return v >= 0 && v <= 4294967295; }
+        // Whether toByte reads the text: an integer from 0 to 255.
+        static fn isByte(s: string) -> bool { let v = Format.toLongOr(s, -1); return v >= 0 && v <= 255; }
+        // Whether the text says yes or no: a word toBool takes for true, or "false", "0",
+        // "no", "n" or "off" (any case).
+        static fn isBool(s: string) -> bool {
+            return Format.toBool(s) || %{ (strcasecmp(s, "false") == 0 || strcmp(s, "0") == 0 || strcasecmp(s, "no") == 0 ||
+                       strcasecmp(s, "n") == 0 || strcasecmp(s, "off") == 0) %} as bool;
+        }
         // Parse, or return `fallback` unless the whole text is a valid number.
         static fn toIntOr(s: string, fallback: int) -> int {
             let v = Format.toLongOr(s, -2147483649)
@@ -153,6 +172,15 @@ namespace std.text {
         static fn toFloatOr(s: string, fallback: float) -> float {
             return %{ ({ double grav_d = 0; grav_scan_number(s, 0, &grav_d) ? grav_d : fallback; }) %} as float;
         }
+        // Parses a double, or returns `fallback` unless the text is a valid number.
+        static fn toDoubleOr(s: string, fallback: double) -> double { return Format.toFloatOr(s, fallback); }
+        // Parses a uint, or returns `fallback` unless the text is a valid uint.
+        static fn toUIntOr(s: string, fallback: uint) -> uint { return Format.isUInt(s) ? Format.toUInt(s) : fallback; }
+        // Parses a byte, or returns `fallback` unless the text is a valid byte.
+        static fn toByteOr(s: string, fallback: byte) -> byte { return Format.isByte(s) ? Format.toByte(s) : fallback; }
+        // Reads yes or no, or returns `fallback` unless the text is a word isBool knows
+        // (toBool takes any other text for false).
+        static fn toBoolOr(s: string, fallback: bool) -> bool { return Format.isBool(s) ? Format.toBool(s) : fallback; }
         // Parse in another base: Format.parseInt("ff", 16) == 255 (fallback if invalid).
         static fn parseInt(s: string, base: int, fallback: long) -> long {
             let ok = 0;
