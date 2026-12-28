@@ -14,6 +14,15 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Added
 
+- **Variadic parameters on methods and constructors.** `...name: T` may be the last
+  parameter of a static, instance, abstract, interface, trait or generic method and of a
+  constructor, and `...xs` spreads into `obj.m(...)`, `new C(...)` and `super(...)`. The
+  arguments are passed as for functions: on the stack, with no allocation. Inherited
+  constructors and `uses` forward them. An override, or a class's version of an interface
+  method, must be variadic exactly when the original is. Lambdas, `async` methods,
+  operators and properties still refuse them, each with its own message, and a variadic
+  method cannot be used as a value.
+
 - `HttpResponse.fromFile(path)`, `HttpResponse.fileBody`, `bodySize()` and `loadFile()`, the
   class `FileBody` (a file sent in 64 KB pieces), and `HttpServer.maxStaticCompressBytes`
   (8 MiB) (see Security, #174).
@@ -66,6 +75,13 @@ Packages state the compiler versions they need in `grav.toml`
   inline C.
 
 ### Changed
+
+- An overload without a variadic parameter is preferred to one with it when both fit a call
+  equally well (`f(a: int, b: int)` beside `f(...xs: int)`); such a call was ambiguous.
+- Assigning to an element of a variadic parameter is an error when the element is or holds a
+  string, object or function: the assignment released a value the caller still used.
+- `...xs` in a call to something without a variadic parameter is always an error. Methods,
+  constructors, function values and built-ins ignored the `...`.
 
 - `serveDir` streams files of any size in 64 KB pieces, and answers HEAD, 304 and Range
   without reading more than it sends; `HttpResponse.file` does the same for files over 1 MiB,
@@ -165,6 +181,15 @@ Packages state the compiler versions they need in `grav.toml`
   filters with the same items have different bytes.
 
 ### Fixed
+
+- A call with a spread inside another call's arguments (`f(1, g(...xs))`) was taken as a
+  spread into the outer one.
+- Spreading into a generic function without type arguments (`first(...xs)`) infers them
+  from the array's elements, not from the array.
+- `f(g(), ...xs)` reads `xs` after `g()` ran: when `g` added to `xs`, the call could read
+  freed memory.
+- Using a variadic parameter in a lambda, a `yield` body or a `match` value is reported by the
+  compiler (it failed in the C compiler).
 
 - `Http2Client` returned an answer empty when its HEADERS ended the stream but went on
   in a CONTINUATION frame, and for a stream already reset decoded only the last
