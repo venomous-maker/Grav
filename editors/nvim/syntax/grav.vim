@@ -101,6 +101,7 @@ syn match gravTypeRef     "\%(\%(^\|[^:]\):\s*\)\@<=\%(\w\+\.\)*\u\w*"   " x: Ty
 syn match gravTypeRef     "\%(->\s*\)\@<=\%(\w\+\.\)*\u\w*"              " -> Type
 syn match gravTypeRef     "\%([<,]\s*\)\@<=\u\w*\ze\s*[<>,\[*]"           " Array<Type>, Map<K, V>
 syn match gravTypeParam   "\%(\<\%(class\|struct\|enum\|interface\|trait\|type\|fn\)\s\+\w\+\s*<\s*\%(\w\+\s*\%(:\s*\w\+\s*\)\=,\s*\)*\)\@<=\u\w*"
+syn match gravField       "\<static\s\+const\s\+\zs\w\+\ze\s*:[^:]"   " static const MAX: int
 syn match gravField       "\%(\<\%(public\|private\|protected\|static\|readonly\|weak\)\)\@<=\s\+\zs\%(\%(static\|readonly\|weak\|fn\|get\|set\)\>\)\@!\w\+\ze\s*:[^:]"   " public type: T
 syn match gravFuncDef     "\%(\<fn\s\+operator\s*\)\@<=\S\{1,3}\ze\s*("    " fn operator==
 syn match gravAccessor    "\%(\.\)\@<!\<\%(get\|set\)\ze\s\+\h\w*\s*("   " get name( / set name(

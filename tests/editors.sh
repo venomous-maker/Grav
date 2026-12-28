@@ -570,4 +570,49 @@ EOF
   got="$(grep -v '^\[env\]\|^\[check\]\[--json\]' "$T/args")"
   [ "$got" = "$want" ] || fail "Neovim: the keymaps ran: $got"
 fi
+
+# The new syntax (casts before an operator, pointer casts, static const fields, lambda
+# and local function defaults): types from the source alone, and the last check's
+# types kept while the file does not parse (half-typed code, or a compiler that is
+# older than its syntax).
+cat > "$T/gaps.grav" <<'EOF'
+import "std"
+class K {
+    static const MAX: int = 10
+    const NAME: string = "k"
+}
+fn main() {
+    let minutes = 5
+    let a = minutes as long * 60000
+    let d = 3 as double * 1.5
+    let p = %{ (void *)0 %} as int*
+    let f = 2 * 1.5
+    fn add(x: int, y: int = 2) -> int { return x + y }
+    let mul = fn(x: int, y: int = 3) => x * y
+    print("${a} ${d} ${p == null} ${f} ${add(1)} ${mul(2)} ${K.MAX} ${K.NAME}")
+}
+EOF
+"$GRAV" check "$T/gaps.grav" >/dev/null 2>&1 || fail "gaps.grav should compile"
+printf '#!/bin/sh\necho %s\n' "'{\"diagnostics\": [{\"file\": \"gaps.grav\", \"line\": 8, \"column\": 30, \"severity\": \"error\", \"stage\": \"parse\", \"message\": \"x\"}], \"errors\": 1, \"warnings\": 0, \"types\": []}'" > "$T/oldgrav"
+chmod +x "$T/oldgrav"
+node -e 'const [index, file, grav, old] = process.argv.slice(1), bad = [];
+  const { Workspace } = require(index), lines = require("fs").readFileSync(file, "utf8").split("\n");
+  const expect = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
+  const hints = (ws) => Object.fromEntries(ws.inlayHints(file).filter((x) => x.kind === 1)
+    .map((x) => [lines[x.position.line].slice(0, x.position.character).match(/\w+$/)[0], x.label]));
+  const src = new Workspace({ compiler: "/nonexistent/grav" });
+  for (const [n, t] of [["a", ": long"], ["d", ": float"], ["p", ": int*"], ["f", ": float"]]) expect("from the source: " + n, hints(src)[n], t);
+  const at = (s, k) => { const i = lines.findIndex((l) => l.includes(s)); return { line: i, character: lines[i].indexOf(s) + k }; };
+  const kc = src.completion(file, at("K.MAX", 2)).filter((c) => c.label === "MAX" || c.label === "NAME").map((c) => c.label).sort();
+  expect("K. lists the const fields", kc, ["MAX", "NAME"]);
+  const ws = new Workspace({ compiler: grav });
+  ws.check(file, () => {
+    expect("checked: mul", hints(ws).mul, ": fn(int, int) -> int");
+    ws.compiler = old;
+    ws.check(file, (diags) => {
+      expect("the parse error is shown", diags.length, 1);
+      expect("types kept across a parse error: mul", hints(ws).mul, ": fn(int, int) -> int");
+      if (bad.length) { console.log(bad.join("\n")); process.exit(1); }
+    });
+  });' "$INDEX" "$T/gaps.grav" "$GRAV" "$T/oldgrav" || fail "the new syntax in the editor"
 echo "editors: ok"
