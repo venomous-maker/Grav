@@ -1,0 +1,204 @@
+// A variable that hides an outer one of the same name: leaving the inner block early (return, throw,
+// break, continue) releases the outer one, and its `defer` and `finally` blocks see its own value.
+import "std"
+
+class Thing {
+    public name: string
+    public static live: int = 0
+    constructor(name: string) { self.name = name; Thing.live += 1 }
+    destructor() { Thing.live -= 1 }
+}
+enum Found { One(Thing), None }
+class Log { public static text: string = "" }
+
+fn make(name: string) -> Thing { return new Thing(name + Str.repeat("0", 1)) }
+fn two() -> Array<Thing> { return [make("a"), make("b")] }
+fn both() -> (Thing, Thing) { return (make("a"), make("b")) }
+fn fail() { throw new ValueError("no ${1 + 1}") }
+
+fn byLet(k: int) -> Thing {
+    let x = make("out")
+    if (k > 0) {
+        let x = make("in")
+        if (k == 1) { return x }
+        throw new ValueError(x.name)
+    }
+    return x
+}
+fn byCatch(k: int) -> Thing {
+    let x = make("out")
+    try { fail() } catch (x: Exception) {
+        if (k == 1) { return make(x.message()) }
+        if (k == 2) { throw x }
+    }
+    return x
+}
+fn byCatchInLoop(k: int) -> Thing {
+    for (_i in 0..3) {
+        let x = make("out")
+        try { fail() } catch (x: Exception) {
+            if (k == 1) { continue }
+            if (k == 2) { break }
+            return make(x.message())
+        }
+        print(x.name)
+    }
+    return make("end")
+}
+fn byString(k: int) -> Thing {
+    let x = "out${k}"
+    try { fail() } catch (x: Exception) {
+        if (k == 1) { return make(x.message()) }
+        if (k == 2) { throw x }
+    }
+    return make(x)
+}
+fn byParameter(k: int, x: Thing) -> Thing {
+    x = make("own")
+    if (k > 0) {
+        let x = make("in")
+        if (k == 1) { return x }
+        throw new ValueError(x.name)
+    }
+    return x
+}
+fn byForIn(k: int) -> Thing {
+    let x = two()
+    for (x in x) {
+        if (k == 1) { return x }
+        if (k == 2) { throw new ValueError(x.name) }
+    }
+    return x[1]
+}
+fn byFor(k: int) -> Thing {
+    let x = make("out")
+    for (let x = 5; x < 7; x += 1) {
+        if (k == 1) { return make("${x}") }
+        if (k == 2) { throw new ValueError("${x}") }
+    }
+    return x
+}
+fn byTuple(k: int) -> Thing {
+    let x = make("out")
+    if (k > 0) {
+        let (x, y) = both()
+        if (k == 1) { return y }
+        throw new ValueError(x.name)
+    }
+    return x
+}
+fn byCase(k: int) -> Thing {
+    let x = make("out")
+    let f = k == 0 ? Found.None : Found.One(make("in"))
+    switch (f) {
+        case One(x) if x.name == "in0": {
+            if (k == 1) { return x }
+            throw new ValueError(x.name)
+        }
+        default: {}
+    }
+    return x
+}
+fn byDefer(k: int) -> Thing {
+    let x = make("out")
+    defer { Log.text += " d:" + x.name }
+    if (k > 0) {
+        let x = make("in")
+        if (k == 1) { return x }
+        throw new ValueError(x.name)
+    }
+    return x
+}
+fn byFinally(k: int) -> Thing {
+    let x = make("out")
+    try {
+        try { fail() } catch (x: Exception) {
+            if (k == 1) { return make(x.message()) }
+            if (k == 2) { throw x }
+        } finally { Log.text += " f:" + x.name }
+    } finally { Log.text += " g:" + x.name }
+    return x
+}
+fn byClosure(k: int) -> Thing {
+    let x = make("out")
+    if (k > 0) {
+        let x = make("in")
+        let f = fn() -> string {
+            let y = x.name
+            {
+                let x = make("deep")
+                if (k == 1) { return y + x.name }
+            }
+            throw new ValueError(x.name)
+        }
+        return make(f())
+    }
+    return x
+}
+// (variables that a closure assigns live in a cell)
+fn byCell(k: int) -> Thing {
+    let x = "o"
+    let outer = fn() { x += "+" }
+    outer()
+    if (k > 0) {
+        let x = "i"
+        let inner = fn() { x += "-" }
+        inner()
+        outer()
+        if (k == 1) { return make(x) }
+        throw new ValueError(x)
+    }
+    return make(x)
+}
+fn byRecursion(k: int) -> Thing {
+    let f = make("out")
+    if (k > 0) {
+        let f = fn(n: int) -> int { if (n < 2) { return 1 } return n * f(n - 1) }
+        if (k == 1) { return make("${f(5)}") }
+        throw new ValueError("${f(4)}")
+    }
+    return f
+}
+// Inline C names the variable as the source does.
+fn byInlineC(k: int) -> Thing {
+    let x = 5
+    if (k > 0) {
+        let x = k * 10
+        let y = %{ x /* x */ + (int)strlen("x x") %} as int
+        if (k == 1) { return make("${y}") }
+        throw new ValueError("${y}")
+    }
+    return make("${%{ x %} as int}")
+}
+
+fn run(name: string, f: fn(int) -> Thing) -> string {
+    Log.text = ""
+    let once = fn(k: int) -> string { try { return f(k).name } catch (e: ValueError) { return "!" + e.message() } }
+    let out = once(0) + " " + once(1) + " " + once(2) + " "
+    assertEq(Thing.live, 0, name + " leaves something behind, or releases it twice")
+    return out + "|" + Log.text
+}
+
+test "let, parameters and loops" {
+    assertEq(run("let", byLet), "out0 in0 !in0 |")
+    assertEq(run("parameter", fn(k: int) => byParameter(k, make("arg"))), "own0 in0 !in0 |")
+    assertEq(run("for in", byForIn), "b0 a0 !a0 |")
+    assertEq(run("for", byFor), "out0 50 !5 |")
+    assertEq(run("tuple", byTuple), "out0 b0 !a0 |")
+    assertEq(run("case", byCase), "out0 in0 !in0 |")
+}
+test "catch" {
+    assertEq(run("catch", byCatch), "out0 no 20 !no 2 |")
+    assertEq(run("in a loop", byCatchInLoop), "no 20 end0 end0 |")
+    assertEq(run("a string", byString), "out00 no 20 !no 2 |")
+}
+test "defer and finally see their own" {
+    assertEq(run("defer", byDefer), "out0 in0 !in0 | d:out0 d:out0")   // (a throw runs no `defer`)
+    assertEq(run("finally", byFinally), "out0 no 20 !no 2 | f:out0 g:out0 f:out0 g:out0 f:out0 g:out0")
+}
+test "closures and inline C" {
+    assertEq(run("closure", byClosure), "out0 in0deep00 !in0 |")
+    assertEq(run("cell", byCell), "o+0 i-0 !i- |")
+    assertEq(run("recursion", byRecursion), "out0 1200 !24 |")
+    assertEq(run("inline C", byInlineC), "50 130 !23 |")
+}

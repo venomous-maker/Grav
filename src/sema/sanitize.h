@@ -8,8 +8,9 @@ namespace grav {
 // Renames local identifiers (variables, parameters, loop and catch variables,
 // lambda parameters/captures) that would collide with C keywords or with C
 // library names the generated code calls (e.g. a parameter named `short` or a
-// local named `puts`), so any valid Grav program compiles to valid C. Runs
-// after type checking; references are renamed consistently.
+// local named `puts`), so any valid Grav program compiles to valid C, and those
+// that shadow another local, so each has a C name of its own. Runs after type
+// checking; references are renamed consistently.
 void sanitizeIdentifiers(Program &program);
 
 // The C-safe spelling of a local identifier.

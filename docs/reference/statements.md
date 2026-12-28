@@ -145,7 +145,9 @@ fn name(params) -> R { }       (a local function)
 ### Rules
 
 - Conditions must be `bool`.
-- A name is declared once per block; inner blocks may shadow outer names.
+- A name is declared once per block; inner blocks may shadow outer names. In the
+  generated C (and a debugger) the inner variable is then `name__2`, `name__3`, ...; inline C is
+  written with the Grav name.
 - Unused local variables are warnings.
 - `switch` cases never fall through. A `switch` over an enum without `default`
   warns about missing members; a `match` over a data enum without `default` must

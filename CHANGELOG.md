@@ -233,6 +233,12 @@ Packages state the compiler versions they need in `grav.toml`
 - Using a variadic parameter in a lambda, a `yield` body or a `match` value is reported by the
   compiler (it failed in the C compiler).
 
+- **A variable that hides another one of the same name** (`let x` in an inner block, `catch (x)`,
+  `for (x in ...)`, a `case`'s) no longer corrupts memory when the block is left early. A `return`,
+  `throw`, `break` or `continue` there released the inner variable twice and the outer one never; when
+  their types differ the program did not compile, or a `finally` block read the inner one. Every
+  such variable has a C name of its own now.
+
 - `Http2Client` returned an answer empty when its HEADERS ended the stream but went on
   in a CONTINUATION frame, and for a stream already reset decoded only the last
   fragment, putting the header table out of step for the connection. It also took the
