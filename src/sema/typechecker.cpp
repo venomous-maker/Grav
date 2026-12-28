@@ -541,8 +541,14 @@ void TypeChecker::checkLet(LetStmt &s) {
             s.declaredType = c;
         }
     }
+    auto *boundLam = as<LambdaExpr>(s.init.get());
+    bool lamDefaults = false;
+    if (boundLam)
+        for (const auto &p : boundLam->params) lamDefaults = lamDefaults || p.defaultValue;
+    const LambdaExpr *savedBound = std::exchange(lambdaBound_, lamDefaults ? boundLam : nullptr);
     TypeRef initType = s.hasDeclaredType ? checkExprExpect(*s.init, s.declaredType)
                                          : checkExpr(*s.init);
+    lambdaBound_ = savedBound;
     // An inline C expression adopts the declared type of the binding it feeds.
     bool isCBlock = as<CBlockExpr>(s.init.get()) != nullptr;
     if (isCBlock && s.hasDeclaredType && !s.declaredType.isError()) {
@@ -573,6 +579,32 @@ void TypeChecker::checkLet(LetStmt &s) {
     }
     declareLocal(s.name, s.resolvedType, false, s.isConst, s.line, s.col);
     if (s.quietUnused) lookupLocal(s.name)->used = true;
+    if (lamDefaults && initType.isFunction() && initType.fnParams.size() == boundLam->params.size()) {
+        std::vector<Param> ps = boundLam->params; // (with their resolved types, for the defaults' check)
+        for (size_t i = 0; i < ps.size(); ++i) ps[i].type = initType.fnParams[i];
+        // A default is evaluated where the call is, like a function's: it can use
+        // constants, globals and functions, not the variables of this block.
+        bool usesLocal = false;
+        for (const auto &p : ps) {
+            if (!p.defaultValue || usesLocal) continue;
+            Block tmp;
+            auto st = std::make_unique<ExprStmt>();
+            st->expr = cloneExpression(p.defaultValue.get());
+            tmp.statements.push_back(std::move(st));
+            visitBlockExprs(tmp, [&](Expr &x) {
+                auto *n = as<NameExpr>(&x);
+                LocalVar *lv = n && !usesLocal ? lookupLocal(n->name) : nullptr;
+                if (!lv) return;
+                lv->used = true;
+                usesLocal = true;
+                error(x.line, x.col, "the default value of '" + p.name + "' uses the local variable '" + n->name +
+                                         "': a default can use constants, globals and functions, not a block's variables");
+            });
+        }
+        if (!usesLocal) checkDefaults(ps);
+        lookupLocal(s.name)->withDefaults = boundLam;
+        ++namesWithDefaults_;
+    }
 }
 
 // Whether a value of type `t` is, or holds, a counted reference.
@@ -584,6 +616,14 @@ bool TypeChecker::holdsRefs(const TypeRef &t) const {
 
 void TypeChecker::checkAssign(AssignStmt &s) {
     bool blockLevel = std::exchange(assignAtBlockLevel_, false);
+    if (auto *n = namesWithDefaults_ ? as<NameExpr>(s.target.get()) : nullptr)
+        if (LocalVar *lv = lookupLocal(n->name); lv && lv->withDefaults) {
+            lv->used = true;
+            error(s.line, s.col, "'" + n->name + "' is a function with default values: it cannot be assigned again "
+                                 "(its calls leave arguments out); declare another");
+            checkExpr(*s.value);
+            return;
+        }
     if (blockLevel && rewriteElementStore(s)) return;
     if (auto *mem = as<MemberExpr>(s.target.get()); mem && tryPropertyWrite(s, *mem, blockLevel)) return;
     if (auto *lam = as<LambdaExpr>(s.value.get()))

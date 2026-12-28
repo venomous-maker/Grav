@@ -83,6 +83,49 @@ void TypeChecker::fillDefaults(std::vector<ExprPtr> &args, const ParamList &pl, 
     }
 }
 
+// Several overloads take a call's arguments by name and count (`put(k, ttl: 5)` with
+// `put(key: string, ...)` and `put(key: Bytes, ...)`): the types of the arguments
+// given decide, as they do for positional ones. Each argument is looked at as it is,
+// its errors left for the real check; one whose type comes from its parameter (a
+// lambda, an array literal) fits any of them. Exact types beat assignable ones.
+void TypeChecker::narrowByType(const std::vector<ExprPtr> &args, const std::vector<ParamList> &cands,
+                               std::vector<size_t> &fitting) {
+    const auto *ct = candTypes_; // (checking the arguments below makes calls of their own)
+    if (!ct || ct->size() != cands.size()) return;
+    for (size_t k : fitting)
+        if ((*ct)[k]->size() != cands[k].names.size() || cands[k].variadic) return;
+    size_t nErr = errors_.size(), nWarn = warnings_.size();
+    std::vector<TypeRef> types;     // of each argument, Error when not looked at
+    std::vector<std::string> names; // its parameter's name, empty for a positional one
+    for (const auto &a : args) {
+        auto *na = as<const NamedArgExpr>(a.get());
+        Expr *v = na ? na->value.get() : a.get();
+        names.push_back(na ? na->name : "");
+        bool fromParam = as<const LambdaExpr>(v) || as<const ArrayLiteralExpr>(v);
+        types.push_back(fromParam ? TypeRef::prim(TypeRef::Kind::Error) : checkExpr(*v));
+    }
+    errors_.erase(errors_.begin() + static_cast<long>(nErr), errors_.end());
+    warnings_.erase(warnings_.begin() + static_cast<long>(nWarn), warnings_.end());
+    std::vector<size_t> exact, assignable;
+    for (size_t k : fitting) {
+        const ParamList &pl = cands[k];
+        bool ok = true, same = true;
+        size_t positional = 0;
+        for (size_t i = 0; ok && i < types.size(); ++i) {
+            size_t at = positional;
+            if (!names[i].empty()) { at = 0; while (pl.names[at] != names[i]) ++at; }
+            else ++positional;
+            if (types[i].isError()) continue;
+            const TypeRef &want = (*(*ct)[k])[at];
+            ok = isAssignable(types[i], want);
+            same = same && types[i] == want;
+        }
+        if (ok) (same ? exact : assignable).push_back(k);
+    }
+    if (exact.size() == 1) fitting = exact;
+    else if (exact.empty() && assignable.size() <= 1) fitting = assignable; // none: no overload takes these types
+}
+
 int TypeChecker::completeArgs(std::vector<ExprPtr> &args, const std::vector<ParamList> &cands, int line,
                               int col, const std::string &what, bool byType) {
     bool named = false;
@@ -113,6 +156,13 @@ int TypeChecker::completeArgs(std::vector<ExprPtr> &args, const std::vector<Para
         error(line, col, cands.size() == 1 ? "in the call to " + what + ": " + why
                                            : "no overload of " + what + " takes these arguments");
         return -2;
+    }
+    if (fitting.size() > 1 && named) {
+        narrowByType(args, cands, fitting);
+        if (fitting.empty()) {
+            error(line, col, "no overload of " + what + " takes arguments of these types");
+            return -2;
+        }
     }
     if (fitting.size() > 1) {
         error(line, col, "ambiguous call to " + what + ": several overloads take these arguments");
