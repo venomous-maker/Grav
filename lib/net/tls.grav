@@ -65,6 +65,7 @@ namespace std.net {
         int (*SSL_shutdown)(void*);
         int (*SSL_get_error)(const void*, int);
         int (*SSL_pending)(const void*);
+        int (*SSL_has_pending)(const void*);                    /* (OpenSSL 1.1: optional) */
         long (*SSL_get_verify_result)(const void*);
         const char* (*SSL_get_version)(const void*);
         int (*X509_VERIFY_PARAM_set1_ip_asc)(void*, const char*);
@@ -172,6 +173,7 @@ namespace std.net {
         /* Only in OpenSSL 3: key generation in one call, and options as a function. */
         *(void**)(&grav_ssl.EVP_PKEY_Q_keygen) = dlsym(hc, "EVP_PKEY_Q_keygen");
         *(void**)(&grav_ssl.SSL_CTX_set_options) = dlsym(hs, "SSL_CTX_set_options");
+        *(void**)(&grav_ssl.SSL_has_pending) = dlsym(hs, "SSL_has_pending");                  /* (optional) */
         *(void**)(&grav_ssl.SSL_set_alpn_protos) = dlsym(hs, "SSL_set_alpn_protos");          /* (ALPN: optional) */
         *(void**)(&grav_ssl.SSL_get0_alpn_selected) = dlsym(hs, "SSL_get0_alpn_selected");
         if (missing) {
@@ -238,42 +240,149 @@ namespace std.net {
         errno = EPROTO;
         return -1;
     }
+    /* A session's socket does not block (see grav_tls_attach): an operation that
+       cannot go on now releases the session's lock and waits here, so a thread
+       waiting to read never holds up one that writes. The wait is bounded as a
+       blocking socket's would be, by its SO_RCVTIMEO or SO_SNDTIMEO (setTimeoutMs, a
+       Context's deadline). 1 ready, 0 timed out, -1 failed. */
+    static int grav_tls_wait(GravSock* s, short events, int opt) {
+        int* kept = opt == SO_RCVTIMEO ? &s->rcvMs : &s->sndMs;
+        long long ms = __atomic_load_n(kept, __ATOMIC_RELAXED);
+        if (ms < 0) {                                           /* (not set through the std: ask the socket, once) */
+            struct timeval tv; socklen_t tl = sizeof tv;
+            ms = 0;
+            if (getsockopt(s->fd, SOL_SOCKET, opt, &tv, &tl) == 0) ms = (long long)tv.tv_sec * 1000 + (tv.tv_usec + 999) / 1000;
+            int none = -1;
+            __atomic_compare_exchange_n(kept, &none, (int)ms, 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED);
+        }
+        if (ms == 0) ms = -1;                                   /* (none: for ever) */
+        struct timespec t0;
+        if (ms >= 0) clock_gettime(CLOCK_MONOTONIC, &t0);
+        struct pollfd p; p.fd = s->fd; p.events = events;
+        for (int first = 1;; first = 0) {
+            int left = -1;
+            if (ms >= 0) {
+                long long spent = 0;
+                if (!first) {                                   /* (after an EINTR: what is left) */
+                    struct timespec t1; clock_gettime(CLOCK_MONOTONIC, &t1);
+                    spent = (t1.tv_sec - t0.tv_sec) * 1000LL + (t1.tv_nsec - t0.tv_nsec) / 1000000;
+                }
+                if (spent >= ms) return 0;
+                left = (int)(ms - spent > 2000000000LL ? 2000000000LL : ms - spent);
+            }
+            p.revents = 0;
+            grav_blocking_enter();
+            int r = poll(&p, 1, left);
+            grav_blocking_leave();
+            if (r > 0) return 1;                                /* (an error or hang-up too: the next call says) */
+            if (r == 0) return 0;
+            if (errno != EINTR) return -1;
+        }
+    }
     static int grav_tls_read(GravSock* s, char* p, int n) {
+        /* Unless input is flowing (the last read found some waiting), and with nothing
+           held in OpenSSL's buffers, waits for the socket first: a read tried at once
+           would mostly find nothing, and cost a failed SSL_read. */
+        int flowing = __atomic_load_n(&s->tlsFlowing, __ATOMIC_RELAXED);
+        if (!grav_tls_nowait && !flowing && grav_ssl.SSL_has_pending) {
+            pthread_mutex_lock(&s->tlsMu);
+            int held = s->tls && grav_ssl.SSL_has_pending(s->tls);
+            pthread_mutex_unlock(&s->tlsMu);
+            if (!held) {
+                flowing = -1;                                   /* (waited: not flowing) */
+                int w = grav_tls_wait(s, POLLIN, SO_RCVTIMEO);
+                if (w == 0) { s->timedOut = 1; errno = EAGAIN; return -1; }
+                if (w < 0) return -1;
+            }
+        }
         for (;;) {
+            pthread_mutex_lock(&s->tlsMu);
+            if (!s->tls) { pthread_mutex_unlock(&s->tlsMu); errno = EBADF; return -1; }   /* closed by another thread */
             errno = 0;
             int r = grav_ssl.SSL_read(s->tls, p, n);
-            if (r > 0) return r;
+            if (r > 0) {
+                pthread_mutex_unlock(&s->tlsMu);
+                if (flowing != 1) __atomic_store_n(&s->tlsFlowing, flowing == 0, __ATOMIC_RELAXED);   /* (-1: it waited) */
+                return r;
+            }
+            int e = grav_ssl.SSL_get_error(s->tls, r);
+            if (e == GRAV_SSL_WANT_READ || e == GRAV_SSL_WANT_WRITE) {
+                pthread_mutex_unlock(&s->tlsMu);
+                if (grav_tls_nowait) { errno = EAGAIN; return -1; }
+                flowing = -1;
+                int w = grav_tls_wait(s, e == GRAV_SSL_WANT_WRITE ? POLLOUT : POLLIN, SO_RCVTIMEO);
+                if (w > 0) continue;
+                if (w == 0) { s->timedOut = 1; errno = EAGAIN; }
+                return -1;
+            }
             int f = grav_tls_io_failed(s, r, "read");
+            pthread_mutex_unlock(&s->tlsMu);
             if (f == 1) continue;
             if (f == 0) s->eof = 1;
             return f;
         }
     }
     static int grav_tls_write(GravSock* s, const char* p, int n) {
+        pthread_mutex_lock(&s->tlsWriteMu);                     /* (a write is retried whole before another starts) */
         for (;;) {
+            pthread_mutex_lock(&s->tlsMu);
+            if (!s->tls) { pthread_mutex_unlock(&s->tlsMu); pthread_mutex_unlock(&s->tlsWriteMu); errno = EBADF; return -1; }
             errno = 0;
             int r = grav_ssl.SSL_write(s->tls, p, n);
-            if (r > 0) return r;
+            if (r > 0) { pthread_mutex_unlock(&s->tlsMu); pthread_mutex_unlock(&s->tlsWriteMu); return r; }
+            int e = grav_ssl.SSL_get_error(s->tls, r);
+            if (e == GRAV_SSL_WANT_READ || e == GRAV_SSL_WANT_WRITE) {
+                pthread_mutex_unlock(&s->tlsMu);
+                int w = grav_tls_wait(s, e == GRAV_SSL_WANT_READ ? POLLIN : POLLOUT, SO_SNDTIMEO);
+                if (w > 0) continue;
+                if (w == 0) { s->timedOut = 1; errno = EAGAIN; }
+                pthread_mutex_unlock(&s->tlsWriteMu);
+                return -1;
+            }
             int f = grav_tls_io_failed(s, r, "write");
+            pthread_mutex_unlock(&s->tlsMu);
             if (f == 1) continue;
+            pthread_mutex_unlock(&s->tlsWriteMu);
             if (f == 0) errno = EPIPE;
             return -1;
         }
     }
-    static int grav_tls_pending(GravSock* s) { return s->tls ? grav_ssl.SSL_pending(s->tls) : 0; }
-    /* Sends close_notify and stays readable (TLS 1.3 lets the peer go on sending). */
-    static void grav_tls_end_write(GravSock* s) {
-        if (!s->tls || s->tlsNotified) return;
-        grav_ssl.SSL_shutdown(s->tls);
+    static int grav_tls_pending(GravSock* s) {
+        pthread_mutex_lock(&s->tlsMu);
+        /* (SSL_has_pending also counts records read ahead and not yet decrypted) */
+        int n = !s->tls ? 0 : grav_ssl.SSL_has_pending ? grav_ssl.SSL_has_pending(s->tls) : grav_ssl.SSL_pending(s->tls);
+        pthread_mutex_unlock(&s->tlsMu);
+        return n;
+    }
+    /* Sends close_notify (with tlsMu held), waiting a little for room to send it. */
+    static void grav_tls_notify(GravSock* s) {
+        for (int tries = 0; tries < 50; tries++) {
+            errno = 0;
+            int r = grav_ssl.SSL_shutdown(s->tls);
+            if (r >= 0) break;
+            int e = grav_ssl.SSL_get_error(s->tls, r);
+            if (e != GRAV_SSL_WANT_WRITE && !(e == GRAV_SSL_SYSCALL && errno == EINTR)) break;
+            struct pollfd p; p.fd = s->fd; p.events = POLLOUT; p.revents = 0;
+            if (poll(&p, 1, 100) <= 0) break;
+        }
         grav_ssl.ERR_clear_error();
         s->tlsNotified = 1;
     }
+    /* Sends close_notify and stays readable (TLS 1.3 lets the peer go on sending). */
+    static void grav_tls_end_write(GravSock* s) {
+        pthread_mutex_lock(&s->tlsMu);
+        if (s->tls && !s->tlsNotified) grav_tls_notify(s);
+        pthread_mutex_unlock(&s->tlsMu);
+    }
     static void grav_tls_close(GravSock* s) {
+        pthread_mutex_lock(&s->tlsMu);
         if (s->tlsAccepting) { grav_ssl.SSL_free(s->tlsAccepting); s->tlsAccepting = 0; }
-        if (!s->tls) return;
-        if (!s->tlsNotified) grav_ssl.SSL_shutdown(s->tls);     /* close_notify; no waiting for the reply */
-        grav_ssl.SSL_free(s->tls);
-        s->tls = 0;
+        if (s->tls) {
+            if (!s->tlsNotified) grav_tls_notify(s);          /* close_notify; no waiting for the reply */
+            grav_ssl.SSL_free(s->tls);
+            s->tls = 0;
+        }
+        pthread_mutex_unlock(&s->tlsMu);
     }
 
     /* ---- contexts ---- */
@@ -454,6 +563,10 @@ namespace std.net {
     /* ---- handshakes ---- */
     /* A finished handshake's session becomes the connection's reads and writes. */
     static void grav_tls_attach(GravSock* s, void* ssl) {
+        /* From here the socket does not block: TLS reads and writes wait in
+           grav_tls_wait, not inside OpenSSL with the session's lock held. */
+        int fl = fcntl(s->fd, F_GETFL, 0);
+        if (fl != -1) fcntl(s->fd, F_SETFL, fl | O_NONBLOCK);
         s->tls = ssl;
         s->tlsRead = grav_tls_read;
         s->tlsWrite = grav_tls_write;
