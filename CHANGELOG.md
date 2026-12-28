@@ -14,6 +14,11 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Added
 
+- `fn main(args: Array<string>)`: the command-line arguments, without the program's name, and
+  `fn main() -> int`: its result is the exit status (it was ignored). Every other `main` is an
+  error at check time: other parameters, another result type, an `async` main with a result, a
+  generic one, or a second `main`.
+
 - `HttpResponse.fromFile(path)`, `HttpResponse.fileBody`, `bodySize()` and `loadFile()`, the
   class `FileBody` (a file sent in 64 KB pieces), and `HttpServer.maxStaticCompressBytes`
   (8 MiB) (see Security, #174).
@@ -165,6 +170,9 @@ Packages state the compiler versions they need in `grav.toml`
   filters with the same items have different bytes.
 
 ### Fixed
+
+- `fn main(args: Array<string>)`, or a `main` with any parameter, passed `grav check` and then
+  failed to build in the C compiler ("too few arguments to function 'vf_main'").
 
 - `Http2Client` returned an answer empty when its HEADERS ended the stream but went on
   in a CONTINUATION frame, and for a stream already reset decoded only the last
