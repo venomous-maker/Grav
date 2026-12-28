@@ -130,12 +130,7 @@ namespace std.net {
         return 1;
     }
     /* How long the socket's reads (or writes) wait: SO_RCVTIMEO or SO_SNDTIMEO, 0 for ever. */
-    static void grav_ws_timeout(GravSock* s, int which, int ms) {
-        struct timeval tv;
-        tv.tv_sec = ms > 0 ? ms / 1000 : 0;
-        tv.tv_usec = ms > 0 ? (ms % 1000) * 1000 : 0;
-        setsockopt(s->fd, SOL_SOCKET, which, &tv, sizeof tv);
-    }
+    static void grav_ws_timeout(GravSock* s, int which, int ms) { grav_sock_set_wait(s, which, ms); }
     /* Waits for input: 1 some came, 0 the connection has ended, 2 none in the time reads wait. */
     static int grav_ws_wait(GravSock* s) {
         if (s->eof) return 0;
