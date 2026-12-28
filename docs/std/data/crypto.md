@@ -3,7 +3,7 @@
 `import "std/data"` (included in `import "std"`) · namespace `std.data`
 
 Cryptography through the system's OpenSSL (`libcrypto`, loaded the first time it
-is needed): digests and HMAC with SHA-1, SHA-256, SHA-384 and SHA-512; secure
+is needed): digests, HMAC and PBKDF2 with SHA-1, SHA-256, SHA-384 and SHA-512; secure
 random bytes and constant-time comparison; AES-GCM authenticated encryption;
 asymmetric keys (RSA, ECDSA on P-256/P-384/P-521, Ed25519) that sign and verify
 and read and write PEM and JWK; and scrypt password hashes. Key generation and
@@ -52,6 +52,10 @@ true true false
 - **Passwords**: `PasswordHash.make` writes `$scrypt$ln=15,r=8,p=1$<salt>$<hash>`,
   carrying its own settings, so `verify` keeps working after the defaults change
   and `needsRehash` says when to store a stronger one.
+- **Derived keys**: `Crypto.pbkdf2(hash, password, salt, iterations, length)` takes
+  `Bytes` (a NUL may be in either) and any of the four digests, as protocols such as
+  SCRAM need (SHA-1 and SHA-256), at OpenSSL's speed: about 7 times a loop over
+  `hmac`. For storing passwords, `PasswordHash` (scrypt) is the better choice.
 - `Crypto.equals` compares bytes in time that depends only on their lengths;
   `Hash.equals` does the same for strings.
 
@@ -71,6 +75,7 @@ Digests, HMAC, random bytes and constant-time comparison, through libcrypto.
 - `static fn sha512(data: Bytes) -> Bytes`
 - `static fn sha512Hex(text: string) -> string` — SHA-512 of text, as 128 hex digits.
 - `static fn hmac(algorithm: string, key: Bytes, data: Bytes) -> Bytes` — The HMAC of `data` under `key` with "sha1", "sha256", "sha384" or "sha512".
+- `static fn pbkdf2(algorithm: string, password: Bytes, salt: Bytes, iterations: long, length: int) -> Bytes` — PBKDF2 (RFC 8018) of `password` with `salt` and HMAC with "sha1", "sha256", "sha384" or "sha512": `length` bytes (1 to 1024). For password hashing use a random salt and at least 600000 iterations with sha256 (SCRAM and other protocols set their own). ValueError for fewer than 1 iteration (or more than 2147483647) or a length outside 1..1024.
 - `static fn randomBytes(n: int) -> Bytes` — `n` bytes from the system's secure random source.
 - `static fn equals(a: Bytes, b: Bytes) -> bool` — Whether `a` and `b` hold the same bytes, in time that depends only on their lengths.
 - `static fn require()`
