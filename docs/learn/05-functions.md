@@ -243,6 +243,14 @@ Output:
 245
 ```
 
+Methods and constructors can take a variadic parameter too: see
+[Classes](10-classes.md#any-number-of-arguments). Lambdas, functions declared inside a
+block and `async` functions cannot.
+
+The collected values belong to the caller and last only as long as the call. To keep
+them, or to use them in a lambda, copy them into an `Array` first. A spread array is
+read in place, so do not add to it while the call runs.
+
 ## Recursion
 
 A function can call itself. Each call gets its own parameters and variables, so
@@ -382,7 +390,8 @@ Two kinds of function get their own chapters:
 - Numbers, booleans and structs are copied into parameters; objects are shared.
 - Parameters can have defaults; arguments can be named.
 - Functions can be overloaded by parameter types.
-- `...xs: T` takes any number of arguments; `f(...array)` spreads an array into a call.
+- `...xs: T` takes any number of arguments (in functions, methods and constructors);
+  `f(...array)` spreads an array into a call.
 - Functions can recurse, be declared inside blocks, and be used as values.
 
 ## Exercises

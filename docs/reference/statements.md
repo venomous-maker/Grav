@@ -34,8 +34,20 @@ test "name" { statements }
 - Parameter types are required; the result type defaults to `void`.
 - Parameters with defaults must come after those without. Defaults are evaluated
   per call, in the declaring file's scope.
-- One variadic parameter, `...name: T`, may come last (not in `async` functions).
-- Functions may be overloaded by parameter types.
+- One variadic parameter, `...name: T`, may come last, in functions, methods and
+  constructors. It takes any number of arguments (also none), or one array spread into
+  it: `f(a, ...xs)`. The arguments stay on the caller's stack; nothing is allocated.
+  - Not in `async` functions and methods, lambdas, functions inside a block, operators
+    or properties.
+  - It has no default value, and a call to such a function takes no named arguments.
+  - Its elements last only as long as the call, so a closure (a lambda, a `yield` body, a
+    `match` value, a `[...]` building a collection) cannot use it. Elements that are or
+    hold strings, objects or functions cannot be assigned to.
+  - A function or method that has one cannot be used as a value.
+  - A spread array is read in place: do not add to it, or replace the variable holding
+    it, while the call runs.
+- Functions may be overloaded by parameter types. When an overload without a variadic
+  parameter and one with it fit equally well, the one without it is called.
 - A non-`void` function must return on every path.
 
 ### Class members
@@ -54,7 +66,11 @@ fn operator+(o: T) -> R { ... }               (also - * / % == != < <= > >= [] [
 - A class without a constructor gets a parameterless one, or inherits its parent's.
 - A constructor that does not call `super(...)` calls the parent's parameterless
   constructor first.
-- Overrides must keep the parameter and result types.
+- An inherited constructor with a variadic parameter keeps it; a constructor passes its
+  own on with `super(a, ...rest)`.
+- Overrides must keep the parameter and result types, and a variadic parameter must stay
+  one (and an ordinary one ordinary). The same holds for a class's version of an
+  interface's or trait's method.
 - `abstract` methods have no body and make the class abstract.
 
 ### Traits

@@ -37,8 +37,10 @@ kind of type, how they convert into each other, and what their zero values are.
 | `Name<A, B>` | a generic type with type arguments |
 | `Self` | inside a trait: the implementing class; a class method's result type: the receiver's own class; in a static method: the class the call names; `Self.member` in an instance method: the declaring class's static member |
 
-Variadic parameters are written `...name: T` and behave like an array of `T`
-inside the function.
+Variadic parameters (of functions, methods and constructors) are written `...name: T`
+and behave like an array of `T` inside the body: `name.length`, `name[i]`,
+`for (x in name)`, and `...name` to pass them on. They are not values: they cannot be
+stored, returned or used in a closure (see [Functions](statements.md#functions)).
 
 ## Value types and reference types
 
