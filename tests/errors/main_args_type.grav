@@ -1,0 +1,3 @@
+// the arguments are strings
+fn main(args: Array<int>) {
+}

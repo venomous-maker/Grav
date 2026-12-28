@@ -17,6 +17,11 @@ Packages state the compiler versions they need in `grav.toml`
 - `Format.isFloat`, `isLong`, `isUInt`, `isByte` and `isBool`: whether the text is one, without
   an exception. `Format.toDoubleOr`, `toUIntOr`, `toByteOr` and `toBoolOr`: with a fallback.
 
+- `fn main(args: Array<string>)`: the command-line arguments, without the program's name, and
+  `fn main() -> int`: its result is the exit status (it was ignored). Every other `main` is an
+  error at check time: other parameters, another result type, an `async` main with a result, a
+  generic one, or a second `main`.
+
 - `HttpResponse.fromFile(path)`, `HttpResponse.fileBody`, `bodySize()` and `loadFile()`, the
   class `FileBody` (a file sent in 64 KB pieces), and `HttpServer.maxStaticCompressBytes`
   (8 MiB) (see Security, #174).
@@ -186,6 +191,9 @@ Packages state the compiler versions they need in `grav.toml`
   connection with a `NetError` ("... ended: the connection was closed"), plain or TLS. A
   plain reader used to wait until its timeout, and a TLS one could use the freed session.
   Closing from two threads at once closes once.
+
+- `fn main(args: Array<string>)`, or a `main` with any parameter, passed `grav check` and then
+  failed to build in the C compiler ("too few arguments to function 'vf_main'").
 
 - `Http2Client` returned an answer empty when its HEADERS ended the stream but went on
   in a CONTINUATION frame, and for a stream already reset decoded only the last

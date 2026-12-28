@@ -1,0 +1,4 @@
+gravc: tests/errors/main_generic.grav:2:1: check error: 'main' cannot be generic
+    fn main<T>() {
+    ^
+gravc: 1 error(s); aborting

@@ -1,0 +1,4 @@
+// an async main returns nothing
+async fn main() -> int {
+    return 1
+}

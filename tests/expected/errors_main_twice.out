@@ -1,0 +1,4 @@
+gravc: tests/errors/main_twice.grav:4:1: check error: a program has one 'main'; this is a second
+    fn main(args: Array<string>) {
+    ^
+gravc: 1 error(s); aborting

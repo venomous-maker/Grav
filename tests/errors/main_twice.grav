@@ -1,0 +1,5 @@
+// one main per program, even with different parameters
+fn main() {
+}
+fn main(args: Array<string>) {
+}

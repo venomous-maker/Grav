@@ -336,7 +336,7 @@ edit-and-run cycles on a very large program, and `--release` for the fastest cod
 | Situation | Status |
 |-----------|--------|
 | the compiler found errors | 1 |
-| a program returned from `main` | 0 |
+| a program returned from `main` | 0, or what `fn main() -> int` returned |
 | a program called `exit(n)` | `n` |
 | an uncaught exception or a panic | 1 |
 | `grav test` with any failed test | 1 |

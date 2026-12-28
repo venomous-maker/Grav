@@ -1,0 +1,4 @@
+// main returns nothing, or an int exit status
+fn main() -> string {
+    return "done"
+}

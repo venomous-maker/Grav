@@ -519,6 +519,7 @@ private:
     int indent_ = 0;
     void line(const std::string &text);
     bool hasMain_ = false;
+    bool mainReturnsInt_ = false; // `fn main() -> int`: its result is the exit status
     TypeRef currentReturnType_; // return type of the function/method being emitted
 };
 

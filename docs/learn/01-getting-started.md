@@ -75,8 +75,9 @@ grav run hello.grav
 
 Line by line:
 
-- `fn main()` declares a function called `main`. Every program starts there. It
-  takes no parameters and returns nothing.
+- `fn main()` declares a function called `main`. Every program starts there. This
+  one takes no parameters and returns nothing (a `main` may also take the
+  command-line arguments, and return an exit status: see below).
 - The body is between `{` and `}`.
 - `print(...)` is a built-in function: it writes one value and a line break to
   standard output.
@@ -126,7 +127,33 @@ The `${...}` inside the string is *interpolation*: the value of the expression
 is put into the text. `for (i in 1..argc())` counts from 1 up to, but not
 including, `argc()`. Both are covered properly in chapters 3 and 4.
 
-To end the program with a status code, call `exit(code)`. Zero means success.
+`main` can also take the arguments as an `Array<string>`, without the program's
+name, and return an `int` for the exit status (zero means success):
+
+```grav
+import "std"
+
+fn main(args: Array<string>) -> int {
+    if (args.isEmpty()) {
+        print("usage: hello NAME...")
+        return 0
+    }
+    for (name in args) {
+        print("Hello, ${name}!")
+    }
+    return 0
+}
+```
+
+Output:
+
+```text
+usage: hello NAME...
+```
+
+`main` takes no parameters or that one, and returns nothing or an `int`; any
+other form is an error. To end the program from anywhere else, call
+`exit(code)`.
 
 ## What happens when you compile
 

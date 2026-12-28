@@ -152,6 +152,29 @@ run_release() {
 }
 # The documentation's snippets must compile and print what the docs claim
 # (tests/docs.sh runs its own builds in parallel).
+# The entry point: `fn main(args: Array<string>)` gets the command-line arguments
+# (not the program's name), and `fn main() -> int` sets the exit status.
+run_entry() {
+  local d="$J/entry" out st
+  mkdir -p "$d"
+  printf 'import "std"\nfn main(args: Array<string>) -> int {\n    for (a in args) { print("[${a}]") }\n    args.push("own")\n    print("${args.size()} ${argc()}")\n    return args.size() == 0 ? 9 : 3\n}\n' > "$d/args.grav"
+  printf 'import "std"\nfn main(args: Array<string>) { print("none: ${args.size()}") }\n' > "$d/none.grav"
+  printf 'import "std"\nfn main() -> int { print("ok"); return 0 }\n' > "$d/zero.grav"
+  for p in args none zero; do
+    if ! "$GRAV" "$d/$p.grav" --emit bin -o "$d/$p" >"$J/err" 2>&1; then
+      echo "FAIL (compile) entry point $p"; sed 's/^/    /' "$J/err"; res fail; return
+    fi
+  done
+  out="$("$d/args" one 'two words' '' 2>&1)"; st=$?
+  if [ "$out" != "$(printf '[one]\n[two words]\n[]\n4 4')" ] || [ $st != 3 ]; then
+    echo "FAIL (entry)   main(args) -> int (exit $st)"; echo "$out" | sed 's/^/    /'; res fail; return
+  fi
+  out="$("$d/none" 2>&1)"; st=$?
+  if [ "$out" != "none: 0" ] || [ $st != 0 ]; then echo "FAIL (entry)   main(args) with none"; res fail; return; fi
+  out="$("$d/zero" 2>&1)"; st=$?
+  if [ "$out" != "ok" ] || [ $st != 0 ]; then echo "FAIL (entry)   main() -> int returning 0"; res fail; return; fi
+  echo "ok   entry point: main(args), main() -> int"; res pass
+}
 # Names and arguments reach no shell (a `$(...)` in either runs nothing), and an import
 # reads only Grav source (a diagnostic would quote any other file's lines).
 run_safety() {
@@ -259,6 +282,7 @@ for f in tests/lintfix/*.in; do spawn run_lintfix "$f"; done
 for p in examples/apps/bank_server; do spawn run_project "$p"; done
 spawn run_cache
 spawn run_safety
+spawn run_entry
 spawn run_quick
 for f in examples/*.grav examples/apps/*.grav examples/project/main.grav examples/apps/bank_server/src/main.grav; do
   spawn run_release "$f"
