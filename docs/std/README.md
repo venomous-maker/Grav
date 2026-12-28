@@ -143,6 +143,7 @@ them too: `"42" as int`, `price as float`, `19.99 as Decimal`.
 | [log](sys/log.md) | `Log` and `Logger`: leveled logging to standard error or a file |
 | [args](sys/args.md) | `Args`: command-line options, flags and `--help` |
 | [metrics](sys/metrics.md) | `MetricsRegistry`: counters, gauges, histograms and process metrics in the Prometheus format |
+| [dynlib](sys/dynlib.md) | `DynLib`: C libraries loaded at run time, and function pointer tables for inline C |
 | [trace](sys/trace.md) | `Tracer`, `Span`: distributed tracing with W3C trace context, sampling and batched export |
 
 ### concurrency
