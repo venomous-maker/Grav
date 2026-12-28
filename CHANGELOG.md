@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.24.0 (2026-12-29)
+
 ### Added
 
 - **`DynLib`** (`std/sys`): C libraries loaded at run time. `DynLib.open(names...)` takes the
