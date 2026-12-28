@@ -14,6 +14,13 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Added
 
+- **`DynLib`** (`std/sys`): C libraries loaded at run time. `DynLib.open(names...)` takes the
+  first name that loads, `symbol(name)` finds a function, `available()` and `error()` say
+  what is missing. For inline C, a `GravDynTable` fills a struct of function pointers in one
+  call, once per process, with needed, renamed and optional symbols. The standard library's
+  own bindings (OpenSSL, zlib, Brotli, zstd, libturbojpeg) use it. See
+  [DynLib](docs/std/sys/dynlib.md).
+
 - `Format.isFloat`, `isLong`, `isUInt`, `isByte` and `isBool`: whether the text is one, without
   an exception. `Format.toDoubleOr`, `toUIntOr`, `toByteOr` and `toBoolOr`: with a fallback.
 
@@ -87,6 +94,15 @@ Packages state the compiler versions they need in `grav.toml`
   inline C.
 
 ### Changed
+
+- **`Random` gives each thread numbers of its own.** Every thread started from the same fixed
+  seed, so all of them drew the same numbers, and `Random.seed` reached only the thread that
+  called it. A `Thread`'s numbers now depend on the seed in force when it is started and on
+  how many were started since that seed was set: `Random.seed(n)` before the threads makes
+  the numbers of all of them repeatable, if they are started in the same order. What the main
+  thread draws, and any thread after its own `Random.seed(n)`, has not changed. See
+  [Random](docs/std/core/random.md#threads-and-reproducible-runs) for what is and is not
+  repeatable (`async` tasks are not).
 
 - After a TLS handshake the connection's socket no longer blocks: TLS reads and writes wait
   in `poll` (one more system call for a read that has to wait), so the session's lock is
@@ -198,6 +214,9 @@ Packages state the compiler versions they need in `grav.toml`
   filters with the same items have different bytes.
 
 ### Fixed
+
+- `Tls.unavailableReason()` and the `NetError` of a TLS call without OpenSSL ended in
+  `could not be loaded: (null)`; they now give the system's reason, naming the library.
 
 - **`grav build --quick` builds with TinyCC again.** Every program that used the std fell
   back to `cc` ("TinyCC could not compile this program ... `__int128`"), so `--quick`
