@@ -48,6 +48,7 @@ add_executable(gravc
         src/sema/cells.cpp
         src/sema/sanitize.cpp
         src/sema/enums.cpp
+        src/sema/entry.cpp
         src/sema/typechecker_match.cpp
         src/sema/lints.cpp
         src/codegen/prune.cpp

@@ -179,7 +179,10 @@ void CodeGen::emitStackCheck(Block &body, const std::string &owner, const std::s
 
 void CodeGen::emitFunction(const FunctionDecl &fn) {
     resetLocalNames();
-    if (fn.fqName == "main") hasMain_ = true;
+    if (fn.fqName == "main") {
+        hasMain_ = true;
+        mainReturnsInt_ = fn.returnType.kind == TypeRef::Kind::Int && !fn.isAsync;
+    }
     defs_ += lineDirective(fn.line);
     defs_ += "GRAV_FN " + cTy(fn.returnType) + " " + funcCName(fn.fqName, fn.overloadIndex) +
              paramList(fn.params, "") + " {\n";
@@ -433,9 +436,9 @@ void CodeGen::emitMainWrapper() {
     defs_ += "    grav_argc = argc; grav_argv = argv;\n";
     defs_ += "    grav_install_faults();\n";
     if (!dynamicGlobals_.empty()) defs_ += "    grav_init_globals();\n";
-    if (hasMain_) defs_ += "    " + funcCName("main") + "();\n";
+    if (hasMain_) defs_ += std::string("    ") + (mainReturnsInt_ ? "int rc = " : "") + funcCName("main") + "();\n";
     if (!asyncDecls_.empty()) defs_ += "    grav_join_all(); /* finish tasks that were never awaited */\n";
-    defs_ += "    return 0;\n}\n";
+    defs_ += mainReturnsInt_ ? "    return rc;\n}\n" : "    return 0;\n}\n";
 }
 
 } // namespace grav

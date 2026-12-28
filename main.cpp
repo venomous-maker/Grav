@@ -51,6 +51,7 @@
 #include "lexer/preprocess.h"
 #include "parser/parser.h"
 #include "sema/enums.h"
+#include "sema/entry.h"
 #include "sema/monomorph.h"
 #include "sema/cells.h"
 #include "sema/sanitize.h"
@@ -762,6 +763,14 @@ static int gravMain(int argc, char **argv) {
                                        << " library instance method(s) from the last build\n";
             }
             grav::lowerEnumConstructors(*programPtr); // Shape.Circle(r) -> new Shape$Circle(r)
+            {   // fn main() / fn main(args: Array<string>), returning nothing or an int
+                auto entryErrors = grav::checkEntryPoint(*programPtr);
+                if (!entryErrors.empty()) {
+                    for (const auto &err : entryErrors) printDiag(err, srcMap);
+                    if (!gJson) std::cerr << "gravc: " << entryErrors.size() << " error(s); aborting\n";
+                    return 1;
+                }
+            }
             grav::boxAssignedCaptures(*programPtr);   // variables lambdas assign live in shared cells
             grav::applyInferences(*programPtr, inference);
             lap("parse", pass);
