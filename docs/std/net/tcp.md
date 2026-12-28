@@ -52,6 +52,9 @@ echo: hello
 - **Writing:** `write`, `writeLine`, `writeBytes`.
 - **Options:** `setTimeoutMs(ms)` makes a slow read or write throw `TimeoutError`;
   `setNoDelay(true)` turns off Nagle's algorithm for small, latency-sensitive messages.
+- **Threads:** one thread may read while another writes on the same connection,
+  over TLS too; `close()` from a third wakes both with a `NetError`. Two threads
+  reading at once (or two writing) need a lock of their own, or the bytes interleave.
 - **Errors** throw `NetError`, a subclass of `IOError`.
 
 Binary data is sent and received as [`Bytes`](../data/bytes.md).
@@ -74,7 +77,8 @@ A network failure: refused or reset connections, unknown hosts, and so on.
 
 ### class TcpStream
 
-One TCP connection.
+One TCP connection. One thread may read while another writes, plain or TLS;
+two threads reading at once (or two writing) need a lock of their own.
 
 **Constructors**
 
@@ -109,7 +113,7 @@ One TCP connection.
 - `fn remoteIp() -> string` — The IP address the connection reached ("93.184.215.14", "2606:2800::1"), from the socket rather than the name it was opened with; "" when closed.
 - `fn localPort() -> int` — The local port of this connection.
 - `fn shutdownWrite()` — Stop sending (the peer sees end of input) but keep reading. Over TLS it sends close_notify first, so the peer sees a clean end rather than a cut one.
-- `fn close()` — Closes the connection (a second close does nothing).
+- `fn close()` — Closes the connection (a second close does nothing). A thread waiting to read or write on it wakes with a NetError.
 - `fn handle() -> byte*` — The connection's internal state, for lib/net code (TLS).
 - `fn fileno() -> int` — The socket's file descriptor (for polling it).
 - `fn hasBufferedInput() -> bool` — Whether input has already arrived that a read would return without waiting (bytes in the buffer, or decrypted TLS data).
