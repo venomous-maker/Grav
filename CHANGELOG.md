@@ -103,7 +103,16 @@ Packages state the compiler versions they need in `grav.toml`
 - `static const NAME: T = value` in a class, and `const NAME: T = value` in a class body: the same
   as `static readonly`.
 
+- Variadic forms beside the array ones: `Path.join("usr", "local", "bin")`,
+  `Cors.allowOrigins("https://a.example", "https://b.example")`,
+  `Process.trapSignals(Process.SIGTERM(), Process.SIGINT())` and `HashSet.addAll("c", "d")`;
+  `setOf("a", "b")` builds a `HashSet` as `mapOf` builds a `HashMap`.
+
 ### Changed
+
+- `Path.join` builds its result in one allocation (about 3× as fast for 7 parts), and
+  `Path.combine` no longer makes a temporary array (4× as fast for 2 parts, 6× for 3). The
+  results are the same.
 
 - **`Random` gives each thread numbers of its own.** Every thread started from the same fixed
   seed, so all of them drew the same numbers, and `Random.seed` reached only the thread that
