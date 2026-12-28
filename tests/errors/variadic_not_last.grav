@@ -1,0 +1,4 @@
+class C {
+    constructor(...xs: int, last: int) { }
+}
+fn main() { }

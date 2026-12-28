@@ -1,0 +1,3 @@
+gravc: tests/errors/variadic_lambda.grav:2:16: parse error: a lambda cannot have a variadic parameter
+        let f = fn(...xs: int) => 1
+                   ^

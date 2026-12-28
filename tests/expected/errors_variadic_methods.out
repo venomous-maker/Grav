@@ -1,0 +1,117 @@
+gravc: tests/errors/variadic_methods.grav:42:5: warning: unused variable 'f'
+        let f = b.log
+        ^
+gravc: tests/errors/variadic_methods.grav:43:5: warning: unused variable 'g'
+        let g = Base.make
+        ^
+gravc: tests/errors/variadic_methods.grav:44:5: warning: unused variable 'c'
+        let c = new Child()
+        ^
+gravc: tests/errors/variadic_methods.grav:45:5: warning: unused variable 'd'
+        let d = new Child(1, 2)
+        ^
+gravc: tests/errors/variadic_methods.grav:46:5: warning: unused variable 'e'
+        let e = new Pair("x", "y")
+        ^
+gravc: tests/errors/variadic_methods.grav:47:5: warning: unused variable 'h'
+        let h = new Fixed(...nums)
+        ^
+gravc: tests/errors/variadic_methods.grav:9:5: sema error: duplicate method 'twice' with the same parameter types in class 'Base'
+        fn twice(...xs: int) { print(xs.length) }
+        ^
+gravc: tests/errors/variadic_methods.grav:11:28: sema error: override of 'log' must take a variadic parameter ('...parts: string'), like the method in 'Base'
+    class Drops extends Base { fn log(level: int, parts: string) { print("${level} ${parts}") } }
+                               ^
+gravc: tests/errors/variadic_methods.grav:12:27: sema error: override of 'one' must not take a variadic parameter ('x: int'), like the method in 'Base'
+    class Adds extends Base { fn one(...x: int) { print(x.length) } }
+                              ^
+gravc: tests/errors/variadic_methods.grav:14:30: sema error: override of 'grow' must take a variadic parameter ('...by: int'), like the method in 'Shape'
+    class Square extends Shape { fn grow(by: int) { print(by) } }
+                                 ^
+gravc: tests/errors/variadic_methods.grav:17:5: sema error: method 'put' in 'Bad' must take a variadic parameter ('...xs: int'), like the one in interface 'Sink'
+        fn put(xs: int) { print(xs) }
+        ^
+gravc: tests/errors/variadic_methods.grav:18:5: sema error: method 'single' in 'Bad' must not take a variadic parameter ('x: int'), like the one in interface 'Sink'
+        fn single(...x: int) { print(x.length) }
+        ^
+gravc: tests/errors/variadic_methods.grav:23:27: sema error: constructor of 'Late' must call super(...): 'Pair' has no constructor without parameters
+    class Late extends Pair { constructor() { print("no super") } }
+                              ^
+gravc: tests/errors/variadic_methods.grav:25:58: type error: the variadic parameter 'xs' cannot be used in a closure (a lambda, a generator, a match value or a collection literal): its elements last only as long as the call; copy what is needed into a variable first
+        fn later(...xs: int) -> fn() -> int { return fn() => xs[0] }
+                                                             ^
+gravc: tests/errors/variadic_methods.grav:26:54: type error: the variadic parameter 'xs' cannot be used in a closure (a lambda, a generator, a match value or a collection literal): its elements last only as long as the call; copy what is needed into a variable first
+        fn each(...xs: int) -> Iterator<int> { for (x in xs) { yield x } }
+                                                         ^
+gravc: tests/errors/variadic_methods.grav:32:10: type error: in the call to method 'Base.log': the argument for 'level' is missing
+        b.log()
+             ^
+gravc: tests/errors/variadic_methods.grav:33:11: type error: argument 1 to method 'Base.log(level: int, ...parts: string)' expects int, but got string
+        b.log("x")
+              ^
+gravc: tests/errors/variadic_methods.grav:34:19: type error: argument 3 to method 'Base.log(level: int, ...parts: string)' expects string, but got int
+        b.log(1, "a", 2)
+                      ^
+gravc: tests/errors/variadic_methods.grav:35:17: type error: the spread elements are int, but method 'Base.log' takes string
+        b.log(1, ...nums)
+                    ^
+gravc: tests/errors/variadic_methods.grav:36:11: type error: argument 1 expects int, but got string
+        b.log("x", ...words)
+              ^
+gravc: tests/errors/variadic_methods.grav:37:10: type error: in the call to method 'Base.log': a function with a variadic parameter takes no named arguments
+        b.log(level: 1)
+             ^
+gravc: tests/errors/variadic_methods.grav:38:10: type error: in the call to method 'Base.log': a function with a variadic parameter takes no named arguments
+        b.log(level: 1, ...words)
+             ^
+gravc: tests/errors/variadic_methods.grav:39:10: type error: '...' spreads into a variadic parameter, and method 'Base.one' has none in that position
+        b.one(...nums)
+             ^
+gravc: tests/errors/variadic_methods.grav:40:11: type error: no overload of method 'Base.many' matches (bool); candidates are:
+    (...xs: int) -> int
+    (...xs: string) -> int
+        b.many(true)
+              ^
+gravc: tests/errors/variadic_methods.grav:41:11: type error: no overload of method 'Base.many' matches (...float)
+        b.many(...[1.5])
+              ^
+gravc: tests/errors/variadic_methods.grav:42:14: type error: method 'Base.log' has a variadic parameter, so it cannot be used as a value: call it, or wrap the call in a lambda
+        let f = b.log
+                 ^
+gravc: tests/errors/variadic_methods.grav:43:17: type error: static method 'Base.make' has a variadic parameter, so it cannot be used as a value: call it, or wrap the call in a lambda
+        let g = Base.make
+                    ^
+gravc: tests/errors/variadic_methods.grav:44:13: type error: in the call to constructor of 'Child': the argument for 'n' is missing
+        let c = new Child()
+                ^
+gravc: tests/errors/variadic_methods.grav:45:26: type error: argument 2 to constructor of 'Child(n: int, ...rest: string)' expects string, but got int
+        let d = new Child(1, 2)
+                             ^
+gravc: tests/errors/variadic_methods.grav:46:22: type error: argument 1 to constructor of 'Pair(n: int, ...rest: string)' expects int, but got string
+        let e = new Pair("x", "y")
+                         ^
+gravc: tests/errors/variadic_methods.grav:47:13: type error: '...' spreads into a variadic parameter, and constructor of 'Fixed' has none in that position
+        let h = new Fixed(...nums)
+                ^
+gravc: tests/errors/variadic_methods.grav:49:10: type error: '...' spreads into a variadic parameter, and a function value has none
+        twice(...nums)
+             ^
+gravc: tests/errors/variadic_methods.grav:50:14: type error: '...' spreads into a variadic parameter, and this call has none
+        print(str(...nums))
+                 ^
+gravc: tests/errors/variadic_methods.grav:52:21: type error: argument 1 to static method 'Base.make(...xs: int) -> int' expects int, but got string
+        p.n = Base.make("a")
+                        ^
+gravc: tests/errors/variadic_methods.grav:56:39: type error: cannot assign to an element of the variadic parameter 'xs' (string): it belongs to the caller; copy it into a variable first
+        fn strings(...xs: string) { xs[0] = "new" }
+                                          ^
+gravc: tests/errors/variadic_methods.grav:57:38: type error: cannot assign to an element of the variadic parameter 'xs' (string): it belongs to the caller; copy it into a variable first
+        fn joined(...xs: string) { xs[0] += "more" }
+                                         ^
+gravc: tests/errors/variadic_methods.grav:58:55: type error: cannot assign to an element of the variadic parameter 'xs' (Label): it belongs to the caller; copy it into a variable first
+        fn fields(...xs: Label) { xs[0].n = 1  xs[0].text = "new" }
+                                                          ^
+gravc: tests/errors/variadic_methods.grav:59:37: type error: cannot assign to an element of the variadic parameter 'xs' (Base): it belongs to the caller; copy it into a variable first
+        fn objects(...xs: Base) { xs[0] = new Base() }
+                                        ^
+gravc: 32 error(s); aborting

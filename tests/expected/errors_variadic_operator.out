@@ -1,0 +1,3 @@
+gravc: tests/errors/variadic_operator.grav:2:18: parse error: an operator method cannot have a variadic parameter
+        fn operator+(...others: C) -> C { return self }
+                     ^

@@ -1,0 +1,17 @@
+running 15 tests
+  ok    zero, one and many arguments
+  ok    indexes past the arguments throw
+  ok    spreading arrays, Arrays and variadic parameters
+  ok    nested calls
+  ok    overloads
+  ok    objects and strings as elements
+  ok    generic classes and methods
+  ok    constructors: super(...), inherited and forwarded
+  ok    virtual calls and super.method
+  ok    interfaces, traits, delegates and enums
+  ok    arguments are evaluated left to right
+  ok    every kind of element
+  ok    a thrown constructor or method leaves nothing behind
+  ok    every element is released once
+  ok    reflection lists a variadic method, and does not call it
+result: 15 passed, 0 failed

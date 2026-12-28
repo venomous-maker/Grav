@@ -1,0 +1,3 @@
+gravc: tests/errors/variadic_default.grav:2:23: parse error: a variadic parameter cannot have a default value
+        fn m(...xs: int = 1) { }
+                          ^
