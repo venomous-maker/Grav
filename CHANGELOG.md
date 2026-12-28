@@ -67,6 +67,11 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Changed
 
+- After a TLS handshake the connection's socket no longer blocks: TLS reads and writes wait
+  in `poll` (one more system call for a read that has to wait), so the session's lock is
+  not held while waiting. `readAvailable` on a TLS connection no longer changes the
+  socket's flags.
+
 - `serveDir` streams files of any size in 64 KB pieces, and answers HEAD, 304 and Range
   without reading more than it sends; `HttpResponse.file` does the same for files over 1 MiB,
   whose `bodyBytes` is then empty (an `after` hook blanks one with `withBody("")`). With
@@ -165,6 +170,19 @@ Packages state the compiler versions they need in `grav.toml`
   filters with the same items have different bytes.
 
 ### Fixed
+
+- **TLS from several threads.** A TLS connection read on one thread while another wrote
+  to it (a `wss://` WebSocket's `receive()` and `send()`, a `TcpStream` from `Tls.connect` or
+  `HttpServer.startTls`) called OpenSSL on one session from two threads at once, which
+  OpenSSL forbids: records came out corrupted, connections were reset, and a writer could
+  wait for ever behind a reader. Each session now has a lock, and a read that waits for
+  input lets go of it, so a waiting reader never holds up a write. Reads and writes are
+  still bounded by `setTimeoutMs` and a `Context`'s deadline and cancel.
+
+- **`close()` from another thread** now wakes a thread waiting to read or write on the
+  connection with a `NetError` ("... ended: the connection was closed"), plain or TLS. A
+  plain reader used to wait until its timeout, and a TLS one could use the freed session.
+  Closing from two threads at once closes once.
 
 - `Http2Client` returned an answer empty when its HEADERS ended the stream but went on
   in a CONTINUATION frame, and for a stream already reset decoded only the last
