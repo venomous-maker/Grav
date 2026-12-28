@@ -53,9 +53,15 @@ Parsing rules to know:
   and a number past a double's range (`"1e999"`) are refused, so a `x <= 0` or
   `x > limit` check on the result holds. `isNumber` and `toFloatOr` agree.
   `Float.parse` still reads `"nan"` and `"inf"`, for when they are wanted.
-- To avoid the exception, check with `isInt` / `isNumber` first, or use
-  `toIntOr(s, fallback)`, `toLongOr` and `toFloatOr`.
-- `toBool` is `true` for `"true"`, `"1"`, `"yes"`, `"y"` and `"on"` in any case.
+- To avoid the exception, check first or use a fallback. `isLong`, `isUInt`, `isByte`
+  and `isFloat` (the same as `isNumber`) are true exactly when `toLong`, `toUInt`,
+  `toByte` and `toFloat` would not throw; `isInt` is true for an integer of any size.
+  `toIntOr(s, fallback)`, `toLongOr`, `toUIntOr`, `toByteOr`, `toFloatOr` and
+  `toDoubleOr` return the fallback instead of throwing.
+- `toBool` is `true` for `"true"`, `"1"`, `"yes"`, `"y"` and `"on"` in any case, and
+  `false` for anything else. `isBool` tells whether the text is one of those or of
+  `"false"`, `"0"`, `"no"`, `"n"` and `"off"`; `toBoolOr(s, fallback)` returns the
+  fallback for other text.
 
 ## API
 
@@ -76,9 +82,18 @@ Parses strings into primitive values.
 - `static fn toBool(s: string) -> bool` — true for "true", "1", "yes", "y", "on" (any case); false otherwise.
 - `static fn isInt(s: string) -> bool` — Whether the text (spaces around allowed) is exactly one integer.
 - `static fn isNumber(s: string) -> bool` — Whether the text (spaces around allowed) is exactly one finite decimal number.
+- `static fn isFloat(s: string) -> bool` — Whether toFloat reads the text: the same as isNumber (a whole number is one too).
+- `static fn isLong(s: string) -> bool` — Whether toLong reads the text: an integer that fits in a long (isInt looks at the form alone, whatever the size).
+- `static fn isUInt(s: string) -> bool` — Whether toUInt reads the text: an integer from 0 to 4294967295.
+- `static fn isByte(s: string) -> bool` — Whether toByte reads the text: an integer from 0 to 255.
+- `static fn isBool(s: string) -> bool` — Whether the text says yes or no: a word toBool takes for true, or "false", "0", "no", "n" or "off" (any case).
 - `static fn toIntOr(s: string, fallback: int) -> int` — Parse, or return `fallback` unless the whole text is a valid number.
 - `static fn toLongOr(s: string, fallback: long) -> long` — Parses a long, or returns `fallback` unless the text is a valid long.
 - `static fn toFloatOr(s: string, fallback: float) -> float` — Parses a float, or returns `fallback` unless the text is a valid number.
+- `static fn toDoubleOr(s: string, fallback: double) -> double` — Parses a double, or returns `fallback` unless the text is a valid number.
+- `static fn toUIntOr(s: string, fallback: uint) -> uint` — Parses a uint, or returns `fallback` unless the text is a valid uint.
+- `static fn toByteOr(s: string, fallback: byte) -> byte` — Parses a byte, or returns `fallback` unless the text is a valid byte.
+- `static fn toBoolOr(s: string, fallback: bool) -> bool` — Reads yes or no, or returns `fallback` unless the text is a word isBool knows (toBool takes any other text for false).
 - `static fn parseInt(s: string, base: int, fallback: long) -> long` — Parse in another base: Format.parseInt("ff", 16) == 255 (fallback if invalid).
 - `static fn toStr(n: int) -> string` — The number as text (same as str(n)).
 - `static fn hex(n: int) -> string` — The number in hexadecimal: 255 -> "0xff".
