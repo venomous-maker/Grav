@@ -5,6 +5,8 @@
 `HashSet<T>` holds each value at most once, with O(1) average `add`, `contains`
 and `remove`. Elements can be any type `HashMap` accepts as a key. Iteration
 order is not defined; use [`Set`](set.md) to keep insertion order.
+`setOf("a", "b")` builds one from values, as `mapOf` does for a `HashMap`, and
+`addAll` takes values (`s.addAll("c", "d")`) or an array.
 
 ```grav
 import "std"
@@ -54,6 +56,7 @@ false
 
 - `fn add(item: T) -> bool` — Adds `item` unless present; reports whether it was added.
 - `fn addAll(items: Array<T>)` — Adds every element of an array.
+- `fn addAll(...items: T)` — Adds each of the items: set.addAll("a", "b").
 - `fn contains(item: T) -> bool` — Whether the set has `item`.
 - `fn remove(item: T) -> bool` — Removes `item`; whether it was there.
 - `fn size() -> int` — The number of elements.
@@ -76,5 +79,9 @@ false
 - `fn any(f: fn(T) -> bool) -> bool` — Whether f holds for some element.
 - `fn all(f: fn(T) -> bool) -> bool` — Whether f holds for every element (true when empty).
 - `fn removeWhere(f: fn(T) -> bool) -> int` — Removes the elements f holds for; returns how many.
+
+### Functions
+
+- `fn setOf<T>(...items: T) -> HashSet<T>` — A HashSet holding the items: setOf("a", "b") (repeats kept once), as mapOf builds a HashMap.
 
 <!-- api:end -->
