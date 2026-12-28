@@ -1,0 +1,4 @@
+class K {
+    static const fn limit() -> int { return 1 }
+}
+fn main() {}

@@ -1,0 +1,8 @@
+fn g(a: long, b: int = 1) -> string { return "l" }
+fn g(a: double, b: int = 1) -> string { return "d" }
+fn h(a: string, b: int = 1) -> string { return "s" }
+fn h(a: int, b: int = 1) -> string { return "i" }
+fn main() {
+    print(g(1, b: 2))
+    print(h(true, b: 2))
+}

@@ -1,0 +1,16 @@
+gravc: tests/errors/lambda_default_value.grav:4:7: type error: 'g' is a function with default values: it cannot be assigned again (its calls leave arguments out); declare another
+        g = fn(x: int, y: int) => x
+          ^
+gravc: tests/errors/lambda_default_value.grav:5:37: type error: a lambda's default values are for calls by the name it is bound to (`let f = fn(...)`); here it is a value, called with every argument
+        print(apply(fn(a: int, b: int = 1) => a))
+                                        ^
+gravc: tests/errors/lambda_default_value.grav:6:36: type error: the default value of 'y' is an int, but the parameter is a string
+        let h = fn(x: int, y: string = 5) => x
+                                       ^
+gravc: tests/errors/lambda_default_value.grav:8:34: type error: the default value of 'by' uses the local variable 'base': a default can use constants, globals and functions, not a block's variables
+        let k = fn(x: int, by: int = base) => x + by
+                                     ^
+gravc: tests/errors/lambda_default_value.grav:9:12: type error: in the call to 'g': there is no parameter named 'z'
+        print(g(1, z: 2))
+               ^
+gravc: 5 error(s); aborting

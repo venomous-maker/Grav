@@ -1,0 +1,7 @@
+gravc: tests/errors/static_const_assign.grav:6:6: type error: cannot assign to constant static field 'LIMIT'
+        K.LIMIT = 3
+         ^
+gravc: tests/errors/static_const_assign.grav:7:6: type error: cannot assign to constant static field 'NAME'
+        K.NAME = "x"
+         ^
+gravc: 2 error(s); aborting
