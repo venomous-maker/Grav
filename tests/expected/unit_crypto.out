@@ -1,4 +1,4 @@
-running 5 tests
+running 8 tests
   ok    digests and HMAC match the published vectors
   ok    AES-GCM seals, and refuses altered data or the wrong key
 rsa-2048: rsa 2048 bits, jwk RSA
@@ -18,4 +18,7 @@ no exp: the token has no expiry
 audience: the token is for another audience
 garbage: a JWT has three parts
   ok    JWTs: every algorithm, and what refuses a token
-result: 5 passed, 0 failed
+  ok    pbkdf2 with sha1 gives RFC 6070's keys
+  ok    pbkdf2 with sha256, sha384 and sha512, as Hash.pbkdf2Sha256 and Python's hashlib
+  ok    pbkdf2 refuses what it cannot do
+result: 8 passed, 0 failed

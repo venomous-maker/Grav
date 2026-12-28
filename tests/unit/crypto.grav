@@ -120,3 +120,56 @@ test "JWTs: every algorithm, and what refuses a token" {
     check("garbage", "a.b", hs, opts)
     for (r in refused) { println(r) }
 }
+
+fn pbkdf2Hex(alg: string, password: string, salt: string, iterations: long, length: int) -> string {
+    return Crypto.pbkdf2(alg, Bytes.fromString(password), Bytes.fromString(salt), iterations, length).toHex()
+}
+
+test "pbkdf2 with sha1 gives RFC 6070's keys" {
+    if (!Crypto.available()) { return }
+    assertEq(pbkdf2Hex("sha1", "password", "salt", 1, 20), "0c60c80f961f0e71f3a9b524af6012062fe037a6")
+    assertEq(pbkdf2Hex("sha1", "password", "salt", 2, 20), "ea6c014dc72d6f8ccd1ed92ace1d41f0d8de8957")
+    assertEq(pbkdf2Hex("sha1", "password", "salt", 4096, 20), "4b007901b765489abead49d926f721d065a429c1")
+    assertEq(pbkdf2Hex("sha1", "passwordPASSWORDpassword", "saltSALTsaltSALTsaltSALTsaltSALTsalt", 4096, 25),
+             "3d2eec4fe41c849b80c8d83662c0e44a8b291a964cf2f07038")
+    // a NUL inside both (Bytes, not strings)
+    let pw = Bytes.fromHex("7061737300776f7264")
+    let salt = Bytes.fromHex("7361006c74")
+    assertEq(Crypto.pbkdf2("SHA1", pw, salt, 4096, 16).toHex(), "56fa6aa75548099dcc37d7f03425e0c3")
+}
+
+test "pbkdf2 with sha256, sha384 and sha512, as Hash.pbkdf2Sha256 and Python's hashlib" {
+    if (!Crypto.available()) { return }
+    assertEq(pbkdf2Hex("sha256", "password", "salt", 1, 32), "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b")
+    assertEq(pbkdf2Hex("sha256", "password", "salt", 4096, 32), "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a")
+    for (i in 0..20) {
+        let pw = "p" + Str.repeat("w", i * 7)
+        let salt = Str.repeat("s", i * 13 % 70)
+        assertEq(pbkdf2Hex("sha256", pw, salt, (i + 1) as long, 1 + i * 9), Hash.pbkdf2Sha256(pw, salt, (i + 1) as long, 1 + i * 9))
+    }
+    let salt = Bytes.fromHex("000102030405060708090a0b0c0d0e0f")
+    assertEq(Crypto.pbkdf2("sha512", Bytes.fromString("grav"), salt, 1000, 64).toHex(),
+             "59f46e49e1398328440dc06a30d1acff1608ad747811fe4ba62b092e4cb882f67e6ea85992fdd3930de9dfd6051bda9f79ff920a89fe2ce17028803752325bdb")
+    assertEq(Crypto.pbkdf2("sha384", new Bytes(), new Bytes(), 3, 48).toHex(),
+             "c3a702cb4faaabd111e2b64fd7851aa27834875d34341d0e3b3625175571f87c35d09b9d791f77b3c52ff265eec208cf")
+    assertEq(Crypto.pbkdf2("sha256", Bytes.fromString("x"), Bytes.fromString("y"), 1, 1024).size(), 1024)
+}
+
+test "pbkdf2 refuses what it cannot do" {
+    if (!Crypto.available()) { return }
+    let k = Bytes.fromString("k")
+    let kinds = new Array<string>()
+    let tries: Array<fn()> = [
+        fn() { Crypto.pbkdf2("sha256", k, k, 0, 32) },
+        fn() { Crypto.pbkdf2("sha256", k, k, 2147483648, 32) },
+        fn() { Crypto.pbkdf2("sha256", k, k, 1, 0) },
+        fn() { Crypto.pbkdf2("sha256", k, k, 1, 1025) },
+        fn() { Crypto.pbkdf2("md5", k, k, 1, 16) }
+    ]
+    for (t in tries) {
+        let kind = "none"
+        try { t() } catch (e: Exception) { kind = e.kind() }
+        kinds.push(kind)
+    }
+    assertEq("${kinds}", "[\"ValueError\", \"ValueError\", \"ValueError\", \"ValueError\", \"ValueError\"]")
+}
