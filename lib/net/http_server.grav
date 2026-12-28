@@ -504,12 +504,14 @@ namespace std.net {
         }
         // Any origin, without credentials (a public API).
         static fn allowAll() -> Cors { return new Cors().allowOrigin("*"); }
-        // Only these origins.
-        static fn allowOrigins(list: Array<string>) -> Cors {
+        // Only these origins: Cors.allowOrigins("https://a.example", "https://b.example").
+        static fn allowOrigins(...origins: string) -> Cors {
             let c = new Cors();
-            for (o in list) { c.allowOrigin(o); }
+            for (o in origins) { c.allowOrigin(o); }
             return c;
         }
+        // The same, for origins in an array (read from configuration, say).
+        static fn allowOrigins(list: Array<string>) -> Cors { return Cors.allowOrigins(...list); }
         // Adds an allowed origin ("*" for any); returns this policy.
         public fn allowOrigin(origin: string) -> Cors {
             self.origins.push(Str.endsWith(origin, "/") ? origin[..origin.length - 1] : origin);
