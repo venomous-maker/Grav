@@ -196,6 +196,7 @@ private:
     bool looksLikeStructLiteral() const;
     bool looksLikeGenericStatic() const;
     bool nullableMarkAhead() const;
+    bool pointerMarkAhead() const;   // `*` after `x as T`: a pointer or a multiplication
     bool typeAfterOperator_ = false; // parsing the type of `x as T` / `x is T`
     bool looksLikeCast() const; // C-style `(Type)value` at the current '('
     std::vector<ExprPtr> parseArguments();

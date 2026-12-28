@@ -388,7 +388,8 @@ TypeRef Parser::parseType(const char *context) {
     // Postfix type operators: `*` makes a pointer (`int*`, `Point**`); `[N]` makes
     // a fixed-length array (`int[8]`, `Point[3]`). They compose left-to-right.
     for (;;) {
-        if (matchToken(TokenType::Star)) {
+        if (check(TokenType::Star) && pointerMarkAhead()) {
+            advance();
             base = TypeRef::pointer(base);
         } else if (check(TokenType::LBracket)) {
             advance(); // '['
@@ -429,6 +430,24 @@ bool Parser::nullableMarkAhead() const {
             return true;
         default:
             return false;
+    }
+}
+
+// At `*` after a type: is it `T*` rather than a multiplication (as in
+// `x as long * 60000`)? Only a type after `as`/`is` can be followed by `*` the
+// operator; there a `*` followed, on its line, by what starts an operand multiplies.
+bool Parser::pointerMarkAhead() const {
+    if (!typeAfterOperator_ || pos_ + 1 >= tokens_.size()) return true;
+    const Token &n = tokens_[pos_ + 1];
+    if (n.line != tokens_[pos_].line) return true;
+    switch (n.type) {
+        case TokenType::Identifier: case TokenType::IntLiteral: case TokenType::FloatLiteral:
+        case TokenType::StringLiteral: case TokenType::True: case TokenType::False: case TokenType::Null:
+        case TokenType::New: case TokenType::Self: case TokenType::Super: case TokenType::LParen:
+        case TokenType::Minus: case TokenType::Bang: case TokenType::Tilde:
+            return false;
+        default:
+            return true;
     }
 }
 
@@ -905,6 +924,16 @@ DeclPtr Parser::parseClass(bool isAbstract) {
         bool isAbstractMethod = matchToken(TokenType::Abstract);
         bool isStatic = matchToken(TokenType::Static);
         bool isReadonly = matchToken(TokenType::Readonly);
+        // `static const LIMIT: int = 10` (or `const LIMIT: int = 10`): a static field
+        // that cannot be assigned, the same as `static readonly`.
+        const Token &constTok = peek();
+        bool isConstField = matchToken(TokenType::Const);
+        if (isConstField) {
+            if (isReadonly) fail(constTok, "write 'const' or 'readonly', not both");
+            if (isAbstractMethod || check(TokenType::Fn) || check(TokenType::Async))
+                fail(constTok, "'const' is for fields: `static const NAME: T = value`");
+            isStatic = isReadonly = true;
+        }
         const Token &asyncTok = peek();
         bool isAsyncMethod = matchToken(TokenType::Async);
         if (isAsyncMethod && !check(TokenType::Fn)) fail(peek(), "expected 'fn' after 'async'");

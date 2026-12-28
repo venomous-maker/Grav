@@ -835,10 +835,7 @@ StmtPtr Parser::parseLocalFunction() {
     auto lam = std::make_unique<LambdaExpr>();
     lam->line = kw.line; lam->col = kw.col;
     lam->params = parseParams("a function inside a block cannot have a variadic parameter");
-    for (const auto &p : lam->params) {
-        if (p.defaultValue) fail(name, "a function inside a block cannot have default values");
-        lam->paramTyped.push_back(true);
-    }
+    for (size_t i = 0; i < lam->params.size(); ++i) lam->paramTyped.push_back(true);
     lam->hasReturnType = true;
     lam->returnType = matchToken(TokenType::Arrow) ? parseType("as the return type") : TypeRef::prim(TypeRef::Kind::Void);
     yieldScopes_.push_back(0); // (a local function is a lambda: it cannot yield)
@@ -895,6 +892,7 @@ StmtPtr Parser::parseReturn() {
 }
 
 StmtPtr Parser::parseExprOrAssign() {
+    size_t exprFrom = pos_;
     ExprPtr expr = parseExpression();
     // Plain `=` or a compound assignment (`+=`, `-=`, `*=`, `/=`, `%=`).
     bool isCompound = false;
@@ -913,6 +911,7 @@ StmtPtr Parser::parseExprOrAssign() {
         default: break;
     }
     if (check(TokenType::Assign) || isCompound) {
+        size_t eqPos = pos_;
         const Token &eq = advance();
         // Names, member accesses, pointer dereferences, and element indexes are
         // assignable.
@@ -931,7 +930,58 @@ StmtPtr Parser::parseExprOrAssign() {
         stmt->compoundOp = compoundOp;
         stmt->target = std::move(expr);
         stmt->value = parseExpression();
-        return stmt;
+        if (isCompound || !check(TokenType::Assign)) return stmt;
+        // `a = b = c`: c is evaluated once, then given to each target from the right,
+        // as `{ let t = c; b = t; a = t; }` (each target evaluated once too).
+        // The value is evaluated before the targets, so a target that calls something
+        // would run after it, unlike `a[f()] = v`: such a chain is refused.
+        auto plainTarget = [&](size_t from, size_t to) {
+            for (size_t i = from; i < to; ++i) {
+                TokenType k = tokens_[i].type;
+                if (k == TokenType::LParen || k == TokenType::PlusPlus || k == TokenType::MinusMinus ||
+                    k == TokenType::New || k == TokenType::Await)
+                    fail(tokens_[i], "a target of a chained assignment cannot call a function or change a "
+                                     "variable (it would run after the value): assign the targets one at a time");
+            }
+        };
+        plainTarget(exprFrom, eqPos);
+        std::vector<std::unique_ptr<AssignStmt>> chain;
+        chain.push_back(std::move(stmt));
+        size_t valueFrom = eqPos + 1;
+        while (check(TokenType::Assign)) {
+            plainTarget(valueFrom, pos_);
+            const Token &eq2 = advance();
+            ExprPtr t = std::move(chain.back()->value);
+            if (as<NameExpr>(t.get()) == nullptr && as<MemberExpr>(t.get()) == nullptr &&
+                as<DerefExpr>(t.get()) == nullptr && as<IndexExpr>(t.get()) == nullptr)
+                fail(eq2, "the left-hand side of '=' is not assignable");
+            checkCapturedWrite(*t, eq2);
+            auto next = std::make_unique<AssignStmt>();
+            next->line = eq2.line;
+            next->col = eq2.col;
+            next->target = std::move(t);
+            valueFrom = pos_;
+            next->value = parseExpression();
+            chain.push_back(std::move(next));
+        }
+        auto out = std::make_unique<BlockStmt>();
+        out->line = eq.line;
+        out->col = eq.col;
+        std::string tmp = "chained__" + std::to_string(destructureCounter_++);
+        auto let = std::make_unique<LetStmt>();
+        let->line = chain.back()->line; let->col = chain.back()->col;
+        let->name = tmp;
+        let->quietUnused = true;
+        let->init = std::move(chain.back()->value);
+        out->block.statements.push_back(std::move(let));
+        for (size_t i = chain.size(); i-- > 0;) {
+            auto n = std::make_unique<NameExpr>();
+            n->line = chain[i]->line; n->col = chain[i]->col;
+            n->name = tmp;
+            chain[i]->value = std::move(n);
+            out->block.statements.push_back(std::move(chain[i]));
+        }
+        return out;
     }
     auto stmt = std::make_unique<ExprStmt>();
     stmt->line = expr->line;
