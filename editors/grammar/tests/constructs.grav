@@ -295,3 +295,15 @@ let kmOk = km.match(km.type) && KeywordMembers.in(["a"])
 //            ^^^^^ entity.name.function.method
 //                     ^^^^ variable.other.property
 //                                             ^^ entity.name.function.method
+
+// Variadic parameters on methods and constructors, spreads and ranges.
+class Tags {
+    constructor(first: string, ...tags: string) { self.add(...tags) }
+//                             ^^^ keyword.operator.spread
+//                                ^^^^ variable.parameter
+//                                                            ^^^^ variable.other.grav
+    fn add(...tags: string) { for (i in 0..tags.length) { print(tags[i]) } }
+//            ^^^^ variable.parameter
+//                                         ^^^^ variable.other.grav
+//                                              ^^^^^^ variable.other.property
+}
