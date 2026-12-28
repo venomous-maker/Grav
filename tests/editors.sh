@@ -135,6 +135,33 @@ node -e 'const [index, file] = process.argv.slice(1);
     expect("inlay hint " + name, hints[name], want);
   if (bad.length) { console.log(bad.join("\n")); process.exit(1); }' "$INDEX" "$T/values.grav" || fail "methods on built-in values in the editor"
 
+# Signature help for a variadic method and constructor: past the last parameter the
+# variadic one stays active.
+cat > "$T/variadic.grav" <<'EOF'
+class Tags {
+    constructor(first: string, ...rest: string) { }
+    fn add(n: int, ...tags: string) { }
+}
+fn main() {
+    let t = new Tags("a", "b", "c")
+    t.add(1, "x", "y", "z")
+}
+EOF
+node -e 'const { Workspace } = require(process.argv[1]), fs = require("fs"), file = process.argv[2], bad = [];
+  const ws = new Workspace({ compiler: "/nonexistent/grav" }), text = fs.readFileSync(file, "utf8"), lines = text.split("\n");
+  ws.setDoc(file, text);
+  const expect = (what, got, want) => { if (JSON.stringify(got) !== JSON.stringify(want)) bad.push(`${what}: got ${JSON.stringify(got)}, want ${JSON.stringify(want)}`); };
+  const at = (s, k) => { const i = lines.findIndex((l) => l.includes(s)); return { line: i, character: lines[i].indexOf(s) + k }; };
+  for (const [k, want] of [[6, 0], [9, 1], [14, 1], [19, 1]]) {
+    const sig = ws.signature(file, at("t.add(", k));
+    expect(`t.add( at ${k}`, sig && [sig.signatures[0].label, sig.activeParameter], ["Tags.add(n: int, ...tags: string)", want]);
+  }
+  for (const [k, want] of [[9, 0], [14, 1], [19, 1]]) {
+    const sig = ws.signature(file, at("new Tags(", k));
+    expect(`new Tags( at ${k}`, sig && sig.activeParameter, want);
+  }
+  if (bad.length) { console.log(bad.join("\n")); process.exit(1); }' "$INDEX" "$T/variadic.grav" || fail "signature help for variadic methods in the editor"
+
 # Refactoring and completion around classes: rename by declaration, organize
 # imports, reflect/super/cast/decorator completion, generics bound, parameter hints.
 mkdir -p "$T/ref"
