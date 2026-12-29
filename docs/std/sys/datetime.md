@@ -52,7 +52,8 @@ true
 `DateTime.parse` reads `YYYY-MM-DD` with an optional time (after a space or
 `T`), fractional seconds (`09:30:15.25`) and a zone (`Z`, `+03:00`, `-0500`;
 without one the time is local), or any layout given as a `strptime` pattern.
-`DateTime.tryParse` is the same but gives `null` for text that is not a date.
+`DateTime.tryParse` is the same, with a pattern or without, but gives `null` for
+text that is not a date or does not fit: `DateTime.tryParse(s, "%d/%m/%Y")`.
 
 A `DateTime` is a moment to the **microsecond**: `micros()` is the part past the
 second, `unixMicros()` the whole of it, and `DateTime.fromUnix(seconds, micros)`
@@ -140,6 +141,7 @@ true
 - `static fn parse(text: string) -> DateTime` — Parses "2024-02-28", "2024-02-28 09:30", "2024-02-28 09:30:15" or the ISO "2024-02-28T09:30:15", with optional fractional seconds (".25") and zone ("Z", "+03:00", "-0500"; local time without one); ValueError for anything else.
 - `static fn tryParse(text: string) -> DateTime` — As parse, but null for text that is not a date.
 - `static fn parse(text: string, pattern: string) -> DateTime` — Parses `text` with a strptime pattern such as "%d/%m/%Y %H:%M" (local time); ValueError when it does not fit.
+- `static fn tryParse(text: string, pattern: string) -> DateTime` — As parse with a pattern, but null for text that does not fit it.
 - `static fn ofUtc(year: int, month: int, day: int, hour: int = 0, minute: int = 0, second: int = 0) -> DateTime` — From UTC calendar fields (out-of-range fields roll over).
 - `static fn parseHttpDate(text: string) -> DateTime` — An HTTP date (RFC 9110, and the older RFC 850 and asctime forms); null when it is none.
 
