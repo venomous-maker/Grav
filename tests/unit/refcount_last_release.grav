@@ -4,9 +4,11 @@
 import "std"
 
 class Node {
+    static freed: AtomicInt = new AtomicInt(0)
     public v: int
     public next: Node
     constructor(v: int) { self.v = v; self.next = null }
+    destructor() { Node.freed.increment() }
 }
 class Hand {
     public n: Node
@@ -48,5 +50,7 @@ test "the last two references go at once, on two threads" {
     })
     for (let i = 1; i <= rounds; i++) { give(h, i); await_(h.done, 2 * i + 1) }
     t.join()
+    Thread.safePoint()
     assertEq(wrong.get(), 0)
+    assertEq(Node.freed.get(), rounds)               // (each once: not twice, and none left behind)
 }
