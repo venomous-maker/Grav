@@ -183,6 +183,27 @@ test "chains of readonly fields" {
     assertEq(slot.again(fn() { slot = null }), 6)
 }
 
+// An operator's other side, and an object shown as text, are held like any receiver.
+class Shown {
+    static at: Shown = null
+    private readonly runner: Runner = new Runner()
+    public name: string
+    constructor(name: string) { self.name = long(name) }
+    fn operator==(o: Shown) -> bool { Shown.at = null; return o.name == self.name }
+    fn toString() -> string { return "runs: " + str(self.runner.run(fn() { Shown.at = null })) }
+}
+
+test "the last reference is dropped by an operator, or by toString()" {
+    let a = new Shown("same")
+    Shown.at = new Shown("same")
+    assert(a == Shown.at)
+    Shown.at = new Shown("shown")
+    assertEq(str(Shown.at), "runs: 2")
+    Shown.at = new Shown("shown")
+    assertEq("(${Shown.at})", "(runs: 2)")
+    assert(Shown.at == null)
+}
+
 test "an exception through a call on a readonly field" {
     Globals.owner = new Owner("thrown")
     let caught = false

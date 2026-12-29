@@ -1,6 +1,8 @@
-running 4 tests
+running 6 tests
   ok    repeated keys: the last value, at the first key's place
   ok    keys: escaped, shared across records, empty
   ok    values: nesting, numbers, literals, whitespace
   ok    errors say where
-result: 4 passed, 0 failed
+  ok    Json.write appends to a StringBuilder what Json.of(x).toJson() gives
+  ok    Json.write quotes every string as Json.quote does
+result: 6 passed, 0 failed

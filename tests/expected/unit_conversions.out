@@ -1,4 +1,4 @@
-running 10 tests
+running 11 tests
   ok    floats print the shortest text that reads back the same
   ok    integer literals beyond int are longs
   ok    text to integers checks the range
@@ -9,4 +9,5 @@ running 10 tests
   ok    numbers into enums must name a member
   ok    downcasts check the class
   ok    ?? evaluates its left side once
-result: 10 passed, 0 failed
+  ok    str(float): the shortest text that reads back
+result: 11 passed, 0 failed

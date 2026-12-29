@@ -173,3 +173,33 @@ test "pbkdf2 refuses what it cannot do" {
     }
     assertEq("${kinds}", "[\"ValueError\", \"ValueError\", \"ValueError\", \"ValueError\", \"ValueError\"]")
 }
+
+// SHA-256 in the library (the CPU's instructions, or portable C) against OpenSSL's, for
+// every length around a block and long ones.
+fn viaOpenSsl(s: string) -> string {
+    return %{ ({ unsigned char d[64]; unsigned n = 0; void* c = grav_cr.EVP_MD_CTX_new();
+                 grav_cr.EVP_DigestInit_ex(c, grav_cr.EVP_sha256(), 0); grav_cr.EVP_DigestUpdate(c, s, strlen(s)); grav_cr.EVP_DigestFinal_ex(c, d, &n);
+                 grav_cr.EVP_MD_CTX_free(c); grav_hash_hex(d, 32); }) %} as string
+}
+fn hmacViaOpenSsl(k: string, s: string) -> string {
+    return %{ ({ unsigned char d[64]; unsigned n = 0; grav_cr.HMAC(grav_cr.EVP_sha256(), k, (int)strlen(k), (const unsigned char*)s, strlen(s), d, &n); grav_hash_hex(d, 32); }) %} as string
+}
+
+test "SHA-256 and HMAC-SHA256 give what OpenSSL's do at every length" {
+    if (!Crypto.available()) { return }
+    let wrong = 0
+    let text = ""
+    for (i in 0..600) {
+        text += str(i * 7919 % 10)
+        let s = i % 50 == 49 ? Str.repeat(text, i / 25) : text
+        let key = Str.repeat("k", i % 131 + 1)
+        let b = Bytes.fromString(s)
+        let want = viaOpenSsl(s)
+        if (Hash.sha256(s) != want || Hash.sha256Bytes(b) != want || Crypto.sha256(b).toHex() != want) { wrong += 1 }
+        let mac = hmacViaOpenSsl(key, s)
+        if (Hash.hmacSha256(key, s) != mac || Crypto.hmac("sha256", Bytes.fromString(key), b).toHex() != mac) { wrong += 1 }
+    }
+    assertEq(wrong, 0)
+    assertEq(Crypto.sha256(new Bytes(4)).toHex(), Hash.sha256(""))
+    assertEq(Hash.sha256Bytes(new Bytes()), Hash.sha256(""))
+}

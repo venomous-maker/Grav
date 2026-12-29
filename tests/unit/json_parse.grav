@@ -65,3 +65,46 @@ test "errors say where" {
     assert(Str.contains(msg, "line 2, column 14"), msg)
     assertEq(Json.tryParse("{"), null)
 }
+
+enum WriteLevel { Low, High }
+
+test "Json.write appends to a StringBuilder what Json.of(x).toJson() gives" {
+    let sb = new StringBuilder()
+    Json.write(sb, "a \"b\"\n").append(",")
+    Json.write(sb, 42).append(",")
+    Json.write(sb, -9223372036854775807 as long).append(",")
+    Json.write(sb, 2.5).append(",")
+    Json.write(sb, true).append(",")
+    Json.write(sb, null).append(",")
+    let zero = 0.0
+    Json.write(sb, 1.0 / zero).append(",")
+    Json.write(sb, Json.object().set("k", Json.array().push(1 as long).push("x"))).append(",")
+    Json.write(sb, WriteLevel.High).append(",")
+    Json.write(sb, Decimal.parse("19.90")).append(",")
+    Json.write(sb, %{ ~0ULL %} as ulong)
+    assertEq(sb.toString(), "\"a \\\"b\\\"\\n\",42,-9223372036854775807,2.5,true,null,null,{\"k\":[1,\"x\"]},\"High\",\"19.90\",18446744073709551615")
+    let v = Json.parse("{\"a\": [1, 2.5, null, {\"b\": \"\\u20ac\"}]}")
+    sb.clear()
+    assertEq(v.writeTo(sb.append("x")).toString(), "x" + v.toJson())
+}
+
+test "Json.write quotes every string as Json.quote does" {
+    let wrong = 0
+    let q = 1 as long
+    let sb = new StringBuilder()
+    for (i in 0..20000) {
+        q = (q * 25214903917 + 11) & 281474976710655
+        let n = (q / 65536) % 40
+        // letters, controls, quotes and backslashes, high bytes: well-formed UTF-8 or not
+        let s = %{ ({ char* r = grav_str_new((size_t)n); unsigned long long x = (unsigned long long)q;
+                      static const char* const odd[] = { "\"", "\\", "\n", "\x01", "\x1f", "\x7f", "\xc3\xa9", "\xe2\x82\xac", "\xf0\x9f\x98\x80", "\xed\xa0\x80", "\xff", "\xc0\xaf" };
+                      int k = 0;
+                      while (k < n) { x = x * 6364136223846793005ULL + 1442695040888963407ULL; const char* t = odd[(x >> 40) % 12]; int m = (int)strlen(t);
+                                      if ((x >> 50) % 10 < (unsigned)(i % 4) && k + m <= n) { memcpy(r + k, t, (size_t)m); k += m; } else r[k++] = (char)('a' + (x >> 33) % 26); }
+                      r[n] = 0; r; }) %} as string
+        sb.clear()
+        if (Json.write(sb, s).toString() != Json.quote(s)) { wrong += 1 }
+        if (s.isEmpty() ? sb.length() != 2 : i % 4 == 0 && sb.length() != s.length + 2) { wrong += 1 }
+    }
+    assertEq(wrong, 0)
+}
