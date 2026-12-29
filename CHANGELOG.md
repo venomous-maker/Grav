@@ -28,6 +28,13 @@ Packages state the compiler versions they need in `grav.toml`
   - an operator break that leaves the line too long, or a scrap like `0) {`, gives
     way to a chain or a map literal.
 
+- `grav fmt` is faster: 8% fewer instructions than 1.25.0's on a formatted file
+  (`lib/net/http.grav`), 23% fewer on one that needs formatting, 40% fewer on deeply
+  nested code. Its tokens are views into the source, not copies. Keywords and operators
+  are compared by length and bytes, with no `strlen` or tree lookup. Standard input is
+  read in blocks, not a byte at a time. A wrap round that would only meet long lines
+  with no place to break is skipped. Its output is unchanged.
+
 ### Fixed
 
 - `grav fmt` spaced the type arguments of an extension method on a generic receiver
