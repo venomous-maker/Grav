@@ -793,7 +793,7 @@ static long long grav_explicit_merge(void* o, long long extra) {
     struct GravObject* g = (struct GravObject*)o;
     long long local = (long long)GRAV_LOCAL_GET(g);
     GRAV_LOCAL_SET(g, 0);
-    __atomic_store_n(&g->__owner, 0u, __ATOMIC_RELAXED);
+    __atomic_store_n(&g->__owner, 0u, __ATOMIC_RELEASE);    /* (who sees 0 sees the count above) */
     long long shared = __atomic_load_n(&g->__shared, __ATOMIC_RELAXED);
     long long refcnt, nw;
     do {
@@ -810,7 +810,9 @@ static void grav_merge_zero_local(void* o) {
     struct GravObject* g = (struct GravObject*)o;
     long long shared = __atomic_load_n(&g->__shared, __ATOMIC_ACQUIRE);
     if (shared == 0) { grav_obj_destroy(o); return; }   /* no shared refs, no flags */
-    __atomic_store_n(&g->__owner, 0u, __ATOMIC_RELAXED); /* 0 owner implies merged */
+    /* From here until the exchange below the object has no owner and is not marked
+       merged: another thread's release leaves it to this one (see grav_release). */
+    __atomic_store_n(&g->__owner, 0u, __ATOMIC_RELEASE);
     long long nw;
     do { nw = (shared & ~3LL) | GRAV_SH_MERGED; }
     while (!__atomic_compare_exchange_n(&g->__shared, &shared, nw, 1,
@@ -1062,7 +1064,7 @@ static inline void grav_release(void* o) {
         else grav_maybe_candidate(g, o);
         return;
     }
-    if (GRAV_OWNER(g) != 0) {                           /* non-owner of a biased object */
+    if (__atomic_load_n(&g->__owner, __ATOMIC_ACQUIRE) != 0) {   /* non-owner of a biased object */
         /* dec_shared_dead may hand the object to the owner's merge queue and even
            free it (when the owner has exited), so `o` must not be touched again
            here when it returns 0: it is listed as a cycle candidate before, while
@@ -1074,11 +1076,16 @@ static inline void grav_release(void* o) {
     /* Unbiased object (owner 0): its count lives in __shared and __local is
        frozen, so the total decides as it did before biasing was introduced. It is
        listed as a candidate before the decrement, while our reference still keeps
-       it alive (after it, another thread may free it), when others hold it too. */
+       it alive (after it, another thread may free it), when others hold it too;
+       __local is read before it for the same reason. A count of 0 with __local 0 and
+       no MERGED mark is an object its owner is merging at this moment: the owner's
+       exchange finds the count at 0 and destroys it, so doing it here as well would
+       free it twice. (An object that never had an owner keeps __local above 0.) */
     if (grav_strong_guess(g) > 1) grav_maybe_candidate(g, o);
+    long long local = (long long)GRAV_LOCAL_GET(g);
     long long s = __atomic_sub_fetch(&g->__shared, GRAV_SH_ONE, __ATOMIC_ACQ_REL);
-    long long strong = (long long)g->__local + GRAV_SH_COUNT(s);
-    if (GRAV_UNLIKELY(strong == 0)) grav_obj_destroy(o);
+    if (GRAV_UNLIKELY(local + GRAV_SH_COUNT(s) == 0) &&
+        GRAV_LIKELY(local != 0 || GRAV_SH_STATE(s) == GRAV_SH_MERGED)) grav_obj_destroy(o);
 #else
     long long v;
     if (GRAV_LIKELY(!grav_mt)) v = --g->__rc;

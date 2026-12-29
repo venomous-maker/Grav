@@ -1,0 +1,3 @@
+running 1 test
+  ok    the last two references go at once, on two threads
+result: 1 passed, 0 failed

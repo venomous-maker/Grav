@@ -1,0 +1,52 @@
+// An object's owner and another thread letting go of its last two references at the same
+// moment: it is freed once. (The owner gives up ownership and then marks the object merged;
+// a release on the other thread between those two steps used to free it as well.)
+import "std"
+
+class Node {
+    public v: int
+    public next: Node
+    constructor(v: int) { self.v = v; self.next = null }
+}
+class Hand {
+    public n: Node
+    public turn: AtomicInt
+    public done: AtomicInt
+    constructor() { self.n = null; self.turn = new AtomicInt(0); self.done = new AtomicInt(0) }
+}
+fn pause(n: int) { %{ for (volatile int k = 0; k < n; k++) {} %} }
+fn await_(a: AtomicInt, v: int) { let n = 0; while (a.get() != v) { n += 1; if (n > 20000) { Time.sleepMs(0); n = 0 } } }
+
+// Each holds one reference until its last line; the pauses move the two ends past each other.
+fn take(h: Hand, i: int) -> int {
+    await_(h.turn, 2 * i)
+    let mine = h.n
+    h.done.set(2 * i)
+    await_(h.turn, 2 * i + 1)
+    pause(i % 61)
+    return mine.v
+}
+fn give(h: Hand, i: int) {
+    let o = new Node(i)
+    h.n = o
+    h.turn.set(2 * i)
+    await_(h.done, 2 * i)
+    h.n = null
+    h.turn.set(2 * i + 1)
+    pause(i % 67)
+}
+
+test "the last two references go at once, on two threads" {
+    let h = new Hand()
+    let rounds = 400000
+    let wrong = new AtomicInt(0)
+    let t = Thread.spawn(fn() {
+        for (let i = 1; i <= rounds; i++) {
+            if (take(h, i) != i) { wrong.increment() }
+            h.done.set(2 * i + 1)
+        }
+    })
+    for (let i = 1; i <= rounds; i++) { give(h, i); await_(h.done, 2 * i + 1) }
+    t.join()
+    assertEq(wrong.get(), 0)
+}
