@@ -184,6 +184,43 @@ test "a list literal among overloads" {
     assertEq(anyOf(null as any), "args 1")
 }
 
+fn sets(xs: Array<int>) -> string { return "array ${xs.size()}" }
+fn sets(xs: HashSet<int>) -> string { return "set ${xs.size()}" }
+fn mixed(xs: Array<any>) -> string { return "array ${xs.size()}" }
+fn mixed(xs: HashSet<int>) -> string { return "set ${xs.size()}" }
+fn other(xs: Array<int>, _n: int) -> string { return "array ${xs.size()}" }
+fn other(xs: HashSet<int>, _s: string) -> string { return "set ${xs.size()}" }
+fn filled(_n: int, xs: HashSet<int> = [1, 2]) -> string { return "set ${xs.size()}" }
+fn filled(_n: int, xs: Array<int> = [1, 2]) -> string { return "array ${xs.size()}" }
+fn apply(f: fn(int) -> int, n: int) -> int { return f(n) }
+fn apply(f: fn(string) -> int, s: string) -> int { return f(s) }
+class Both {
+    constructor() {}
+    fn put(xs: HashSet<string>) -> string { return "set ${xs.size()}" }
+    fn put(xs: Array<string>) -> string { return "array ${xs.size()}" }
+}
+
+test "a list literal prefers an Array to a class built from it" {
+    let yes = sets(new HashSet<int>()) == "set 0"
+    assertEq(sets([1, 2]), "array 2")
+    assertEq(sets([]), "array 0")
+    assertEq(sets(yes ? [1] : [2, 3]), "array 1")
+    assertEq(sets(xs: [1, 2]), "array 2")
+    assertEq(mixed([1, 2]), "array 2")
+    assertEq(new Both().put(["a"]), "array 1")
+    assertEq(filled(1), "array 2")
+    assertEq(filled(1, [3]), "array 1")
+    let set: HashSet<int> = [1]
+    assertEq(sets(set), "set 1")
+}
+
+test "the other arguments choose first" {
+    assertEq(other([1], 1), "array 1")
+    assertEq(other([1], "a"), "set 1")
+    assertEq(apply(fn(x) => x + 1, 1), 2)
+    assertEq(apply(fn(x) => x.length, "abc"), 3)
+}
+
 test "a list literal as a default value" {
     assertEq(Bags.make("x"), "x10")
     assertEq(Bags.make("x", ["a", "b"]), "x20")

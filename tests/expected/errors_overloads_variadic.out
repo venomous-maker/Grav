@@ -13,37 +13,62 @@ gravc: tests/errors/overloads_variadic.grav:14:5: sema error: duplicate method '
 gravc: tests/errors/overloads_variadic.grav:17:28: sema error: override of 'on' must not take a variadic parameter ('xs: int'), like the method in 'Base'
     class Wrong extends Base { fn on(...xs: int) { print(xs.size()) } }          // no on(x: int) of its own beside it
                                ^
-gravc: tests/errors/overloads_variadic.grav:33:10: type error: argument 1 to function 'list(xs: Array<string>)' expects Array<string>, but got ...string (the arguments of a variadic parameter: pass them on to another one with '...', or copy them into an Array<string>)
+gravc: tests/errors/overloads_variadic.grav:39:10: type error: argument 1 to function 'list(xs: Array<string>)' expects Array<string>, but got ...string (the arguments of a variadic parameter: pass them on to another one with '...', or copy them into an Array<string>)
         list(xs)
              ^
-gravc: tests/errors/overloads_variadic.grav:34:7: type error: cannot call method 'push' on a value of type ...string
+gravc: tests/errors/overloads_variadic.grav:40:7: type error: cannot call method 'push' on a value of type ...string
         xs.push("a")
           ^
-gravc: tests/errors/overloads_variadic.grav:35:13: type error: a variadic parameter has no member 'count' (only 'length', size() and isEmpty())
+gravc: tests/errors/overloads_variadic.grav:41:13: type error: a variadic parameter has no member 'count' (only 'length', size() and isEmpty())
         print(xs.count)
                 ^
-gravc: tests/errors/overloads_variadic.grav:39:9: type error: ambiguous call to 'near' matches (int); candidates are:
+gravc: tests/errors/overloads_variadic.grav:46:9: type error: ambiguous call to 'near' matches (int); candidates are:
     near(...xs: long)
     near(...xs: float)
         near(1)
             ^
-gravc: tests/errors/overloads_variadic.grav:40:9: type error: no overload of 'sets' matches (int[2]) (a fixed-length array: give the variable the type, as in `let xs: Array<int> = [...]`); candidates are:
-    sets(xs: Array<int>)
+gravc: tests/errors/overloads_variadic.grav:47:9: type error: ambiguous call to 'sets' matches ([...]); candidates are:
+    sets(xs: Deque<int>)
     sets(xs: HashSet<int>)
-        sets([1, 2])
+        sets([1, 2])                 // several fit, none an Array
             ^
-gravc: tests/errors/overloads_variadic.grav:42:19: type error: the spread elements are int, but 'words' takes string
+gravc: tests/errors/overloads_variadic.grav:48:9: type error: ambiguous call to 'sets' matches ([...]); candidates are:
+    sets(xs: Deque<int>)
+    sets(xs: HashSet<int>)
+        sets([])
+            ^
+gravc: tests/errors/overloads_variadic.grav:49:9: type error: ambiguous call to 'sets' matches ([...]); candidates are:
+    sets(xs: Deque<int>)
+    sets(xs: HashSet<int>)
+        sets(numbers.length > 1 ? [1] : [2, 3])
+            ^
+gravc: tests/errors/overloads_variadic.grav:50:13: type error: ambiguous call to static method 'Sets.put' matches ([...]); candidates are:
+    (xs: Deque<int>)
+    (xs: HashSet<int>)
+        Sets.put([1, 2])
+                ^
+gravc: tests/errors/overloads_variadic.grav:51:10: type error: no overload of 'lists' matches (string[1]); candidates are:
+    lists(xs: Array<int>)
+    lists(xs: HashSet<int>)
+        lists(["a"])                 // none fits: no hint about a variable for a literal
+             ^
+gravc: tests/errors/overloads_variadic.grav:52:10: type error: no overload of 'lists' matches (int[2]) (a fixed-length array: give the variable the type, as in `let xs: Array<int> = [...]`); candidates are:
+    lists(xs: Array<int>)
+    lists(xs: HashSet<int>)
+        lists(numbers)               // (a variable gets it)
+             ^
+gravc: tests/errors/overloads_variadic.grav:53:19: type error: the spread elements are int, but 'words' takes string
         words("a", ...numbers)
                       ^
-gravc: tests/errors/overloads_variadic.grav:43:11: type error: argument 1 expects string, but got int
+gravc: tests/errors/overloads_variadic.grav:54:11: type error: argument 1 expects string, but got int
         words(1, ...numbers)
               ^
-gravc: tests/errors/overloads_variadic.grav:43:17: type error: the spread elements are int, but 'words' takes string
+gravc: tests/errors/overloads_variadic.grav:54:17: type error: the spread elements are int, but 'words' takes string
         words(1, ...numbers)
                     ^
-gravc: tests/errors/overloads_variadic.grav:44:10: type error: no overload of 'anyOf' matches (int[2]) (a fixed-length array: give the variable the type, as in `let xs: Array<any> = [...]`); candidates are:
+gravc: tests/errors/overloads_variadic.grav:55:10: type error: no overload of 'anyOf' matches (int[2]) (a fixed-length array: give the variable the type, as in `let xs: Array<any> = [...]`); candidates are:
     anyOf(xs: Array<any>)
     anyOf(...xs: any)
         anyOf(numbers)
              ^
-gravc: 14 error(s); aborting
+gravc: 19 error(s); aborting

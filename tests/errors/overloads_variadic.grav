@@ -22,8 +22,14 @@ class Right extends Base {
 
 fn near(...xs: long) { print(xs.size()) }
 fn near(...xs: float) { print(xs.size()) }
-fn sets(xs: Array<int>) { print(xs.size()) }
+fn sets(xs: Deque<int>) { print(xs.size()) }
 fn sets(xs: HashSet<int>) { print(xs.size()) }
+fn lists(xs: Array<int>) { print(xs.size()) }
+fn lists(xs: HashSet<int>) { print(xs.size()) }
+class Sets {
+    static fn put(xs: Deque<int>) { print(xs.size()) }
+    static fn put(xs: HashSet<int>) { print(xs.size()) }
+}
 fn words(...xs: string) { print(xs.size()) }
 fn list(xs: Array<string>) { print(xs.size()) }
 fn anyOf(xs: Array<any>) { print(xs.size()) }
@@ -36,9 +42,14 @@ fn pass(...xs: string) {
 }
 
 fn main() {
-    near(1)
-    sets([1, 2])
     let numbers = [1, 2]
+    near(1)
+    sets([1, 2])                 // several fit, none an Array
+    sets([])
+    sets(numbers.length > 1 ? [1] : [2, 3])
+    Sets.put([1, 2])
+    lists(["a"])                 // none fits: no hint about a variable for a literal
+    lists(numbers)               // (a variable gets it)
     words("a", ...numbers)
     words(1, ...numbers)
     anyOf(numbers)
