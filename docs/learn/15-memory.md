@@ -108,6 +108,15 @@ A few details:
 You do not write any of this: the compiler inserts the counting. Most of the
 time you can forget memory exists.
 
+Counting is cheap, but between threads each count is a write the cores have to
+agree on. The compiler leaves out the counts it can prove unneeded. One you can
+help with: a call on a field, `self.items.push(x)`, holds `items` while it runs,
+because the call might replace the field. When the field is `readonly` nothing can,
+so nothing is counted, and threads that share the object do not slow each other
+down. (It counts all the same where something may still take the value away: a
+class whose objects the program passes to `free`, or that reflection knows, and a
+field that inline C or another object's constructor stores into.)
+
 ## Cycles
 
 Reference counting has one blind spot. If two objects refer to each other, each

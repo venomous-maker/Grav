@@ -163,6 +163,9 @@ Ada
 - `acct.balance` from outside the class is now a compile error
   (`field 'balance' is private in 'Account'`).
 - `readonly` fields can be read by anyone but only assigned in a constructor.
+  Mark a field that never changes: besides saying so, it makes calls on what the
+  field holds (`self.items.push(x)`) quicker, most of all between threads
+  ([Memory](15-memory.md)).
 - For every `private` field, Grav generates a public `get_<field>()` method, and a
   `set_<field>(value)` method unless the field is `readonly`. If you define a
   method with that name yourself, yours is used instead. Define your own when you

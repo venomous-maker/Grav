@@ -43,7 +43,8 @@ true
 - Making one: `Decimal.parse("19.99")` (also `-0.5`, `+3`, `.25`, `1.5e3`),
   `Decimal.tryParse` (null instead of a ValueError), `Decimal.of(42)`,
   `Decimal.of(1999, 2)` (19.99), and `Decimal.fromFloat(0.1)`, the shortest
-  decimal that reads back as that float.
+  decimal that reads back as that float (`Decimal.tryFromFloat`: null for NaN, an
+  infinity, or one of more than 38 digits).
 - Getting a number back: `toString()` writes every digit of its scale,
   `toFloat()` gives the nearest float, `toLong()` the whole part toward zero.
 - A result past 38 digits, and division by zero, are `ArithmeticError`s. A product
@@ -73,7 +74,8 @@ An exact decimal number (see the top of this file).
 - `static fn from(s: string) -> Decimal`
 - `static fn parse(text: string) -> Decimal` — Parses "19.99", "-0.5", "+3", ".25" or "1.5e3"; ValueError for anything else, or for more than 38 digits.
 - `static fn tryParse(text: string) -> Decimal` — As parse, but null when the text is not one.
-- `static fn fromFloat(x: float) -> Decimal` — The float `x` as the shortest decimal that reads back as it (0.1 is 0.1, not 0.1000000000000000055...); ValueError for NaN and infinities.
+- `static fn fromFloat(x: float) -> Decimal` — The float `x` as the shortest decimal that reads back as it (0.1 is 0.1, not 0.1000000000000000055...); ValueError for NaN and infinities, and for one that needs more than 38 digits (1e300, 1e-300).
+- `static fn tryFromFloat(x: float) -> Decimal` — As fromFloat, but null when the float is not one: NaN, an infinity, or more than 38 digits.
 - `static fn compare(a: Decimal, b: Decimal) -> int` — Comparators for sorting (`prices.sortBy(Decimal.compare)`): -1, 0 or 1.
 - `static fn descending(a: Decimal, b: Decimal) -> int`
 - `static fn equals(a: Decimal, b: Decimal) -> bool` — Whether both are the same number (19.9 and 19.90 are), or the same number and scale.

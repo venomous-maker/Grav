@@ -47,6 +47,9 @@ true
 32
 ```
 
+SHA-256 (and HMAC and PBKDF2 over it) runs on the processor's own SHA instructions
+where an x86-64 one has them, about 6 times as fast as in plain C, without OpenSSL.
+
 Hashes are not encryption: they cannot be reversed. Plain SHA-256 is not suitable
 for storing passwords either, because it is too fast to compute; use a dedicated
 password-hashing algorithm for that. `Uuid.v4` and `Hash.randomToken` use the

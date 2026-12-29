@@ -76,6 +76,32 @@ true
   To read JSON straight into your own classes, see [JsonMap](json_map.md).
 - `Json.parse` throws `ValueError` with a line and column; `Json.tryParse` returns
   `null` instead. `Json.quote(s)` escapes a string as a JSON literal.
+- **Writing JSON piece by piece.** `Json.write(sb, value)` appends a string, a
+  number, a boolean, `null` or a `JsonValue` to a
+  [StringBuilder](../text/strbuf.md) as JSON, with no string made on the way, and
+  returns the builder; `value.writeTo(sb)` does it for a `JsonValue`:
+
+  ```grav
+  import "std"
+
+  fn main() {
+      let sb = new StringBuilder()
+      sb.append("{\"message\":")
+      Json.write(sb, "said \"hi\"").append(",\"ms\":")
+      Json.write(sb, 12.5).append(",\"tags\":")
+      Json.write(sb, Json.strings(["a", "b"])).append("}")
+      print(sb)
+  }
+  ```
+
+  Output:
+
+  ```text
+  {"message":"said \"hi\"","ms":12.5,"tags":["a","b"]}
+  ```
+
+  A NaN or infinite float is `null`, and any other object (a `DateTime`, a
+  `Decimal`, an enum) is its text, quoted.
 - **UTF-8 only.** As RFC 8259 says, the parser refuses a string with ill-formed UTF-8
   (`ValueError`), and `toJson` writes any ill-formed bytes in a string as U+FFFD, so
   what Grav writes is always JSON that strict readers accept.
@@ -169,6 +195,7 @@ boolean out of one gives a fresh JsonValue (scalars cannot be changed anyway).
 - `fn toJson() -> string` — Compact JSON text.
 - `fn pretty() -> string` — Indented JSON text (`indent` spaces per level; 2 by default).
 - `fn pretty(indent: int) -> string` — Indented JSON text, `indent` spaces per level.
+- `fn writeTo(sb: StringBuilder) -> StringBuilder` — Appends the compact JSON text to `sb`, with no string made for it; returns `sb`.
 - `fn toString() -> string` — The compact JSON text (same as toJson()).
 - `fn operator==(other: JsonValue) -> bool` — Structural equality (object member order does not matter).
 
@@ -203,6 +230,7 @@ Entry points: parsing and building values.
 - `static fn of(s: string) -> JsonValue` — A JSON string.
 - `static fn strings(xs: Array<string>) -> JsonValue` — A JSON array of strings.
 - `static fn quote(s: string) -> string` — Quote a string as a JSON string literal.
+- `static fn write(sb: StringBuilder, value: any) -> StringBuilder` — Appends `value` to `sb` as JSON, with no temporary string: text quoted and escaped (as quote), a number, a boolean, null, or a JsonValue. A float that is NaN or infinite is null. Anything else (an enum, a DateTime, a Decimal, any object) is its text (`str(value)`), quoted. Returns `sb`.
 
 ### class JsonItems implements Iterator<JsonValue>
 
