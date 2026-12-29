@@ -372,6 +372,8 @@ namespace std.collections {
             while (i < self.len && skip(self.data[i])) { i += 1; }
             return self.slice(i, self.len);
         }
+        // (for iterators) The elements themselves, valid until the array next grows.
+        public fn __items() -> T* { return self.data; }
         // Each element once, in first-seen order (compared with ==; O(n²), fine for small arrays).
         public fn distinct() -> Array<T> {
             let out = new Array<T>();

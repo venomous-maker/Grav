@@ -145,16 +145,21 @@ namespace std.collections {
 
     // Walks keys and values kept side by side in two arrays (Map, SortedMap), as pairs.
     class EntryIterator<K, V> implements Iterator<Entry<K, V>> {
-        private ks: Array<K>
-        private vs: Array<V>
+        private readonly ks: Array<K>
+        private readonly vs: Array<V>
         private i: int = 0
         constructor(ks: Array<K>, vs: Array<V>) { self.ks = ks; self.vs = vs; }
         public fn hasNext() -> bool { return self.i < self.ks.size(); }
         public fn next() -> Entry<K, V> {
-            if (self.i >= self.ks.size()) { throw new StateError("map iterator: no more entries"); }
-            self.i += 1;
-            return Entry<K, V> { first: self.ks.get(self.i - 1), second: self.vs.get(self.i - 1) };
+            if (self.i >= self.ks.size()) { self.ended(); }
+            let i = self.i;
+            self.i = i + 1;
+            let ks = self.ks.__items();
+            let vs = self.vs.__items();
+            return Entry<K, V> { first: ks[i], second: vs[i] };
         }
+        // (apart, so that next() is small enough to go into the loop)
+        private fn ended() { throw new StateError("map iterator: no more entries"); }
     }
 
 }
