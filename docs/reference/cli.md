@@ -122,6 +122,11 @@ gravc: app.grav:12:5: warning: this `if` returns its own condition [needless-boo
   `ambiguous-use` (two `use x.*`, or packages' namespaces, both have a name the
   code uses: the first one's is taken; `use x.Name` says which. The standard
   library's names never count: a program's own always win over them).
+- **Clean-up that may not run**: `defer-on-throw`, a `defer` of an `unlock`, `release`,
+  `close` or `stop` after the block took the lock or made the object, where something
+  after it can throw (a `throw`, or a call that reaches one): a `defer` does not run when
+  an exception leaves its block. Use `try { ... } finally { ... }`. Not for an object
+  whose destructor closes it, and faults such as an index out of range are not counted.
 - **Packages**: `explicit-imports`, in a package's library code (the files its
   `grav.toml` `lib` reaches): an import that brings another package in whole
   (`import "grav-db"` is `use db.*`), so a name that package adds in a later
@@ -170,7 +175,8 @@ gravc: ok
 
 If a round's changes ever stopped the program compiling, every file is put back
 as it was before `grav lint --fix` began. Lints that need judgement (an unused
-parameter, an empty `catch`, unreachable code) are reported, never changed.
+parameter, an empty `catch`, unreachable code) are reported, never changed. So is
+`defer-on-throw`: its fix changes what the program does when something throws.
 
 Lints and unused imports are reported for the program's own files, not the
 standard library's or a package's, and only once it type-checks. Write
@@ -259,7 +265,7 @@ dependency is read from its folder each time and is not pinned.
 | `GRAV_PACKAGES` | the compiler | the package cache (default `~/.local/grav/packages`) |
 | `GRAV_MAXPROCS` | programs | the number of worker threads for `async` tasks (default: CPU cores) |
 | `GRAV_PANIC_RECOVERY` | programs | `off` disables panic recovery points |
-| `GRAV_TEST_FILTER` | test runs | the same as `--filter` |
+| `GRAV_TEST_FILTER` | test runs | the same as `--filter` (a test program kept with `--emit bin` takes `--filter` itself too) |
 | `GRAV_TIMES` | the compiler | `1` prints how long each front-end phase takes and, on Linux, the memory held after it, per generic-inference pass (stderr) |
 | `GRAV_CACHE` | the compiler | the build cache folder (default `$XDG_CACHE_HOME/grav/builds`, else `~/.cache/grav/builds`) |
 | `GRAV_BUILD_CACHE` | the compiler | `0` turns the build cache off |

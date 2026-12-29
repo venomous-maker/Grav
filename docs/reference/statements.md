@@ -36,7 +36,12 @@ test "name" { statements }
   per call, in the declaring file's scope.
 - One variadic parameter, `...name: T`, may come last, in functions, methods and
   constructors. It takes any number of arguments (also none), or one array spread into
-  it: `f(a, ...xs)`. The arguments stay on the caller's stack; nothing is allocated.
+  it, after any others: `f(a, b, ...xs)`. The elements are converted as arguments are (an
+  `Array<string>` goes into `...args: any`). The arguments stay on the caller's stack, and
+  an array spread alone is read where it is; one with arguments before it, or converted, is
+  copied for the call (over 16 elements, into a block freed when the statement ends).
+  - Inside: `for`, `xs[i]`, `xs.length`, `xs.size()`, `xs.isEmpty()`, and `...xs` into another
+    variadic parameter. There is no type for it: to pass it on, spread it.
   - Not in `async` functions and methods, lambdas, functions inside a block, operators
     or properties.
   - It has no default value, and a call to such a function takes no named arguments.
@@ -46,8 +51,16 @@ test "name" { statements }
   - A function or method that has one cannot be used as a value.
   - A spread array is read in place: do not add to it, or replace the variable holding
     it, while the call runs.
-- Functions may be overloaded by parameter types. When an overload without a variadic
-  parameter and one with it fit equally well, the one without it is called.
+- Functions, methods and constructors may be overloaded by parameter types; `f(x: T)` and
+  `f(...xs: T)` count as different, two with the same types otherwise do not. A call takes
+  the overload whose types match its arguments exactly, else the one they convert to; only
+  when none takes that many arguments, one whose left-out parameters have defaults (chosen
+  the same two ways). Several that fit equally well are an error.
+
+  At each step an overload without a variadic parameter comes before one with it, and of two
+  variadic ones the one with more parameters of its own. A variadic parameter that would
+  collect nothing also gives way to a default that fits as well: with `f(x: int, y: int = 0)`
+  and `f(x: int, ...ys: int)`, `f(1)` calls the first.
 - A non-`void` function must return on every path.
 - The program's `main` is `fn main()` or `fn main(args: Array<string>)` (the
   command-line arguments, without the program's name), and returns nothing or an
@@ -74,7 +87,7 @@ fn operator+(o: T) -> R { ... }               (also - * / % == != < <= > >= [] [
   own on with `super(a, ...rest)`.
 - Overrides must keep the parameter and result types, and a variadic parameter must stay
   one (and an ordinary one ordinary). The same holds for a class's version of an
-  interface's or trait's method.
+  interface's or trait's method. A class that has `f(x: T)` as well may add `f(...xs: T)`.
 - `abstract` methods have no body and make the class abstract.
 
 ### Traits

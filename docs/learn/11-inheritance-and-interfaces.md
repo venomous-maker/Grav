@@ -264,6 +264,12 @@ members, and their calls go straight to it. The standard collections use this:
 `LinkedList<T>` is an `Iterable<T>`, and its `iterator()` gives a
 `LinkedListIterator<T>`.
 
+An interface can have several methods with one name, like a class
+([overloading](12-operators-and-overloading.md#method-overloading)). The class writes
+each of them, and a call through the interface picks one by its arguments. If some
+have bodies (see the next section), the class gets those whose parameters none of its
+own methods of that name has.
+
 ### Traits: interfaces with default methods
 
 A `trait` is an interface whose methods may have bodies. Classes that implement

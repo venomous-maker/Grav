@@ -582,7 +582,47 @@ failed
 - In a `return`, the value is computed first, then the deferred code runs.
 - A deferred block cannot itself `return`, `break` or `continue`.
 - `defer` does **not** run when an exception leaves the block. For code that must
-  run even then, use `try`/`finally` ([Errors](14-errors.md)).
+  run even then, use `try`/`finally` ([Errors](14-errors.md#finally)).
+
+The last point matters most for locks. After `m.lock()` and `defer m.unlock()`, an
+exception thrown by the code that follows leaves the lock held, and the next `lock()`
+waits forever. `grav check` warns (`defer-on-throw`) when a `defer` undoes something
+the block did (`unlock`, `release`, `close`, `stop`) and a call after it can throw.
+Write it so:
+
+```grav
+import "std"
+
+class Stock {
+    private m: Mutex = new Mutex()
+    private left: int = 1
+    constructor() {}
+    fn take() -> int {
+        self.m.lock()
+        try {
+            if (self.left == 0) { throw new StateError("sold out") }
+            self.left -= 1
+            return self.left
+        } finally { self.m.unlock() }
+    }
+}
+
+fn main() {
+    let s = new Stock()
+    print(s.take())
+    for (i in 0..2) {
+        try { s.take() } catch (e: StateError) { print(e.message()) }
+    }
+}
+```
+
+Output:
+
+```text
+0
+sold out
+sold out
+```
 
 ## Summary
 
