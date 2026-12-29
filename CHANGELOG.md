@@ -38,14 +38,18 @@ Packages state the compiler versions they need in `grav.toml`
 - With `f(x: int, y: int = 0)` and `f(x: int, ...ys: int)`, `f(1)` calls the first, with its
   default. It called the variadic one with nothing to collect.
 - `setOf<int>()` says to write `setOf::<int>()`; the error was about a cast.
-- A fixed-length array (`let v = [1]`) given where an `Array` is wanted: the error says to give
+- A variable that is a fixed-length array (`let v = [1]`) given where an `Array` is wanted: the error says to give
   the variable the type.
 
 ### Fixed
 
 - Among overloads, a `[...]` literal was taken for any class with a method named `add` or `push`,
   so `Money.least([a, b])` found no overload when `Money` has `add`. Only a class a literal can
-  build counts now, and when several do, the elements decide. `c ? [1] : [2]` works there too.
+  build counts now, and `c ? [1] : [2]` works there too. When several overloads can take the
+  literal, an `Array` goes before a class built from it (`sets([1, 2])` with `Array<int>` and
+  `HashSet<int>`), then the elements decide; if two still fit, the call is reported as ambiguous.
+- Among overloads, a list literal or a lambda chooses only between those that take the call's
+  other arguments: `apply(fn(x) => x + 1, 1)` beside an overload for strings needs no type.
 - A default value that is a list literal did not fit its own parameter once the method had
   overloads.
 - A secondary base class with several methods of one name gave its subclass only the first.
