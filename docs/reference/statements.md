@@ -61,6 +61,10 @@ test "name" { statements }
   variadic ones the one with more parameters of its own. A variadic parameter that would
   collect nothing also gives way to a default that fits as well: with `f(x: int, y: int = 0)`
   and `f(x: int, ...ys: int)`, `f(1)` calls the first.
+
+  A `[...]` literal or an untyped lambda takes its type from the overloads that take the other
+  arguments. A list that fits several of those goes to an `Array` before another class, then to
+  the one whose element type matches; if two are left, the call is ambiguous.
 - A non-`void` function must return on every path.
 - The program's `main` is `fn main()` or `fn main(args: Array<string>)` (the
   command-line arguments, without the program's name), and returns nothing or an
