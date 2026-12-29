@@ -38,8 +38,8 @@ answers don't wait for it.
   the two would read as another token: `- -x` (two negations) keeps its space,
   since `--x` is a decrement.
 - Kept as written: type arguments (`Array<Map<string, int>>`), an operator
-  method's name (`operator[]=`), map literals' insides, and gaps of two spaces or
-  more (lining things up on purpose).
+  method's name (`operator[]=`), the spacing inside map literals, and gaps of two
+  spaces or more (lining things up on purpose).
 
 ## Blocks
 
@@ -66,11 +66,14 @@ Two refinements keep the structure visible:
   and their arguments one level further:
 
   ```grav
-  Fetch.fake(pattern: "*oauth*",
-      Fetch.sequence()
-          .push({"access_token": "tok-1"}, 200)
-          .push({"access_token": "tok-2"}, 200))
+  Reports.add(declarations,
+      Report.of(key: "sales-by-day", portal: "vendor", title: "Sales by day")
+          .about("Orders and goods sold each day.")
+          .money("sales", "Goods sold"))
   ```
+
+  A link's arguments wrapped over several lines don't move the next link: it lines
+  up with the others, not with the last line of those arguments.
 
 - **A wrapped condition** of an `if`, `while`, `for`, `switch` or `match` goes
   two levels in, so its last line cannot be mistaken for the body's first:
@@ -83,7 +86,8 @@ Two refinements keep the structure visible:
   ```
 
 A continuation line you set further in, lined up under an open bracket, stays
-where you put it.
+where you put it, as long as `grav fmt` keeps that line break (see
+[Code wrapped before](#code-wrapped-before)).
 
 ## Line length
 
@@ -97,11 +101,15 @@ one line, in this order:
 2. **A block written on the line**, `if (c) { ... }`, `try { ... }`, a lambda's
    body, is opened out after its `{`.
 3. **The outermost bracket depth** that has a place, and there:
-   - **inside brackets, after a `,`**: arguments, list and map items;
+   - **inside brackets, after a `,`**: arguments, list and map items (also on a
+     line that is itself inside an earlier line's bracket);
    - **the loosest operator**: a `?:` (before its `?` and its `:`), then `??`,
      `||`, `&&`, `|`, `^`, `==` `!=` `<=` `>=`, `+` `-`, `/` `%`. Breaking at
      the loosest one keeps each line a whole sub-expression:
-     `a && b || c && d` breaks at the `||`, never inside an `a && b`;
+     `a && b || c && d` breaks at the `||`, never inside an `a && b`. An
+     operator break that would leave the first part too long, or only a scrap
+     such as `0) {` on the next line, gives way to a chain or a map literal
+     further in;
    - **a call chain**, before the `.` of each call after the first, all of them
      at once, so each link has a line:
 
@@ -113,16 +121,61 @@ one line, in this order:
      ```
 
      The first call stays with its receiver (`m.stk()`, `users.filter(...)`),
-     and a chain that fits on its line is left alone.
+     and a chain that fits on its line is left alone;
+   - **a map literal**, opened out with an entry per line and its `}` on a line
+     of its own:
+
+     ```grav
+     KpiTarget.create({
+         "kpi": k as any,
+         "month": DateTime.now().format("%Y-%m"),
+         "target": aims.get(k)
+     })
+     ```
 4. **After an opening bracket**, when nothing inside fits, unless the first
    argument could not fit on the next line either: breaking there would only move
-   the overflow down a line.
+   the overflow down a line. Never between a `(` and the `[` or map literal it
+   holds: `create({` opens out the literal instead.
 
 Of several places of one kind, the last that keeps the first part within the
 width wins. Each new line is checked again, so a long argument that is itself a
 chain gets its own breaks. `*` and `&` are not break points: at a line's end
 they would read as a pointer type (`int*`); nor are `<` and `>`, which type
 arguments share.
+
+### Code wrapped before
+
+Code wrapped earlier, by hand, by an older `grav fmt`, or by an edit that made a
+line shorter, is laid out afresh. Before wrapping, `grav fmt` takes out the line
+breaks that only wrap a statement:
+
+- inside `( )`, `[ ]` and map literals;
+- after an operator it breaks at (`+`, `&&`, `??`, ...);
+- before a chain's `.`, and before a `?`, `:`, `&&`, `||` or `??` that carries the
+  statement on.
+
+The statement is then wrapped as if written on one line. Breaks don't pile up
+into a staircase, and a statement that fits again goes back on one line. The
+result is the same however the code was wrapped before.
+
+These keep their lines:
+
+- **A list or call set out open**, its closing `)` or `]` on a line of its own:
+  the breaks after its commas stay, so a table keeps its rows. A map literal set
+  out that way gets one entry per line.
+- **A chain written one call per line**, each call after the first on its own line.
+- **Comments, blank lines and preprocessor lines**, and the breaks next to them.
+- **Statements**, and the lines of blocks and lambda bodies.
+
+```grav
+let rows = [
+    "html", "text/html",
+    "css", "text/css",
+]
+let m = Mpesa.collect()
+    .setAmount(100)
+    .push()
+```
 
 ### What is never broken
 

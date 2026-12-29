@@ -218,8 +218,14 @@ dependency's folder) without fetching anything.
   depth that has a place: after a `,` inside brackets; at the loosest operator
   (a `?:` before its `?` and `:`, then `??`, `||`, `&&`, comparisons, `+`/`-`...),
   so `a && b || c` breaks at the `||`; else before each `.` of a call chain, one
-  link per line; or after the opening bracket when nothing inside fits and its
-  first argument would fit on the next line. A chain's links go one level in from
+  link per line; else a map literal, an entry per line; or after the opening bracket
+  when nothing inside fits and its first argument would fit on the next line (never
+  between `(` and the `[` or `{` it holds). An operator break that leaves the line
+  too long or only a scrap gives way to a chain or map literal further in. Code
+  wrapped before is joined first and wrapped afresh (inside brackets, after an
+  operator, before a chain's `.` or a `?:`), so breaks never pile up; a bracket whose
+  closing one is on a line of its own, a chain written a call per line, comments and
+  blank lines keep their lines. A chain's links go one level in from
   the line it starts on, and a wrapped `if`/`while`/`for` condition two levels, so
   it does not line up with the body. It breaks again until every line fits or has
   no place left. Type arguments (`Result.Err::<int, string>`), strings, comments,

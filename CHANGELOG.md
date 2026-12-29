@@ -12,6 +12,27 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Changed
+
+- `grav fmt` lays out wrapped code afresh. It takes out the line breaks that only wrap
+  a statement (inside brackets, after an operator, before a chain's `.` or a `?:`) and
+  wraps it again. Code wrapped by hand or by an older `grav fmt` no longer piles up
+  into staircases, and the result is the same however it was wrapped before. A list
+  or call whose closing bracket is on a line of its own, a chain written one call per
+  line, comments and blank lines keep their lines. See
+  [Formatting](docs/tools/formatting.md#code-wrapped-before).
+- `grav fmt` breaks long lines in better places:
+  - a long map literal gets one entry per line;
+  - nothing breaks between a `(` and the `[` or map literal it holds;
+  - commas inside a bracket opened on an earlier line are break points too;
+  - an operator break that leaves the line too long, or a scrap like `0) {`, gives
+    way to a chain or a map literal.
+
+### Fixed
+
+- `grav fmt` indented a chain's next `.` line from the last line of the previous
+  link's wrapped arguments. Each step of a long chain went further right.
+
 ## 1.25.0 (2026-12-29)
 
 ### Added

@@ -8,8 +8,7 @@ fn configure() -> Mpesa {
         .setResultUrl("https://shop.test/result")
         .setQueueTimeoutUrl("https://shop.test/timeout")
     let short = m.stk().setAmount(100).push()
-    Fetch.fake(pattern: "*oauth*",
-        Fetch.sequence()
+    Fetch.fake(pattern: "*oauth*", Fetch.sequence()
             .push({"access_token": "tok-1", "expires_in": "3599"}, 200)
             .push({"access_token": "tok-2"}, 200))
     let name = user?.profile()?.displayName()?.trim() ??
