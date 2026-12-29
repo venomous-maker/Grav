@@ -368,8 +368,9 @@ namespace std.sys {
         public batchSize: int
         // How often waiting spans are exported (milliseconds).
         public flushMs: int
-        private ratio: double
-        private exporter: SpanExporter
+        private ratio: double                     // (atomic)
+        private exporter: SpanExporter            // (under `lock`: the export thread takes its own reference)
+        private recording: bool                   // whether there is an exporter (atomic: start() reads no lock)
         private pinned: bool
         private queue: Array<Span>
         private lock: Mutex
@@ -385,6 +386,7 @@ namespace std.sys {
             self.maxQueue = 2048; self.batchSize = 512; self.flushMs = 1000;
             self.ratio = 1.0;
             self.exporter = null;
+            self.recording = false;
             self.pinned = false;
             self.queue = new Array<Span>();
             self.lock = new Mutex();
@@ -414,29 +416,44 @@ namespace std.sys {
         }
 
         // Samples this fraction of new traces (0 to 1; by trace id, so services agree).
-        fn setSampleRatio(r: double) -> Tracer { self.ratio = r < 0.0 ? 0.0 : (r > 1.0 ? 1.0 : r); return self; }
+        fn setSampleRatio(r: double) -> Tracer {
+            let v = r < 0.0 ? 0.0 : (r > 1.0 ? 1.0 : r);
+            %{ __atomic_store(&self->ratio, &v, __ATOMIC_RELAXED); %};
+            return self;
+        }
         // Sends ended spans to `e` (null: spans are not recorded at all), starting the
-        // export thread.
+        // export thread. Any thread may call it, at any time; a batch already on its way
+        // still goes to the exporter before.
         fn setExporter(e: SpanExporter) -> Tracer {
-            self.exporter = e;
-            if (e != null && !self.pinned) {
-                let me = self;
-                %{ grav_retain(me); %};           // spans point at it uncounted: it stays
-                self.pinned = true;
-            }
-            if (e != null && self.worker == null) {
-                self.worker = Thread.spawn("trace-export", fn() { self.exportLoop(); });
+            let old: SpanExporter = null;         // (let go after the lock: its destructor may end a span)
+            self.lock.lock();
+            try {
+                old = self.exporter;
+                self.exporter = e;
+                let on = e != null;
+                %{ __atomic_store_n(&self->recording, on, __ATOMIC_RELEASE); %};
+                if (on && !self.pinned) {
+                    let me = self;
+                    %{ grav_retain(me); %};       // spans point at it uncounted: it stays
+                    self.pinned = true;
+                }
+                if (on && self.worker == null) {
+                    self.worker = Thread.spawn("trace-export", fn() { self.exportLoop(); });
+                }
+            } finally {
+                self.lock.unlock();
             }
             return self;
         }
         // Whether spans are recorded (it has an exporter).
-        fn isEnabled() -> bool { return self.exporter != null; }
+        fn isEnabled() -> bool { return %{ __atomic_load_n(&self->recording, __ATOMIC_ACQUIRE) %} as bool; }
 
         // A span that is a child of the current one (or starts a trace), made
         // current until it ends.
         fn start(name: string) -> Span { return self.start(name, "internal"); }
         fn start(name: string, kind: string) -> Span {
-            if (self.exporter == null) { return self.idle; }       // (tracing off: nothing to do)
+            // (tracing off: nothing to do. isEnabled(), written out: every span passes here)
+            if (!(%{ __atomic_load_n(&self->recording, __ATOMIC_ACQUIRE) %} as bool)) { return self.idle; }
             let parent = %{ grav_tr_top() %} as Span;
             if (parent == null) { return self.root(name, kind); }
             let s = new Span(self, name, kind, parent.traceHi, parent.traceLo, parent.spanId, parent.sampled);
@@ -447,7 +464,7 @@ namespace std.sys {
         private fn root(name: string, kind: string) -> Span {
             let hi = %{ (long long)grav_tr_rand() %} as long;
             let lo = %{ (long long)grav_tr_rand() %} as long;
-            let r = self.ratio;
+            let r = %{ ({ double grav_r; __atomic_load(&self->ratio, &grav_r, __ATOMIC_RELAXED); grav_r; }) %} as double;
             let s = new Span(self, name, kind, hi, lo, 0, %{ grav_tr_keep(lo, r) %} as bool);
             %{ grav_tr_push(s); %};
             return s;
@@ -455,7 +472,7 @@ namespace std.sys {
         // A span continuing a trace from elsewhere (a `traceparent` header; "" or a
         // malformed one starts a new trace), made current until it ends.
         fn startFrom(name: string, kind: string, traceparent: string) -> Span {
-            if (self.exporter == null) { return self.idle; }
+            if (!self.isEnabled()) { return self.idle; }
             let remote = SpanContext.parse(traceparent);
             if (remote == null) { return self.root(name, kind); }
             let s = new Span(self, name, kind, remote.traceHi, remote.traceLo, remote.spanId, remote.sampled);
@@ -484,7 +501,7 @@ namespace std.sys {
 
         // For Span.end: queue an ended sampled span.
         fn deliver(s: Span) {
-            if (self.exporter == null) { return; }
+            if (!(%{ __atomic_load_n(&self->recording, __ATOMIC_ACQUIRE) %} as bool)) { return; }
             self.lock.lock();
             if (self.queue.size() >= self.maxQueue) {
                 self.lock.unlock();
@@ -503,8 +520,8 @@ namespace std.sys {
             if (self.queue.isEmpty()) { self.lock.unlock(); return; }
             let all = self.queue;                          // taken whole: enders never wait on an export
             self.queue = new Array<Span>();
+            let e = self.exporter;                         // (held from here: setExporter may replace it)
             self.lock.unlock();
-            let e = self.exporter;
             if (e == null) { return; }
             let from = 0;
             while (from < all.size()) {
@@ -518,10 +535,17 @@ namespace std.sys {
         // dropped. Call before the program exits.
         fn shutdown() {
             self.stop.cancel("shutdown");
-            if (self.worker != null) { self.worker.join(); self.worker = null; }
+            self.lock.lock();
+            let w = self.worker;
+            self.worker = null;
+            self.lock.unlock();
+            if (w != null) { w.join(); }
             self.flush();
+            self.lock.lock();
             let e = self.exporter;
             self.exporter = null;
+            %{ __atomic_store_n(&self->recording, 0, __ATOMIC_RELEASE); %};
+            self.lock.unlock();
             if (e != null) { e.shutdown(); }
         }
         private fn exportLoop() {

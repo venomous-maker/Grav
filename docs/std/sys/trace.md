@@ -64,7 +64,8 @@ from upstream: trace 4bf92f3577b34da6a3ce929d0e0e4736, sampled true
   thread sends them in batches (`batchSize`, 512) every `flushMs` (1000 ms) or
   when a batch fills. When the queue is full, spans are dropped (`dropped()`)
   rather than slowing the program down. Call `shutdown()` before the program
-  exits to send what is waiting.
+  exits to send what is waiting. `setExporter` may be called at any time, from
+  any thread; a batch already on its way still goes to the exporter before.
 - **`Tracer.global()`** is named by `OTEL_SERVICE_NAME`. It records nothing
   until it has an exporter: until then `start()` returns a shared span that
   does nothing.
@@ -234,7 +235,7 @@ ended spans in batches from a background thread.
 **Methods**
 
 - `fn setSampleRatio(r: double) -> Tracer` — Samples this fraction of new traces (0 to 1; by trace id, so services agree).
-- `fn setExporter(e: SpanExporter) -> Tracer` — Sends ended spans to `e` (null: spans are not recorded at all), starting the export thread.
+- `fn setExporter(e: SpanExporter) -> Tracer` — Sends ended spans to `e` (null: spans are not recorded at all), starting the export thread. Any thread may call it, at any time; a batch already on its way still goes to the exporter before.
 - `fn isEnabled() -> bool` — Whether spans are recorded (it has an exporter).
 - `fn start(name: string) -> Span` — A span that is a child of the current one (or starts a trace), made current until it ends.
 - `fn start(name: string, kind: string) -> Span`
