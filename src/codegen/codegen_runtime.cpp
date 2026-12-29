@@ -2170,21 +2170,159 @@ static const char* grav_uint_to_str(unsigned long long v) {
     size_t n = (size_t)(num + sizeof num - d);
     char* b = grav_str_new(n); memcpy(b, d, n); b[n] = 0; return b;
 }
+static inline unsigned long long grav_mul128(unsigned long long a, unsigned long long b, unsigned long long* lo) {
+#if defined(__SIZEOF_INT128__) && !defined(GRAV_NO_INT128)
+    unsigned __int128 p = (unsigned __int128)a * b;
+    *lo = (unsigned long long)p;
+    return (unsigned long long)(p >> 64);
+#else
+    unsigned long long a0 = a & 0xffffffffULL, a1 = a >> 32, b0 = b & 0xffffffffULL, b1 = b >> 32;
+    unsigned long long p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0;
+    unsigned long long mid = (p00 >> 32) + (p01 & 0xffffffffULL) + (p10 & 0xffffffffULL);
+    *lo = (p00 & 0xffffffffULL) | (mid << 32);
+    return a1 * b1 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+#endif
+}
+/* The digits of the fewest places, pmin to 17 (or 9, for a float32), that read back as v
+   (finite, not 0; its sign is ignored), correctly rounded as printf rounds them: how many
+   (0 when it cannot tell: the caller asks printf), the digits in *digits and the decimal
+   exponent of the first in *exp10.
+   v * 10^k, with 17 digits before the point, comes from 128 bits of 10^k: its error is
+   below 2^-63, and wherever that could decide a rounding or a comparison it gives up.
+   A decimal reads back as v when it is nearer to it than half the gap to the next one. */
+static int grav_shortest(double v, int f32, unsigned long long* digits, int* exp10) {
+    static const unsigned long long big[24][2] = {   /* the top 128 bits of 10^(27 q), q = -11 .. 12 */
+        { 0xa76c582338ed2621ULL, 0xaf2af2b80af6f24eULL }, { 0x873e4f75e2224e68ULL, 0x5a7744a6e804a291ULL },
+        { 0xda7f5bf590966848ULL, 0xaf39a475506a899eULL }, { 0xb080392cc4349decULL, 0xbd8d794d96aacfb3ULL },
+        { 0x8e938662882af53eULL, 0x547eb47b7282ee9cULL }, { 0xe65829b3046b0afaULL, 0x0cb4a5a3112a5112ULL },
+        { 0xba121a4650e4ddebULL, 0x92f34d62616ce413ULL }, { 0x964e858c91ba2655ULL, 0x3a6a07f8d510f86fULL },
+        { 0xf2d56790ab41c2a2ULL, 0xfae27299423fb9c3ULL }, { 0xc428d05aa4751e4cULL, 0xaa97e14c3c26b886ULL },
+        { 0x9e74d1b791e07e48ULL, 0x775ea264cf55347dULL }, { 0x8000000000000000ULL, 0x0000000000000000ULL },
+        { 0xcecb8f27f4200f3aULL, 0x0000000000000000ULL }, { 0xa70c3c40a64e6c51ULL, 0x999090b65f67d924ULL },
+        { 0x86f0ac99b4e8dafdULL, 0x69a028bb3ded71a3ULL }, { 0xda01ee641a708de9ULL, 0xe80e6f4820cc9495ULL },
+        { 0xb01ae745b101e9e4ULL, 0x5ec05dcff72e7f8fULL }, { 0x8e41ade9fbebc27dULL, 0x14588f13be847307ULL },
+        { 0xe5d3ef282a242e81ULL, 0x8f1668c8a86da5faULL }, { 0xb9a74a0637ce2ee1ULL, 0x6d953e2bd7173692ULL },
+        { 0x95f83d0a1fb69cd9ULL, 0x4abdaf101564f98eULL }, { 0xf24a01a73cf2dccfULL, 0xbc633b39673c8cecULL },
+        { 0xc3b8358109e84f07ULL, 0x0a862f80ec4700c8ULL }, { 0x9e19db92b4e31ba9ULL, 0x6c07a2c26a8346d1ULL },
+    };
+    static const unsigned long long five[27] = {         /* 5^r, its top bit moved to bit 63 */
+        0x8000000000000000ULL, 0xa000000000000000ULL, 0xc800000000000000ULL, 0xfa00000000000000ULL, 0x9c40000000000000ULL,
+        0xc350000000000000ULL, 0xf424000000000000ULL, 0x9896800000000000ULL, 0xbebc200000000000ULL, 0xee6b280000000000ULL,
+        0x9502f90000000000ULL, 0xba43b74000000000ULL, 0xe8d4a51000000000ULL, 0x9184e72a00000000ULL, 0xb5e620f480000000ULL,
+        0xe35fa931a0000000ULL, 0x8e1bc9bf04000000ULL, 0xb1a2bc2ec5000000ULL, 0xde0b6b3a76400000ULL, 0x8ac7230489e80000ULL,
+        0xad78ebc5ac620000ULL, 0xd8d726b7177a8000ULL, 0x878678326eac9000ULL, 0xa968163f0a57b400ULL, 0xd3c21bcecceda100ULL,
+        0x84595161401484a0ULL, 0xa56fa5b99019a5c8ULL,
+    };
+    static const unsigned long long ten[12] = { 1ULL, 10ULL, 100ULL, 1000ULL, 10000ULL, 100000ULL, 1000000ULL, 10000000ULL,
+        100000000ULL, 1000000000ULL, 10000000000ULL, 100000000000ULL };
+    unsigned long long bits;
+    memcpy(&bits, &v, 8);
+    int be = (int)(bits >> 52 & 0x7ff);
+    if (be == 0 || be == 0x7ff || (f32 && be < 897)) return 0;    /* (subnormal: fewer bits than the rest) */
+    unsigned long long frac = bits & 0xfffffffffffffULL, m = (frac | 0x10000000000000ULL) << 11;
+    int e = be - 1086, est = ((be - 1023) * 78913) >> 18;        /* v = m * 2^e; est is floor(log10(v)), or one less */
+    unsigned long long ghi, n, f, low;
+    int k = 16 - est, s;
+    for (;; k--) {
+        int q = (k + 297) / 27 - 11, r = k - 27 * q;
+        unsigned long long hi, mid, lo, a, b, c;
+        ghi = grav_mul128(big[q + 11][0], five[r], &mid);
+        a = grav_mul128(big[q + 11][1], five[r], &lo);
+        mid += a; ghi += mid < a;
+        if (!(ghi >> 63)) { ghi = ghi << 1 | mid >> 63; mid = mid << 1 | lo >> 63; }
+        hi = grav_mul128(m, ghi, &b);                          /* m * (ghi, mid), the top 128 bits and the rest */
+        c = grav_mul128(m, mid, &low);
+        b += c; hi += b < c;
+        s = -(e + ((k * 217706) >> 16) - 127) - 128;           /* the point is s bits up in hi */
+        n = hi >> s;
+        if (n >= 100000000000000000ULL) continue;              /* (18 digits: est was one less) */
+        f = hi << (64 - s) | b >> s;                           /* what follows the point, in 2^-64 */
+        low |= b << (64 - s);
+        break;
+    }
+    int pmax = f32 ? 9 : 17, p = f32 ? 6 : 15;
+    *exp10 = 16 - k;
+    int exact = k >= 0 && k <= 55 && !f && !low;               /* (10^k has no error there: 2.5, 1000.125) */
+    if (f + 4 < 8 && !exact) return 0;
+    /* half the gap to the next double (or float32), and the distances, in 2^-56 (2^-26) */
+    unsigned long long half = f32 ? ghi >> (s - 1) : ghi >> (s - 2);
+    int sh = f32 ? 26 : 56;
+    for (;; p++) {
+        unsigned long long w = ten[17 - p], d = n / w, r = n - d * w, dist;
+        int up = w > 1 ? r >= w / 2 : (int)(f >> 63);
+        if (exact && w > 1 && r == w / 2) up = (int)(d & 1);   /* (half way: to the even digit) */
+        if (w == 1 && f - 0x7ffffffffffffffcULL < 8) return 0;
+        if (p < pmax) {
+            dist = (r << sh) + (f >> (64 - sh));
+            if (up) dist = (w << sh) - dist;
+            unsigned long long lim = !up && !frac ? half >> 1 : half;   /* (below a power of two they are nearer) */
+            if (exact && k <= 23) {                            /* (half has no error either; half way reads as the even one) */
+                if (dist > lim || (dist == lim && (bits >> (f32 ? 29 : 0) & 1))) continue;
+            } else {
+                if (dist - lim + 4 < 9) return 0;
+                if (dist > lim) continue;
+            }
+        }
+        d += (unsigned)up;
+        if (d == 10 * (100000000000000000ULL / w / 10)) { d /= 10; ++*exp10; }  /* (rounded up to one more digit) */
+        *digits = d;
+        return p;
+    }
+}
+/* What printf's %.<p>g writes for the p digits `d` (or fewer, zeros left out), the first worth 10^x. */
+static char* grav_put_digits(char* b, int neg, unsigned long long d, int x, int p) {
+    char num[24], *o = b, *t = num + sizeof num, *from;
+    while (d % 10 == 0) d /= 10;
+    from = grav_udigits(d, t);
+    int n = (int)(t - from), i;
+    if (neg) *o++ = '-';
+    if (x < -4 || x >= p) {
+        *o++ = *from++;
+        if (n > 1) { *o++ = '.'; while (from < t) *o++ = *from++; }
+        *o++ = 'e'; *o++ = x < 0 ? '-' : '+';
+        if (x < 0) x = -x;
+        if (x >= 100) { *o++ = (char)('0' + x / 100); x %= 100; }
+        *o++ = (char)('0' + x / 10); *o++ = (char)('0' + x % 10);
+    } else if (x < 0) {
+        *o++ = '0'; *o++ = '.';
+        for (i = -1; i > x; i--) *o++ = '0';
+        while (from < t) *o++ = *from++;
+    } else {
+        for (i = 0; i <= x; i++) *o++ = from < t ? *from++ : '0';
+        if (from < t) { *o++ = '.'; while (from < t) *o++ = *from++; }
+    }
+    *o = 0;
+    return b;
+}
 /* Floats print in the shortest form that reads back as the same value: 2.5 is
    2.5, 0.1 + 0.2 is 0.30000000000000004, 1e21 is 1e+21; NaN and the infinities
    as NaN, Infinity and -Infinity. `b` holds 32 bytes. */
 static char* grav_dtoa(double v, char* b) {
     if (v != v) { strcpy(b, "NaN"); return b; }
     if (v > 1.7976931348623157e308 || v < -1.7976931348623157e308) { strcpy(b, v > 0 ? "Infinity" : "-Infinity"); return b; }
-    for (int p = 15; p <= 17; p++) {
+    unsigned long long d;
+    int x, p;
+    if (v > -1e15 && v < 1e15 && v == (double)(long long)v) {    /* a whole number (0 and -0 too) */
+        char num[24], *t = num + sizeof num, *o = b;
+        char* from = grav_udigits((unsigned long long)(v < 0 ? -v : v), t);
+        if (v < 0 || (v == 0 && 1 / v < 0)) *o++ = '-';
+        memcpy(o, from, (size_t)(t - from));
+        o[t - from] = 0;
+        return b;
+    }
+    if ((p = grav_shortest(v, 0, &d, &x))) return grav_put_digits(b, v < 0, d, x, p);
+    for (p = 15; p <= 17; p++) {
         snprintf(b, 32, "%.*g", p, v);
         if (p == 17 || strtod(b, 0) == v) break;
     }
     return b;
 }
 static char* grav_ftoa(float v, char* b) { /* float32: shortest that reads back as the float */
-    if (v != v || v > 3.4028235e38f || v < -3.4028235e38f) return grav_dtoa((double)v, b);
-    for (int p = 6; p <= 9; p++) {
+    if (v != v || v == 0 || v > 3.4028235e38f || v < -3.4028235e38f) return grav_dtoa((double)v, b);
+    unsigned long long d;
+    int x, p = grav_shortest((double)v, 1, &d, &x);
+    if (p) return grav_put_digits(b, v < 0, d, x, p);
+    for (p = 6; p <= 9; p++) {
         snprintf(b, 32, "%.*g", p, (double)v);
         if (p == 9 || strtof(b, 0) == v) break;
     }
