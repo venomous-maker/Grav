@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.25.1 (2026-12-29)
+
 ### Changed
 
 - `grav fmt` lays out wrapped code afresh. It takes out the line breaks that only wrap
