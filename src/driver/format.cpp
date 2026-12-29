@@ -25,6 +25,7 @@
 #include <cstring>
 #include <iostream>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -55,6 +56,7 @@ struct Scanner {
     std::string scan(const std::string &line, int openLevel) {
         int level = openLevel;
         std::string code;
+        code.reserve(line.size());
         size_t i = 0, n = line.size();
         // (a control statement's own `(`: its continuation lines go two levels in,
         // so a wrapped condition does not line up with the body)
@@ -93,7 +95,10 @@ struct Scanner {
             if (c == '/' && i + 1 < n && line[i + 1] == '/') break;            // line comment
             if (c == '/' && i + 1 < n && line[i + 1] == '*') { inBlockComment = true; i += 2; continue; }
             if (c == '%' && i + 1 < n && line[i + 1] == '{') { inCBlock = true; i += 2; code += " C "; continue; }
-            if (line.compare(i, 3, "\"\"\"") == 0) { inTriple = true; i += 3; code += "\"\""; continue; }
+            // (by bytes: a compare with a literal per character cost a strlen each)
+            if (c == '"' && i + 2 < n && line[i + 1] == '"' && line[i + 2] == '"') {
+                inTriple = true; i += 3; code += "\"\""; continue;
+            }
             if (c == '"') { i = skipString(line, i + 1); code += "\"\""; continue; }
             if (c == '\'') {                                                   // a char literal
                 size_t j = i + 1;
@@ -138,23 +143,19 @@ struct Scanner {
     }
 };
 
-std::string rtrim(const std::string &s) {
-    size_t e = s.find_last_not_of(" \t\r");
-    return e == std::string::npos ? "" : s.substr(0, e + 1);
-}
-
 bool endsWithContinuation(const std::string &code) {
-    std::string t = rtrim(code);
-    if (t.empty()) return false;
-    static const char *ops[] = {"&&", "||", "??", "=>", "==", "!=", "<=", ">=", "+", "-", "*", "/", "%",
-                                "&", "|", "^", "=", "<", ">", "?", ":"};
-    for (const char *op : ops) {
-        std::string o = op;
+    // (a view, and the operators as views: no string made per line and operator)
+    size_t e = code.find_last_not_of(" \t\r");
+    if (e == std::string::npos) return false;
+    std::string_view t(code.data(), e + 1);
+    static constexpr std::string_view ops[] = {"&&", "||", "??", "=>", "==", "!=", "<=", ">=", "+", "-", "*", "/",
+                                               "%", "&", "|", "^", "=", "<", ">", "?", ":"};
+    for (std::string_view o : ops) {
         if (t.size() < o.size() || t.compare(t.size() - o.size(), o.size(), o) != 0) continue;
         if (o == "+" && t.size() >= 2 && t[t.size() - 2] == '+') return false; // x++
         if (o == "-" && t.size() >= 2 && t[t.size() - 2] == '-') return false; // x--
         if (o == ">" && t.size() >= 2 && t[t.size() - 2] == '-') return false; // -> (a return type follows)
-        if (o == ">" && t.find('<') != std::string::npos) return false;        // a generic close: Array<T>
+        if (o == ">" && t.find('<') != std::string_view::npos) return false;        // a generic close: Array<T>
         if (o == "*" && t.size() >= 2 && t[t.size() - 2] == '/') return false; // end of /* */
         if (o == "*" && t.size() >= 2 && t[t.size() - 2] != ' ') return false; // T*, use a.*
         if (o == "&" && t.size() >= 2 && t[t.size() - 2] != ' ' && t[t.size() - 2] != '&') return false;
@@ -171,28 +172,28 @@ constexpr int kMaxIndentLevels = 64;
 
 std::string indentGrav(const std::string &src) {
     std::vector<std::string> lines;
-    {
-        std::string cur;
-        for (char c : src) {
-            if (c == '\n') { lines.push_back(cur); cur.clear(); }
-            else cur += c;
-        }
-        if (!cur.empty()) lines.push_back(cur);
+    for (size_t a = 0; a < src.size();) {
+        size_t b = src.find('\n', a);
+        if (b == std::string::npos) b = src.size();
+        lines.emplace_back(src, a, b - a);
+        a = b + 1;
     }
     Scanner sc;
     std::string out;
+    out.reserve(src.size() + src.size() / 4);
     bool prevBlank = true, continuation = false;
     int chainHead = 0; // the level of the last line not starting with `.`
     // ... per bracket depth: a chain's `.` lines go one level in from the line its
     // chain starts on, not from a line inside one of its calls' arguments
     std::vector<int> heads;
     std::vector<long> cases; // bracket depths of case bodies begun by a bare `case ...:` line (nested switches)
-    for (const std::string &raw : lines) {
-        std::string line = rtrim(raw);
+    for (std::string &line : lines) {
+        line.erase(line.find_last_not_of(" \t\r") + 1); // (npos + 1 is 0: a blank line empties)
         bool verbatim = sc.inCBlock || sc.inBlockComment || sc.inTriple; // inside multi-line C, a comment or a """ string
         if (verbatim) {
             sc.scan(line, 0);
-            out += line + "\n";
+            out += line;
+            out += '\n';
             prevBlank = false;
             continue;
         }
@@ -207,16 +208,15 @@ std::string indentGrav(const std::string &src) {
         // line level when this line starts by closing it.
         int level = sc.stack.empty() ? 0 : sc.stack.back().lineLevel + (sc.stack.back().header ? 2 : 1);
         size_t k = 0;
-        std::vector<Open> probe = sc.stack;
-        while (k < body.size() && Scanner::isCloser(body[k]) && !probe.empty()) {
-            level = probe.back().lineLevel;
-            probe.pop_back();
+        size_t probe = sc.stack.size(); // (the brackets still open after the line's leading closers)
+        while (k < body.size() && Scanner::isCloser(body[k]) && probe > 0) {
+            level = sc.stack[--probe].lineLevel;
             ++k;
             while (k < body.size() && body[k] == ' ') ++k;
         }
         // A case body's lines sit one level in, until the next case or its switch's `}`.
         bool label = body.compare(0, 5, "case ") == 0 || body.compare(0, 7, "default") == 0;
-        while (!cases.empty() && static_cast<long>(probe.size()) < cases.back()) cases.pop_back();
+        while (!cases.empty() && static_cast<long>(probe) < cases.back()) cases.pop_back();
         if (label && !cases.empty() && static_cast<long>(sc.stack.size()) == cases.back()) cases.pop_back();
         bool inCase = !cases.empty() && static_cast<long>(sc.stack.size()) == cases.back();
         if (inCase) { level += 1; continuation = false; }
@@ -243,14 +243,17 @@ std::string indentGrav(const std::string &src) {
         // blocks would be written with gigabytes of spaces)
         size_t indent = static_cast<size_t>(std::min(level, kMaxIndentLevels)) * 4;
         if ((inParens || bumped) && k == 0 && first > indent) indent = first;
-        out += std::string(indent, ' ') + body + "\n";
+        out.append(indent, ' ');
+        out += body;
+        out += '\n';
         if (!dot) {
             chainHead = static_cast<int>(indent / 4);
             heads.resize(depth + 1, -1);
             heads[depth] = chainHead;
         }
         continuation = endsWithContinuation(code);
-        if (label && !rtrim(code).empty() && rtrim(code).back() == ':') {
+        size_t last = label ? code.find_last_not_of(" \t\r") : std::string::npos;
+        if (label && last != std::string::npos && code[last] == ':') {
             cases.push_back(static_cast<long>(sc.stack.size()));
             continuation = false;
         }
@@ -272,9 +275,10 @@ std::string formatGrav(const std::string &source, int width, bool *refused) {
     auto pass = [&](const std::string &in) {
         wrappedAny = false;
         std::string o = indentGrav(layoutGrav(width > 0 ? reflowGrav(in) : in));
+        WrapMemo memo;
         for (int round = 0; width > 0 && round < 16; ++round) {
             bool changed = false, opened = false;
-            std::string wrapped = wrapLongLines(o, width, changed, &opened);
+            std::string wrapped = wrapLongLines(o, width, changed, &opened, &memo);
             if (!changed) break;
             wrappedAny = true;
             // (a wrap only adds line breaks: the layout pass is needed again only
@@ -396,10 +400,17 @@ int runFormat(const std::vector<std::string> &args) {
         } else targets.push_back(a);
     }
     if (targets.size() == 1 && targets[0] == "-") {
-        std::stringstream ss;
-        ss << std::cin.rdbuf();
+        // (read in blocks: through std::cin, synced with stdio, it was a getc per byte)
+        std::string in;
+        char buf[65536];
+        for (;;) {
+            ssize_t got = ::read(0, buf, sizeof buf);
+            if (got < 0 && errno == EINTR) continue;
+            if (got <= 0) break;
+            in.append(buf, static_cast<size_t>(got));
+        }
         bool refused = false;
-        std::cout << formatGrav(ss.str(), width, &refused);
+        std::cout << formatGrav(in, width, &refused);
         if (refused) {
             std::cerr << "grav fmt: formatting would have changed more than spacing (a bug in grav fmt, "
                          "please report it): the input is given back unchanged\n";

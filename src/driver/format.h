@@ -3,6 +3,8 @@
 #define GRAV_DRIVER_FORMAT_H
 
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace grav {
@@ -20,7 +22,17 @@ bool sameTokens(const std::string &before, const std::string &after);
 // any was, and `opened` whether one of those opened out a block (whose `}` the
 // layout then puts on a line of its own). formatGrav re-indents and repeats until
 // nothing changes.
-std::string wrapLongLines(const std::string &src, int width, bool &changed, bool *opened = nullptr);
+// Long lines a round of wrapping found no place in, and how many of each: a
+// round that would meet only those again is skipped.
+struct WrapMemo {
+    struct Hash {
+        using is_transparent = void;
+        size_t operator()(std::string_view s) const { return std::hash<std::string_view>{}(s); }
+    };
+    std::unordered_map<std::string, int, Hash, std::equal_to<>> stuck;
+};
+std::string wrapLongLines(const std::string &src, int width, bool &changed, bool *opened = nullptr,
+                          WrapMemo *memo = nullptr);
 // Line breaks that only wrap a statement, taken out so the wrap lays it out afresh.
 std::string reflowGrav(const std::string &source);
 // The first pass of formatGrav: spacing within lines, a statement per line in blocks.

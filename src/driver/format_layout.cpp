@@ -22,7 +22,10 @@
 #include <cctype>
 #include <set>
 #include <cstring>
+#include <deque>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace grav {
@@ -31,14 +34,68 @@ namespace {
 
 enum class K { Word, Num, Str, Comment, CBlock, Punct, Newline };
 
-struct Tok {
-    K k;
-    std::string text;
-    std::string ws; // the whitespace before it, as written
+// A token's text, or the whitespace before it: a view into the source lexed (or
+// into the token list's own store, for whitespace written with tabs), so lexing
+// copies no text. Compared with a literal (`text == "("`, thousands of times per
+// line), the literal's length is known when compiling: one length check and a
+// memcmp, not a strlen and an out-of-line compare.
+struct Text : std::string_view {
+    Text() = default;
+    Text(std::string_view s) : std::string_view(s) {}
+    Text(const char *s) : std::string_view(s) {}
+    template <size_t N> bool operator==(const char (&lit)[N]) const {
+        return size() == N - 1 && std::memcmp(data(), lit, N - 1) == 0;
+    }
+    template <size_t N> bool operator!=(const char (&lit)[N]) const { return !(*this == lit); }
+    bool operator==(std::string_view o) const { return static_cast<std::string_view>(*this) == o; }
+    bool operator!=(std::string_view o) const { return !(*this == o); }
 };
 
-bool identStart(char c) { return std::isalpha(static_cast<unsigned char>(c)) || c == '_'; }
-bool identPart(char c) { return std::isalnum(static_cast<unsigned char>(c)) || c == '_'; }
+// A fixed set of words or operators: looked up among those of the same first
+// byte (one or two), by length, then compared, with no tree to walk.
+class Words {
+    std::vector<std::string_view> byFirst[256];
+public:
+    Words(std::initializer_list<const char *> list) {
+        for (const char *w : list) byFirst[static_cast<unsigned char>(w[0])].emplace_back(w);
+    }
+    size_t count(std::string_view w) const {
+        if (w.empty()) return 0;
+        for (const auto &x : byFirst[static_cast<unsigned char>(w[0])])
+            if (x.size() == w.size() && std::memcmp(x.data(), w.data(), w.size()) == 0) return 1;
+        return 0;
+    }
+};
+
+struct Tok {
+    K k;
+    Text text;
+    Text ws; // the whitespace before it, as written (a tab as four spaces)
+};
+
+// The tokens of a source, which must outlive them; whitespace that is not a run
+// of spaces in the source (tabs, a `\r`) is kept here. (A deque: its strings stay
+// put as it grows, and when the list is moved.)
+struct Toks : std::vector<Tok> {
+    std::deque<std::string> store;
+};
+
+// (a table, not isalpha/isalnum through the C locale for every byte of every name;
+// ASCII only, as those are in the "C" locale grav runs in)
+struct CharClass {
+    bool start[256] = {}, part[256] = {}, digit[256] = {}, multi[256] = {};
+    CharClass() {
+        for (int c = 'a'; c <= 'z'; ++c) start[c] = part[c] = true;
+        for (int c = 'A'; c <= 'Z'; ++c) start[c] = part[c] = true;
+        start['_'] = part['_'] = true;
+        for (int c = '0'; c <= '9'; ++c) part[c] = digit[c] = true;
+        for (char c : std::string_view(".<>:?-=!&|+*/%^")) multi[static_cast<unsigned char>(c)] = true;
+    }
+};
+const CharClass kChars;
+bool identStart(char c) { return kChars.start[static_cast<unsigned char>(c)]; }
+bool identPart(char c) { return kChars.part[static_cast<unsigned char>(c)]; }
+bool isDigit(char c) { return kChars.digit[static_cast<unsigned char>(c)]; }
 
 // Past a string's closing quote, from just after its opening one; `${...}` may
 // hold strings of its own.
@@ -62,21 +119,46 @@ size_t skipString(const std::string &s, size_t i) {
     return i;
 }
 
-std::vector<Tok> lex(const std::string &src) {
+Toks lex(const std::string &src) {
     static const char *puncts[] = {"...", "..=", "<<=", ">>=", "..", "::", "?.", "??", "->", "=>", "==", "!=",
                                    "<=", ">=", "&&", "||", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=",
                                    "|=", "^=", "<<", ">>", "**"};
-    std::vector<Tok> out;
+    Toks out;
+    out.reserve(src.size() / 4);
+    // the whitespace since the last token: [wsFrom, wsTo) of the source when only
+    // spaces, else `ws` as it reads (tabs as four spaces, `\r` dropped)
+    size_t wsFrom = 0, wsTo = 0;
+    bool wsOwn = false;
     std::string ws;
     size_t i = 0, n = src.size();
+    const std::string_view all(src);
     auto push = [&](K k, size_t from, size_t to) {
-        out.push_back({k, src.substr(from, to - from), ws});
-        ws.clear();
+        Text w;
+        if (wsOwn) { out.store.push_back(ws); w = Text(std::string_view(out.store.back())); }
+        else w = Text(all.substr(wsFrom, wsTo - wsFrom));
+        out.push_back({k, Text(all.substr(from, to - from)), w});
+        wsOwn = false; wsFrom = wsTo = 0; ws.clear();
+    };
+    auto space = [&](size_t at, const char *as) {   // one byte of whitespace at `at`
+        if (!wsOwn && (wsFrom == wsTo || wsTo == at) && as[0] == ' ' && as[1] == 0) {
+            if (wsFrom == wsTo) wsFrom = at;
+            wsTo = at + 1;
+            return;
+        }
+        if (!wsOwn) { ws.assign(src, wsFrom, wsTo - wsFrom); wsOwn = true; }
+        ws += as;
     };
     while (i < n) {
         char c = src[i];
-        if (c == '\n') { ws.clear(); out.push_back({K::Newline, "\n", ""}); ++i; continue; }
-        if (c == ' ' || c == '\t' || c == '\r') { ws += c == '\t' ? "    " : (c == ' ' ? " " : ""); ++i; continue; }
+        if (c == '\n') {
+            wsOwn = false; wsFrom = wsTo = 0; ws.clear();
+            out.push_back({K::Newline, Text(all.substr(i, 1)), Text()});
+            ++i;
+            continue;
+        }
+        if (c == ' ') { space(i, " "); ++i; continue; }
+        if (c == '\t') { space(i, "    "); ++i; continue; }
+        if (c == '\r') { space(i, ""); ++i; continue; }
         size_t s = i;
         if (c == '#' && (out.empty() || out.back().k == K::Newline)) { // a preprocessor line, as written
             while (i < n && (src[i] != '\n' || src[i - 1] == '\\')) ++i;
@@ -94,7 +176,8 @@ std::vector<Tok> lex(const std::string &src) {
             size_t e = src.find("%}", i + 2);
             i = e == std::string::npos ? n : e + 2;
             push(K::CBlock, s, i);
-        } else if (src.compare(i, 3, "\"\"\"") == 0 || src.compare(i, 4, "r\"\"\"") == 0) {
+        } else if ((c == '"' && i + 2 < n && src[i + 1] == '"' && src[i + 2] == '"') ||
+                   (c == 'r' && i + 3 < n && src[i + 1] == '"' && src[i + 2] == '"' && src[i + 3] == '"')) {
             size_t q = src[i] == 'r' ? i + 1 : i;
             size_t e = src.find("\"\"\"", q + 3);
             i = e == std::string::npos ? n : e + 3;
@@ -111,12 +194,12 @@ std::vector<Tok> lex(const std::string &src) {
             while (i < n && src[i] != '\'' && src[i] != '\n') i += src[i] == '\\' ? 2 : 1;
             if (i < n && src[i] == '\'') ++i;
             push(K::Str, s, i);
-        } else if (std::isdigit(static_cast<unsigned char>(c))) {
+        } else if (isDigit(c)) {
             bool hex = c == '0' && i + 1 < n && (src[i + 1] == 'x' || src[i + 1] == 'X');
             while (i < n) {
                 char d = src[i];
                 if (identPart(d)) ++i;
-                else if (d == '.' && i + 1 < n && std::isdigit(static_cast<unsigned char>(src[i + 1]))) ++i;
+                else if (d == '.' && i + 1 < n && isDigit(src[i + 1])) ++i;
                 else if ((d == '+' || d == '-') && !hex && (src[i - 1] == 'e' || src[i - 1] == 'E')) ++i;
                 else break;
             }
@@ -126,6 +209,8 @@ std::vector<Tok> lex(const std::string &src) {
             push(K::Word, s, i);
         } else {
             size_t len = 1;
+            // (only these bytes start an operator of two or three)
+            if (kChars.multi[static_cast<unsigned char>(c)])
             for (const char *p : puncts) {              // (compared in place: no string per try)
                 size_t pl = p[1] == 0 ? 1 : p[2] == 0 ? 2 : 3;
                 if (p[0] == c && i + pl <= n && std::memcmp(src.data() + i, p, pl) == 0) { len = pl; break; }
@@ -137,20 +222,20 @@ std::vector<Tok> lex(const std::string &src) {
     return out;
 }
 
-bool is(const Tok *t, const char *text) { return t && t->k == K::Punct && t->text == text; }
-bool isWord(const Tok *t, const char *text) { return t && t->k == K::Word && t->text == text; }
+template <size_t N> bool is(const Tok *t, const char (&text)[N]) { return t && t->k == K::Punct && t->text == text; }
+template <size_t N> bool isWord(const Tok *t, const char (&text)[N]) { return t && t->k == K::Word && t->text == text; }
 
 // Keywords after which an operator is a prefix one and `(` is not a call.
-const std::set<std::string> &controlWords() {
-    static const std::set<std::string> s = {"return", "case", "in", "yield", "throw", "else", "step", "if",
+const Words &controlWords() {
+    static const Words s = {"return", "case", "in", "yield", "throw", "else", "step", "if",
                                             "while", "for", "do", "switch", "match", "await", "let", "const",
                                             "is", "as", "catch", "default", "and", "or", "not", "defer"};
     return s;
 }
 
 // Keywords a `{` after which is a value (a map literal or a destructuring pattern).
-const std::set<std::string> &literalAfter() {
-    static const std::set<std::string> s = {"return", "yield", "in", "case", "let", "const", "throw", "await"};
+const Words &literalAfter() {
+    static const Words s = {"return", "yield", "in", "case", "let", "const", "throw", "await"};
     return s;
 }
 
@@ -165,8 +250,8 @@ bool endsOperand(const Tok *t) {
     }
 }
 
-const std::set<std::string> &binaryOps() {
-    static const std::set<std::string> s = {"=", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=",
+const Words &binaryOps() {
+    static const Words s = {"=", "==", "!=", "<=", ">=", "&&", "||", "+=", "-=", "*=", "/=",
                                             "%=", "&=", "|=", "^=", "<<=", ">>=", "??", "**", "+", "-", "*",
                                             "/", "%", "|", "&", "^", "<<", "->", "=>"};
     return s;
@@ -188,7 +273,7 @@ size_t genericClose(const std::vector<Tok> &t, size_t i) {
         const Tok &x = t[k];
         if (x.k == K::Word || x.k == K::Num) continue;
         if (x.k != K::Punct) return std::string::npos;
-        const std::string &s = x.text;
+        const Text &s = x.text;
         if (s == "<") ++depth;
         else if (s == ">") --depth;
         else if (s == ">>") depth -= 2;
@@ -203,7 +288,7 @@ size_t genericClose(const std::vector<Tok> &t, size_t i) {
 
 // Is the `<` at i a type argument list's (rather than a comparison)?
 bool opensGeneric(const std::vector<Tok> &t, size_t i) {
-    static const std::set<std::string> decl = {"fn", "class", "struct", "interface", "trait", "enum", "type",
+    static const Words decl = {"fn", "class", "struct", "interface", "trait", "enum", "type",
                                                "typedef"};
     if (i == 0) return false;
     const Tok &p = t[i - 1];
@@ -240,13 +325,13 @@ std::vector<Role> roles(const std::vector<Tok> &t) {
     for (size_t i = 0; i < t.size(); ++i) {
         const Tok *p = prevOf(i), *nx = nextOf(i);
         if (t[i].k == K::Word) {
-            if (controlWords().count(t[i].text) && (is(p, ".") || is(p, "?.") || isWord(p, "fn"))) r[i] = Role::Name;
+            if ((is(p, ".") || is(p, "?.") || isWord(p, "fn")) && controlWords().count(t[i].text)) r[i] = Role::Name;
             if (t[i].text == "operator") // `operator[]=(`, `operator<(`: the operator stays as written
                 for (size_t k = i + 1; k < t.size() && t[k].k == K::Punct && t[k].text != "("; ++k) r[k] = Role::Keep;
             continue;
         }
         if (t[i].k != K::Punct) continue;
-        const std::string &x = t[i].text;
+        const Text &x = t[i].text;
         if (!p && x == "{") {                // first on its line: a value when the last line ended in `(`, `,`, `[`
             size_t q = i;
             while (q > 0 && (t[q - 1].k == K::Newline || t[q - 1].k == K::Comment)) --q;
@@ -314,10 +399,10 @@ std::vector<Role> roles(const std::vector<Tok> &t) {
 }
 
 // The whitespace between a and b (both on one line): "", " ", or a's original.
-std::string gapRule(const Tok &a, Role ra, const Tok &b, Role rb) {
-    const std::string &orig = b.ws;
-    auto P = [](const Tok &t, const char *s) { return t.k == K::Punct && t.text == s; };
-    if (b.k == K::Comment) return orig.empty() ? " " : orig;
+std::string_view gapRule(const Tok &a, Role ra, const Tok &b, Role rb) {
+    const std::string_view orig = b.ws;
+    auto P = [](const Tok &t, const auto &s) { return is(&t, s); };
+    if (b.k == K::Comment) return orig.empty() ? std::string_view(" ") : orig;
     if ((ra == Role::Literal && P(a, "{")) || (rb == Role::Literal && P(b, "}"))) return orig.empty() ? "" : " ";
     if (P(b, "{") && P(a, ">")) return " "; // `class Box<T> {`
     if (ra == Role::Keep || rb == Role::Keep) return orig.empty() ? "" : " ";
@@ -366,15 +451,18 @@ bool wouldJoin(const Tok &a, const Tok &b) {
                     (identPart(x) && identPart(y)) || (a.k == K::Num && (y == '.' || identPart(y))) ||
                     (identPart(x) && (y == '"' || y == '\''));    // (`r` then a string: a raw string)
     if (!joinable) return false;
-    std::vector<Tok> two = lex(a.text + b.text);
+    std::string both(a.text);                 // (kept: the tokens are views into it)
+    both += b.text;
+    Toks two = lex(both);
     return two.size() != 2 || two[0].text != a.text || two[1].text != b.text;
 }
 
 // The spacing between two tokens: by the rules above, but never none where that
 // would make other tokens of them.
-std::string gap(const Tok &a, Role ra, const Tok &b, Role rb) {
-    std::string g = gapRule(a, ra, b, rb);
-    return g.empty() && wouldJoin(a, b) ? " " : g;
+// (a view: a literal, or the source's own whitespace)
+std::string_view gap(const Tok &a, Role ra, const Tok &b, Role rb) {
+    std::string_view g = gapRule(a, ra, b, rb);
+    return g.empty() && wouldJoin(a, b) ? std::string_view(" ") : g;
 }
 
 // Indexes of each bracket's partner (or npos).
@@ -382,7 +470,7 @@ std::vector<size_t> partners(const std::vector<Tok> &t) {
     std::vector<size_t> m(t.size(), std::string::npos), st;
     for (size_t i = 0; i < t.size(); ++i) {
         if (t[i].k != K::Punct) continue;
-        const std::string &x = t[i].text;
+        const Text &x = t[i].text;
         if (x == "(" || x == "[" || x == "{") st.push_back(i);
         else if ((x == ")" || x == "]" || x == "}") && !st.empty()) {
             m[i] = st.back();
@@ -400,7 +488,7 @@ bool spansLines(const Tok &t) { return t.text.find('\n') != std::string::npos; }
 // (`fn(...) {`) or a statement's? Between the parameters' `)` and the `{` only a
 // return type may come (which may itself hold a function type's parentheses).
 bool declBody(const std::vector<Tok> &t, const std::vector<Role> &r, const std::vector<size_t> &m, size_t o) {
-    static const std::set<std::string> between = {"->", "<", ">", ">>", ",", "?", "[", "]", "*", ".", "::"};
+    static const Words between = {"->", "<", ">", ">>", ",", "?", "[", "]", "*", ".", "::"};
     size_t k = o;
     while (k-- > 0) {
         const Tok &x = t[k];
@@ -478,7 +566,7 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         int d = 0;
         for (size_t i = from; i < to; ++i) {
             if (t[i].k != K::Punct) continue;
-            const std::string &x = t[i].text;
+            const Text &x = t[i].text;
             if (x == "(" || x == "[" || x == "{") ++d;
             else if (x == ")" || x == "]" || x == "}") { if (d > 0) --d; else lastUnmatched = i; }
         }
@@ -491,7 +579,7 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         std::vector<size_t> st;
         for (size_t k = from; k < to; ++k) {
             if (t[k].k != K::Punct) continue;
-            const std::string &y = t[k].text;
+            const Text &y = t[k].text;
             if (y == "(" || y == "[" || y == "{") st.push_back(k);
             else if (y == ")" || y == "]" || y == "}") { if (!st.empty()) st.pop_back(); }
             else if (y == ";" && !st.empty()) semiInside[st.back() - from] = 1;
@@ -505,7 +593,7 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
             size_t close = genericClose(t, i);
             if (close != std::string::npos) { genericEnd = close + 1; continue; }
         }
-        const std::string &x = t[i].text;
+        const Text &x = t[i].text;
         int depth = static_cast<int>(open.size());
         bool inBlock = !open.empty() && open.back() == '{';
         int col = endAt(i);
@@ -557,7 +645,7 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         std::vector<size_t> stack;
         for (size_t k = from; k < to; ++k) {
             if (t[k].k != K::Punct) continue;
-            const std::string &x = t[k].text;
+            const Text &x = t[k].text;
             if (x == "(" || x == "[" || x == "{") stack.push_back(k);
             else if (x == ")" || x == "]" || x == "}") {
                 if (stack.empty()) continue;
@@ -591,7 +679,7 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         std::vector<size_t> braces;
         for (size_t i = from; i < to; ++i) {
             if (t[i].k != K::Punct) continue;
-            const std::string &x = t[i].text;
+            const Text &x = t[i].text;
             if (x == "(" || x == "[") ++parens;
             else if (x == ")" || x == "]") --parens;
             else if (x == "{") braces.push_back(i);
@@ -672,7 +760,7 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         int d = 0;
         for (size_t k = o + 1; k < to; ++k) {
             if (t[k].k != K::Punct) continue;
-            const std::string &x = t[k].text;
+            const Text &x = t[k].text;
             if (x == "(" || x == "[" || x == "{") ++d;
             else if (x == ")" || x == "]" || x == "}") {
                 if (d == 0) { if (k > o + 1) v.push_back(k - 1); break; }
@@ -717,23 +805,35 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
 
 } // namespace
 
-std::string wrapLongLines(const std::string &src, int width, bool &changed, bool *opened) {
+std::string wrapLongLines(const std::string &src, int width, bool &changed, bool *opened, WrapMemo *memo) {
     changed = false;
     bool block = false;
     if (opened) *opened = false;
     {
-        // (most rounds find every line within the width: that costs one look at
-        // each line's length, not a lexing of the file; a tab counts four, as lex has it)
-        bool longLine = false;
-        size_t col = 0;
-        for (char c : src) {
-            if (c == '\n') { col = 0; continue; }
-            col += c == '\t' ? 4 : 1;
-            if (col > static_cast<size_t>(width)) { longLine = true; break; }
+        // (most rounds find every line within the width, or only lines the last
+        // round found no place in: that costs one look at each line, not a lexing
+        // of the file. A line is wrapped from its own tokens and the brackets open
+        // where it starts, which breaks made elsewhere don't change: the same long
+        // lines, as many of each, get no place again. A tab counts four, as in lex.)
+        bool fresh = false;
+        std::unordered_map<std::string_view, int> seen;
+        for (size_t a = 0; a < src.size() && !fresh;) {
+            size_t b = src.find('\n', a);
+            if (b == std::string::npos) b = src.size();
+            size_t col = 0;
+            for (size_t k = a; k < b; ++k) col += src[k] == '\t' ? 4 : 1;
+            if (col > static_cast<size_t>(width)) {
+                std::string_view line(src.data() + a, b - a);
+                if (!memo) { fresh = true; break; }
+                auto it = memo->stuck.find(line);
+                if (it == memo->stuck.end() || ++seen[line] > it->second) fresh = true;
+            }
+            a = b + 1;
         }
-        if (!longLine) return src;
+        if (!fresh) return src;
     }
-    std::vector<Tok> t = lex(src);
+    if (memo) memo->stuck.clear();
+    Toks t = lex(src);
     std::vector<Role> r = roles(t);
     std::vector<size_t> m = partners(t);
     for (size_t k = 0; k < t.size(); ++k)
@@ -747,7 +847,7 @@ std::string wrapLongLines(const std::string &src, int width, bool &changed, bool
         bool inBracket = !stack.empty() && (t[stack.back()].text != "{" || r[stack.back()] == Role::Literal);
         for (size_t k = i; k < end; ++k) {
             if (t[k].k != K::Punct) continue;
-            const std::string &x = t[k].text;
+            const Text &x = t[k].text;
             if (x == "(" || x == "[" || x == "{") stack.push_back(k);
             else if ((x == ")" || x == "]" || x == "}") && !stack.empty()) stack.pop_back();
         }
@@ -764,12 +864,15 @@ std::string wrapLongLines(const std::string &src, int width, bool &changed, bool
         // and a break would part it from what it explains.
         if (end > i + 1 && t[end - 1].k == K::Comment && t[end - 1].text.rfind("//", 0) == 0) skip = true;
         std::vector<size_t> at = skip ? std::vector<size_t>{} : wrapPoints(t, r, i, end, width, inBracket, block);
+        size_t lineStart = out.size();
         std::set<size_t> breaks(at.begin(), at.end());
         for (size_t k = i; k < end; ++k) {
             out += (k == i || !breaks.count(k - 1)) ? t[k].ws : "";
             out += t[k].text;
             if (breaks.count(k)) { out += "\n"; changed = true; }
         }
+        if (memo && at.empty() && len > width) // (as the long-line look above measures it)
+            ++memo->stuck[std::string(out, lineStart)];
         if (end < t.size()) out += "\n";
         i = end + 1;
     }
@@ -789,7 +892,7 @@ std::string wrapLongLines(const std::string &src, int width, bool &changed, bool
 // It stays when a comment, a blank line or a preprocessor line is next to it, and
 // before the calls of a chain written one call per line.
 std::string reflowGrav(const std::string &src) {
-    std::vector<Tok> t = lex(src);
+    Toks t = lex(src);
     std::vector<Role> r = roles(t);
     std::vector<size_t> m = partners(t);
     const size_t n = t.size();
@@ -848,7 +951,7 @@ std::string reflowGrav(const std::string &src) {
     std::vector<bool> open(n, false); // a bracket written open: its closing one first on its line
     for (size_t i = 0; i < n; ++i)
         if (m[i] != none && m[i] > i && isNl(m[i] - 1)) open[i] = true;
-    static const std::set<std::string> joinAfter = {"??", "||", "&&", "|", "^", "==", "!=", "<=", ">=",
+    static const Words joinAfter = {"??", "||", "&&", "|", "^", "==", "!=", "<=", ">=",
                                                     "+", "-", "/", "%"};
     std::vector<size_t> stack; // open brackets
     std::string out;
@@ -895,7 +998,7 @@ std::string reflowGrav(const std::string &src) {
 }
 
 std::string layoutGrav(const std::string &src) {
-    std::vector<Tok> t = lex(src);
+    Toks t = lex(src);
     std::vector<Role> r = roles(t);
     std::vector<size_t> m = partners(t);
     for (size_t i = 0; i < t.size(); ++i)
@@ -933,7 +1036,7 @@ std::string layoutGrav(const std::string &src) {
         std::vector<size_t> open;
         for (size_t i = 0; i < t.size(); ++i) {
             if (t[i].k != K::Punct) continue;
-            const std::string &x = t[i].text;
+            const Text &x = t[i].text;
             if (x == ";") {
                 if (!brackets.empty()) { ++brackets.back().semis; brackets.back().lastSemi = i; }
                 continue;
@@ -982,11 +1085,11 @@ std::string layoutGrav(const std::string &src) {
             // its partner in one step, so nested blocks don't each walk the others)
             for (size_t s = i + 1; s < close; ++s) {
                 if (t[s].k != K::Punct) continue;
-                const std::string &op = t[s].text;
+                const Text &op = t[s].text;
                 if ((op == "(" || op == "[" || op == "{") && m[s] != std::string::npos && m[s] < close) s = m[s];
-                const std::string &x = t[s].text;
+                const Text &x = t[s].text;
                 if (x == "}" && depth == 0 && r[s] != Role::Literal && s + 1 < close && t[s + 1].k == K::Word) {
-                    static const std::set<std::string> joined = {"else", "catch", "finally", "while", "is", "as"};
+                    static const Words joined = {"else", "catch", "finally", "while", "is", "as"};
                     if (!joined.count(t[s + 1].text)) breakBefore[s + 1] = true; // `{ ... } next()`
                 }
                 if (x != ";" || depth != 0) continue;
@@ -1024,8 +1127,8 @@ std::string layoutGrav(const std::string &src) {
         }
         if (!prev) out += out.empty() || out.back() == '\n' ? x.ws : ""; // (the indent pass redoes it)
         else {
-            std::string g = gap(*prev, prevRole, x, r[i]);
-            out += g == " " && x.ws.size() > 1 ? x.ws : g; // (wider gaps line things up, or part statements)
+            std::string_view g = gap(*prev, prevRole, x, r[i]);
+            out += g == " " && x.ws.size() > 1 ? std::string_view(x.ws) : g; // (wider gaps line things up, or part statements)
         }
         out += x.text;
         prev = &x;
