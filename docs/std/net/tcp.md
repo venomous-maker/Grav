@@ -41,12 +41,16 @@ echo: hello
 
 - **Connecting:** `TcpStream.connect(host, port[, timeoutMs])` accepts host names
   and IPv4/IPv6 addresses. `Net.resolve(host)` lists a name's addresses.
+  With a [`Context`](../concurrency/context.md), `connect(host, port, ctx)` (or
+  `connect(host, port, timeoutMs, ctx)`) also ends when the context does: a
+  cancel interrupts it at once, even while the name is looked up.
 - **Listening:** `TcpListener.bind(host, port)` (or `bind(port)` for all
   interfaces); `accept()` waits for the next connection. Closing a listener wakes
   a thread blocked in `accept()` with a `NetError`.
 - **Reading:** `readLine()` returns `""` at the end of input and sets `eof()`, so
   an empty line can be told apart from the end. Also `read(max)`,
-  `readBytes(max)`, `readExactly(n)`, `readAll()` and `lines(f)`; `readText(n)`
+  `readBytes(max)`, `readExactly(n)`, `readAll()` and `lines(f)`; `readByte()` is
+  the next byte (0 to 255), or -1 at the end of input; `readText(n)`
   reads exactly `n` bytes straight into a string, and `skip(n)` drops them (both
   cheaper than `readExactly` for framed protocols).
 - **Writing:** `write`, `writeLine`, `writeBytes`.
@@ -88,7 +92,8 @@ two threads reading at once (or two writing) need a lock of their own.
 
 - `static fn connect(host: string, port: int) -> TcpStream` — Connect to host:port (a name or an IPv4/IPv6 address).
 - `static fn connect(host: string, port: int, timeoutMs: int) -> TcpStream` — Connect, giving up after `timeoutMs` milliseconds.
-- `static fn connect(host: string, port: int, ctx: Context) -> TcpStream` — Connect, giving up when `ctx` ends; reads and writes then end with it too (as setContext).
+- `static fn connect(host: string, port: int, ctx: Context) -> TcpStream` — Connect, giving up when `ctx` ends: its deadline (TimeoutError), or a cancel, which interrupts it at once (CancelledError), looking the name up included. Reads and writes then end with it too (as setContext).
+- `static fn connect(host: string, port: int, timeoutMs: int, ctx: Context) -> TcpStream` — The same, also giving up after `timeoutMs` milliseconds of connecting (< 0: only when `ctx` ends).
 
 **Methods**
 
@@ -100,6 +105,7 @@ two threads reading at once (or two writing) need a lock of their own.
 - `fn eof() -> bool` — True once the peer has closed its side and every buffered byte was read.
 - `fn read(max: int) -> string` — Up to `max` bytes as text, waiting for at least one; "" at end of input.
 - `fn readBytes(max: int) -> Bytes` — Up to `max` bytes, waiting for at least one; empty at end of input.
+- `fn readByte() -> int` — The next byte (0 to 255), waiting for it; -1 at end of input. Bytes come from the read buffer, so reading them one by one costs no system call each.
 - `fn readExactly(n: int) -> Bytes` — Exactly `n` bytes; throws NetError if the stream ends first.
 - `fn readText(n: int) -> string` — Exactly `n` bytes as text, copied straight from the read buffer (no Bytes in between); throws NetError if the stream ends first.
 - `fn skip(n: int)` — Reads and drops exactly `n` bytes; throws NetError if the stream ends first.

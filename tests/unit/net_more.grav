@@ -49,3 +49,57 @@ test "HTTP static files, cookies and query strings" {
     q["page"] = "2"
     assertEq(Url.buildQuery(q), "page=2&q=grav%20lang")
 }
+
+test "readByte: bytes one by one, then -1, together with the other reads" {
+    let l = TcpListener.bind("127.0.0.1", 0)
+    let srv = Thread.spawn(fn() {
+        let c = l.accept()
+        c.writeBytes(Bytes.fromHex("00ff80"))
+        c.write("line\nrest")
+        Time.sleepMs(30)
+        c.write("!")
+        c.close()
+    })
+    let s = TcpStream.connect("127.0.0.1", l.port())
+    assertEq(s.readByte(), 0)
+    assertEq(s.readByte(), 255)
+    assertEq(s.readByte(), 128)
+    assertEq(s.readByte(), 108)
+    assertEq(s.readLine(), "ine")
+    assertEq(s.readText(4), "rest")
+    assertEq(s.eof(), false)
+    assertEq(s.readByte(), 33)
+    assertEq(s.readByte(), -1)
+    assertEq(s.eof(), true)
+    assertEq(s.readByte(), -1)
+    srv.join()
+    s.close()
+    let kind = "none"
+    try { s.readByte() } catch (e: NetError) { kind = e.kind() }
+    assertEq(kind, "NetError")
+    l.close()
+}
+
+test "readByte waits no longer than the timeout, over TLS too" {
+    let l = TcpListener.bind("127.0.0.1", 0)
+    let srv = Thread.spawn(fn() { let c = l.accept(); while (c.readByte() >= 0) {} c.close() })
+    let s = TcpStream.connect("127.0.0.1", l.port())
+    s.setTimeoutMs(30)
+    let kind = "none"
+    try { s.readByte() } catch (e: Exception) { kind = e.kind() }
+    assertEq(kind, "TimeoutError")
+    s.close()
+    srv.join()
+    if (Tls.available()) {
+        let ctx = TlsContext.selfSigned("localhost")
+        let t = Thread.spawn(fn() { let c = l.accept(); Tls.startServer(c, ctx); c.write("hi"); c.close() })
+        let c = TcpStream.connect("127.0.0.1", l.port())
+        Tls.startClient(c, "localhost", TlsContext.insecureClient())
+        assertEq(c.readByte(), 104)
+        assertEq(c.readByte(), 105)
+        assertEq(c.readByte(), -1)
+        c.close()
+        t.join()
+    }
+    l.close()
+}

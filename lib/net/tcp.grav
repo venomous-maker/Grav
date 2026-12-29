@@ -174,8 +174,10 @@ namespace std.net {
         return m;
     }
     static void grav_net_init(void) {
-        static int done = 0;
-        if (!done) { signal(SIGPIPE, SIG_IGN); done = 1; } /* a closed peer is an error, not a crash */
+        static int done = 0;                                  /* atomic (two threads may both do it: no harm) */
+        if (__atomic_load_n(&done, __ATOMIC_ACQUIRE)) return;
+        signal(SIGPIPE, SIG_IGN);                             /* a closed peer is an error, not a crash */
+        __atomic_store_n(&done, 1, __ATOMIC_RELEASE);
     }
     /* "host:port" text for an address. */
     static const char* grav_addr_text(const struct sockaddr* sa) {
@@ -223,29 +225,143 @@ namespace std.net {
         return inet_pton(AF_INET, b, &a) != 1;
     }
     static const char* grav_odd_ipv4_err = "an IPv4 address must be four decimal numbers, as 127.0.0.1";
-    /* Connect with a timeout (ms < 0: the system default). Returns fd, or -1 with *err. */
-    static int grav_tcp_connect(const char* host, int port, int ms, const char** err) {
-        grav_net_init();
-        struct addrinfo hints, *res = 0, *ai;
+    /* A name being looked up on a thread of its own: getaddrinfo cannot be interrupted, so
+       a wait that a context may end leaves the thread to finish alone. Freed by whichever
+       of the two lets go last. */
+    typedef struct {
+        pthread_mutex_t mu; pthread_cond_t cv;
+        char* host; char port[16];
+        struct addrinfo* res; int rc, done;
+        int refs;                                             /* atomic */
+    } GravLookup;
+    static void grav_lookup_unref(GravLookup* l) {
+        if (__atomic_sub_fetch(&l->refs, 1, __ATOMIC_ACQ_REL) != 0) return;
+        if (l->res) freeaddrinfo(l->res);
+        pthread_mutex_destroy(&l->mu);
+        pthread_cond_destroy(&l->cv);
+        free(l->host);
+        free(l);
+    }
+    static void* grav_lookup_run(void* arg) {
+        GravLookup* l = (GravLookup*)arg;
+        struct addrinfo hints, *res = 0;
         memset(&hints, 0, sizeof hints);
         hints.ai_family = AF_UNSPEC;
         hints.ai_socktype = SOCK_STREAM;
+        int rc = getaddrinfo(l->host, l->port, &hints, &res);
+        pthread_mutex_lock(&l->mu);
+        l->res = rc == 0 ? res : 0; l->rc = rc; l->done = 1;
+        pthread_cond_broadcast(&l->cv);
+        pthread_mutex_unlock(&l->mu);
+        grav_lookup_unref(l);
+        return 0;
+    }
+    #define GRAV_LOOKUP_ENDED 0x7ffffff0                      /* (no EAI_ code) the context ended first */
+    /* getaddrinfo for a connection; with a context (`c`, or 0) that can end, no longer than it. */
+    static int grav_net_lookup(const char* host, const char* port, GravCtx* c, struct addrinfo** res) {
+        struct addrinfo hints;
+        memset(&hints, 0, sizeof hints);
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        *res = 0;
+        if (c && (c->cancellable || c->deadline)) {
+            hints.ai_flags = AI_NUMERICHOST;                  /* (an address needs no waiting, nor a thread) */
+            if (getaddrinfo(host, port, &hints, res) == 0) return 0;
+            hints.ai_flags = 0;
+            *res = 0;
+            GravLookup* l = (GravLookup*)calloc(1, sizeof *l);
+            if (!l || !(l->host = strdup(host))) abort();
+            snprintf(l->port, sizeof l->port, "%s", port);
+            pthread_mutex_init(&l->mu, 0);
+            pthread_cond_init(&l->cv, 0);
+            l->refs = 2;
+            pthread_t t;
+            sigset_t all, old;                                /* (signals go to the program's own threads) */
+            sigfillset(&all);
+            pthread_sigmask(SIG_SETMASK, &all, &old);
+            int made = pthread_create(&t, 0, grav_lookup_run, l) == 0;
+            pthread_sigmask(SIG_SETMASK, &old, 0);
+            if (made) {
+                pthread_detach(t);
+                GravCtxWaker* w = grav_ctx_watch(c, &l->mu, &l->cv, -1);
+                grav_mutex_lock(&l->mu);
+                while (!l->done && !grav_ctx_state(c)) grav_ctx_condwait(c, &l->cv, &l->mu, 0);
+                int rc = l->done ? l->rc : GRAV_LOOKUP_ENDED;
+                if (l->done) { *res = l->res; l->res = 0; }
+                pthread_mutex_unlock(&l->mu);
+                grav_ctx_unwatch(c, w);
+                grav_lookup_unref(l);
+                return rc;
+            }
+            l->refs = 1;                                      /* (no thread to be had: looked up here) */
+            grav_lookup_unref(l);
+        }
+        grav_blocking_enter();
+        int rc = getaddrinfo(host, port, &hints, res);
+        grav_blocking_leave();
+        return rc;
+    }
+    /* Waits until the connection under way on `fd` is made or fails: 1 then, 0 after `ms`
+       (< 0: no limit), -1 when the context (or 0) ends first. A cancel shuts down one end
+       of a socket pair that is polled too: doing that to `fd` itself would be lost when it
+       comes just before connect(), and wakes no one on some systems. */
+    static int grav_connect_wait(int fd, int ms, GravCtx* c) {
+        int pair[2] = { -1, -1 };
+        GravCtxWaker* w = 0;
+        int slice = 0;                                        /* no pair to be had: look at the context this often */
+        if (c && c->cancellable) {
+            if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair) == 0) {
+                if (SOCK_CLOEXEC == 0) { fcntl(pair[0], F_SETFD, FD_CLOEXEC); fcntl(pair[1], F_SETFD, FD_CLOEXEC); }
+                w = grav_ctx_watch(c, 0, 0, pair[0]);
+            } else slice = 20;
+        }
+        long long until = ms >= 0 ? grav_mono_ns() + ms * 1000000LL : 0;
+        int r;
+        for (;;) {
+            if (c && grav_ctx_state(c)) { r = -1; break; }    /* (after watching: no cancel is missed) */
+            long long left = -1;
+            if (ms >= 0) {
+                left = until - grav_mono_ns();
+                left = left <= 0 ? 0 : (left + 999999) / 1000000;
+            }
+            long long ctxLeft = c ? grav_ctx_remaining_ms(c) : -1;
+            if (ctxLeft >= 0 && (left < 0 || ctxLeft < left)) left = ctxLeft;
+            if (slice && (left < 0 || left > slice)) left = slice;
+            if (left > 2000000000LL) left = 2000000000LL;
+            struct pollfd p[2] = { { fd, POLLOUT, 0 }, { pair[1], POLLIN, 0 } };
+            grav_blocking_enter();
+            int k = poll(p, pair[1] >= 0 ? 2 : 1, (int)left);
+            grav_blocking_leave();
+            if (k > 0 && p[0].revents) { r = 1; break; }
+            if (k < 0 && errno != EINTR && errno != EAGAIN) { r = 1; break; }   /* (SO_ERROR says) */
+            if (k == 0 && ms >= 0 && grav_mono_ns() >= until) { r = c && grav_ctx_state(c) ? -1 : 0; break; }
+        }
+        if (c) grav_ctx_unwatch(c, w);
+        if (pair[0] >= 0) { close(pair[0]); close(pair[1]); }
+        return r;
+    }
+    /* Connects, each address the name has waiting at most `ms` (< 0: the system's limit)
+       and all of it no longer than the context (or 0). The fd, or -1 with *err: 0 there
+       when it was the context that ended. */
+    static int grav_tcp_connect(const char* host, int port, int ms, GravCtx* c, const char** err) {
+        grav_net_init();
+        struct addrinfo *res = 0, *ai;
         char ps[16];
         snprintf(ps, sizeof ps, "%d", port);
         if (grav_host_odd_ipv4(host)) { *err = grav_net_err("cannot resolve host", grav_odd_ipv4_err); return -1; }
-        int rc = getaddrinfo(host, ps, &hints, &res);
+        int rc = grav_net_lookup(host, ps, c, &res);
+        if (rc == GRAV_LOOKUP_ENDED) { *err = 0; return -1; }
         if (rc != 0) { *err = grav_net_err("cannot resolve host", gai_strerror(rc)); return -1; }
-        int fd = -1, lastErr = 0;
-        for (ai = res; ai; ai = ai->ai_next) {
+        int fd = -1, lastErr = 0, ended = 0;
+        for (ai = res; ai && !ended; ai = ai->ai_next) {
             fd = socket(ai->ai_family, ai->ai_socktype | SOCK_CLOEXEC, ai->ai_protocol);
             if (fd < 0) { lastErr = errno; continue; }
             int flags = fcntl(fd, F_GETFL, 0);
-            if (ms >= 0) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+            if (ms >= 0 || c) fcntl(fd, F_SETFL, flags | O_NONBLOCK);
             rc = connect(fd, ai->ai_addr, ai->ai_addrlen);
-            if (rc != 0 && errno == EINPROGRESS) {
-                struct pollfd p = { fd, POLLOUT, 0 };
-                rc = poll(&p, 1, ms);
-                if (rc == 0) { lastErr = ETIMEDOUT; close(fd); fd = -1; continue; }
+            if (rc != 0 && (errno == EINPROGRESS || errno == EINTR)) {     /* (interrupted, it goes on by itself) */
+                int w = grav_connect_wait(fd, ms, c);
+                if (w <= 0) { lastErr = ETIMEDOUT; ended = w < 0; close(fd); fd = -1; continue; }
                 int so = 0; socklen_t sl = sizeof so;
                 getsockopt(fd, SOL_SOCKET, SO_ERROR, &so, &sl);
                 rc = so == 0 ? 0 : -1;
@@ -257,7 +373,7 @@ namespace std.net {
             fd = -1;
         }
         freeaddrinfo(res);
-        if (fd < 0) *err = grav_net_err("cannot connect", strerror(lastErr ? lastErr : ECONNREFUSED));
+        if (fd < 0) *err = ended ? 0 : grav_net_err("cannot connect", strerror(lastErr ? lastErr : ECONNREFUSED));
         return fd;
     }
     /* Listen on host:port ("" or "*" = all interfaces). Returns fd, or -1 with *err. */
@@ -547,25 +663,35 @@ namespace std.net {
         static fn connect(host: string, port: int) -> TcpStream { return TcpStream.connect(host, port, -1); }
         // Connect, giving up after `timeoutMs` milliseconds.
         static fn connect(host: string, port: int, timeoutMs: int) -> TcpStream {
+            return TcpStream.dial(host, port, timeoutMs, null);
+        }
+        // Connect, giving up when `ctx` ends: its deadline (TimeoutError), or a cancel, which
+        // interrupts it at once (CancelledError), looking the name up included. Reads and
+        // writes then end with it too (as setContext).
+        static fn connect(host: string, port: int, ctx: Context) -> TcpStream { return TcpStream.connect(host, port, -1, ctx); }
+        // The same, also giving up after `timeoutMs` milliseconds of connecting (< 0: only
+        // when `ctx` ends).
+        static fn connect(host: string, port: int, timeoutMs: int, ctx: Context) -> TcpStream {
+            if (ctx == null) { return TcpStream.dial(host, port, timeoutMs, null); }
+            ctx.check();
+            let conn = TcpStream.dial(host, port, timeoutMs, ctx);
+            conn.setContext(ctx);
+            return conn;
+        }
+        private static fn dial(host: string, port: int, timeoutMs: int, ctx: Context) -> TcpStream {
             let err = "";
-            let fd = %{ grav_tcp_connect(host, port, timeoutMs, &err) %} as int;
+            let h: byte* = ctx == null ? null : ctx.handle();
+            let ended = false;
+            let fd = %{ ({ const char* grav_e = 0; int grav_fd = grav_tcp_connect(host, port, timeoutMs, (GravCtx*)h, &grav_e);
+                           ended = grav_fd < 0 && !grav_e; if (grav_e) err = grav_e; grav_fd; }) %} as int;
+            if (ended && !ctx.isExpired()) { throw new CancelledError("connecting to ${host}:${port} cancelled: " + ctx.reason()); }
             if (fd < 0) {
-                if (%{ strstr(err, "timed out") != 0 %} as bool) {
+                if (ended || %{ strstr(err, "timed out") != 0 %} as bool) {
                     throw new TimeoutError("connecting to ${host}:${port} timed out");
                 }
                 throw new NetError(err + " (${host}:${port})");
             }
             return new TcpStream(fd, "${host}:${port}");
-        }
-
-        // Connect, giving up when `ctx` ends; reads and writes then end with it too
-        // (as setContext).
-        static fn connect(host: string, port: int, ctx: Context) -> TcpStream {
-            ctx.check();
-            let left = ctx.remainingMs();
-            let conn = TcpStream.connect(host, port, left < 0 ? -1 : left as int);
-            conn.setContext(ctx);
-            return conn;
         }
 
         private fn fd() -> int { return %{ ((GravSock*)self->s)->fd %} as int; }
@@ -648,6 +774,18 @@ namespace std.net {
                 %{ ((GravSock*)self->s)->pos += n; %};
             }
             return out;
+        }
+        // The next byte (0 to 255), waiting for it; -1 at end of input. Bytes come from the
+        // read buffer, so reading them one by one costs no system call each.
+        public fn readByte() -> int {
+            let b = %{ ({ GravSock* grav_s = (GravSock*)self->s;
+                          !__atomic_load_n(&self->closed, __ATOMIC_SEQ_CST) && grav_s->pos < grav_s->len ? (unsigned char)grav_s->buf[grav_s->pos++] : -1; }) %} as int;
+            if (b >= 0) { return b; }
+            self.ensureOpen();
+            let r = %{ ((GravSock*)self->s)->eof ? 0 : grav_sock_fill((GravSock*)self->s) %} as int;
+            if (r < 0) { self.failed("read"); }
+            if (r == 0) { return -1; }
+            return %{ ({ GravSock* grav_s = (GravSock*)self->s; (unsigned char)grav_s->buf[grav_s->pos++]; }) %} as int;
         }
         // Exactly `n` bytes; throws NetError if the stream ends first.
         public fn readExactly(n: int) -> Bytes {

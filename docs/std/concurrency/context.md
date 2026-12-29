@@ -69,8 +69,9 @@ background: false, -1
   wait calls `check()` between steps (it throws the same way), or tests
   `isCancelled()`. A value that is already in a channel, or room in it, wins
   over a context that has ended.
-- **Sockets and HTTP.** `TcpStream.connect(host, port, ctx)` or
-  `stream.setContext(ctx)` bounds each read and write by the deadline; cancelling
+- **Sockets and HTTP.** `TcpStream.connect(host, port, ctx)` gives up connecting
+  (and looking the name up) the moment the context ends. After it, or after
+  `stream.setContext(ctx)`, each read and write is bounded by the deadline; cancelling
   shuts the connection down at once (close it afterwards). `HttpClient`'s
   `get(url, ctx)`, `request(method, url, body, type, ctx)` and `send(..., ctx)`
   bound the whole request, redirects included, and hand the connection back to

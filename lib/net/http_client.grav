@@ -447,31 +447,27 @@ namespace std.net {
                 let left = ctx.remainingMs() as int;
                 if (ms < 0 || left < ms) { ms = left < 1 ? 1 : left; }
             }
+            let conn = TcpStream.connect(url.host, url.port, ms, ctx);
             if (self.onlyPublic) {
-                let conn = TcpStream.connect(url.host, url.port, ms);
                 let ip = conn.remoteIp();
                 if (ip == "" || !IpAddress.isValid(ip) || !IpAddress.parse(ip).isPublic()) {
                     conn.close();
                     throw new NetError("${url.host} is not a public address (${ip}): this client is publicOnly");
                 }
-                try {
-                    conn.setTimeoutMs(url.scheme == "https" ? (ms > 0 ? ms : 0) : self.timeoutMs);
-                    if (url.scheme == "https") { Tls.startClient(conn, url.host, self.tls); }
-                } catch (e: Exception) {
-                    conn.close();
-                    throw e;
-                }
-                conn.setNoDelay(true);
-                return conn;
             }
             if (url.scheme == "https") {
-                let secure = Tls.connect(url.host, url.port, self.tls, ms);
-                secure.setNoDelay(true);       // a request's last TLS record must not wait for an ACK
-                return secure;
+                try {
+                    conn.setTimeoutMs(ms > 0 ? ms : 0);
+                    Tls.startClient(conn, url.host, self.tls);
+                } catch (e: Exception) {
+                    conn.close();
+                    if (ctx != null) { ctx.check(); }         // (a cancel cuts the handshake off)
+                    throw e;
+                }
+            } else {
+                conn.setTimeoutMs(self.timeoutMs);
             }
-            let conn = TcpStream.connect(url.host, url.port, ms);
-            conn.setTimeoutMs(self.timeoutMs);
-            conn.setNoDelay(true);
+            conn.setNoDelay(true);       // a request's last TLS record must not wait for an ACK
             return conn;
         }
         // A kept connection that is still open, with this client's timeout as it is now.
