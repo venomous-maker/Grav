@@ -124,6 +124,10 @@ runtime: @verbatim without @endverbatim
 @error('email') {{ message }} @enderror
 --- ok
 
+=== ok_escaped_quote
+@section('title', 'It\'s (not) closed') @include("a\")b", {"q": "\\"}) {{ x }}
+--- ok
+
 === ok_full
 @extends('layouts.app')
 @section('title', 'Users')
