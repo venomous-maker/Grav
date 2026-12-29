@@ -298,10 +298,11 @@ std::string CodeGen::emitExprRaw(const Expr &expr) const {
                 params = mi->paramTypes;
             const Expr &recv = e->overloadSwap ? *e->right : *e->left;  // `a > b` calls b.op_lt(a)
             const Expr &other = e->overloadSwap ? *e->left : *e->right;
-            std::string arg = params.empty() ? emitExpr(other) : emitAs(other, params[0]);
-            // The receiver is held for the call unless the operator method can release nothing.
+            // Both sides are held for the call unless the operator method can release nothing.
             bool borrowed = releaseFreeOperator(recv.type.isNamed() ? recv.type.name : "", e->overloadClass,
                                                 e->overloadMethod);
+            std::string arg = params.empty() ? emitExpr(other)
+                            : borrowed ? emitAs(other, params[0]) : emitStable(other, params[0]);
             std::string call = methodCall(borrowed ? emitAs(recv, recv.type) : emitStable(recv, recv.type),
                                           recv.type, e->overloadMethod, arg);
             return e->overloadNegate ? "(!" + call + ")" : call;

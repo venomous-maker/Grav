@@ -181,6 +181,16 @@ private:
     bool concatAllocates(const Expr &e) const;
     bool isUnstableRef(const Expr &e) const;
     bool isWeakField(const MemberExpr &m) const;
+    // `self.a.b` through readonly fields that nothing can empty while a method of
+    // `self` runs (see heldByReadonly): whoever holds `self` holds the value.
+    bool heldByReadonly(const Expr &e) const;
+    void scanReadonly() const;
+    mutable bool readonlyScanned_ = false;
+    mutable std::set<std::string> readonlyLoose_;     // "Class.field": replaced other than by its own constructor
+    mutable std::set<std::string> emptiable_;         // classes one of whose objects some `free(x)` may empty
+    // The names a destructuring binds (`let (a, b) = p`, `for ((k, v) in m)`) read
+    // parts of a hidden local that nothing else can change: they borrow from it.
+    bool borrowsHidden(const LetStmt &s) const;
     // Cycle collection: whether a type can hold (strong) object references, and
     // the statement that reports a value's referenced objects to the collector.
     bool gcRelevant(const TypeRef &t) const;
@@ -336,6 +346,7 @@ private:
         std::string code;            // Code: a C statement (e.g. freeing an owned string)
         std::string label;           // Loop: the C name behind a labeled loop's label
         std::string owningVar;       // Code: name of the owning local released here (move-on-return)
+        std::string borrowedVar;     // Code, with no code: a local that owns nothing (never moved on return)
     };
     std::vector<Cleanup> cleanups_;
     void emitArena(const BlockStmt &s);

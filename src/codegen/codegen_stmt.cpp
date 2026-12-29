@@ -83,10 +83,12 @@ std::string CodeGen::movableReturnLocal(const Expr &value) const {
     int owning = 0;
     for (const auto &c : cleanups_)
         if (c.kind == Cleanup::Code && c.owningVar == n->name) owning++;
+        else if (c.kind == Cleanup::Code && c.borrowedVar == n->name) return "";
     return owning == 1 ? n->name : "";
 }
 
 void CodeGen::line(const std::string &text) {
+    if (text.empty()) return; // (a cleanup with nothing to do)
     // Every C line of a statement maps to its .grav line, so multi-line
     // expansions (temporaries, trace marks) do not drift.
     if (lines_ && curSrcLine_ > 0) cur_->append(lineDirective(curSrcLine_));
@@ -208,6 +210,12 @@ void CodeGen::emitStmt(const Stmt &stmt) {
                                      std::string(reg ? "grav_uw_top--; " : "") +
                                          "grav_free_obj((void*)" + s->name + ");"});
             }
+            endTemps(temps);
+            return;
+        }
+        if (refKind(t) != RefKind::None && !vol && borrowsHidden(*s)) {
+            line(cTy(t) + " " + s->name + " = " + emitExpr(*s->init) + ";");
+            cleanups_.push_back({Cleanup::Code, "", nullptr, "", "", "", s->name});
             endTemps(temps);
             return;
         }
