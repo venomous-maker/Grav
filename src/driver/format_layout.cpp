@@ -210,8 +210,23 @@ bool opensGeneric(const std::vector<Tok> &t, size_t i) {
     if (p.k == K::Punct) return p.text == "::";
     if (p.k != K::Word) return false;
     if (std::isupper(static_cast<unsigned char>(p.text[0]))) return true; // Array<int>, T<...>
-    size_t k = i - 1; // `fn name<T>`, `fn Point.name<T>`
-    while (k >= 2 && t[k - 1].k == K::Punct && t[k - 1].text == "." && t[k - 2].k == K::Word) k -= 2;
+    size_t k = i - 1; // `fn name<T>`, `fn Point.name<T>`, `fn Array<T>.name<T, K>`
+    while (k >= 2 && t[k - 1].k == K::Punct && t[k - 1].text == ".") {
+        if (t[k - 2].k == K::Word) { k -= 2; continue; }
+        if (t[k - 2].k != K::Punct || (t[k - 2].text != ">" && t[k - 2].text != ">>")) break;
+        // (a receiver's type arguments: back to their `<`, a few tokens at most)
+        size_t q = k - 2;
+        int depth = 0;
+        for (size_t n = 0; n < 64; ++n) {
+            if (t[q].k == K::Punct && t[q].text == ">") ++depth;
+            else if (t[q].k == K::Punct && t[q].text == ">>") depth += 2;
+            else if (t[q].k == K::Punct && t[q].text == "<" && --depth == 0) break;
+            if (q == 0) break;
+            --q;
+        }
+        if (depth != 0 || q == 0 || t[q - 1].k != K::Word) break;
+        k = q - 1;
+    }
     return k >= 1 && t[k - 1].k == K::Word && decl.count(t[k - 1].text);
 }
 
@@ -468,6 +483,21 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
             else if (x == ")" || x == "]" || x == "}") { if (d > 0) --d; else lastUnmatched = i; }
         }
     }
+    // (a `{ a; b }` block is no map: which braces hold a `;` at their own depth,
+    // found in one pass, not a scan from each of `{{{...}}}`)
+    // (and which hold a `,` or `:` there: entries to put on lines; `{{}}` has none)
+    std::vector<char> semiInside(to - from, 0), entries(to - from, 0);
+    {
+        std::vector<size_t> st;
+        for (size_t k = from; k < to; ++k) {
+            if (t[k].k != K::Punct) continue;
+            const std::string &y = t[k].text;
+            if (y == "(" || y == "[" || y == "{") st.push_back(k);
+            else if (y == ")" || y == "]" || y == "}") { if (!st.empty()) st.pop_back(); }
+            else if (y == ";" && !st.empty()) semiInside[st.back() - from] = 1;
+            else if ((y == "," || y == ":") && !st.empty()) entries[st.back() - from] = 1;
+        }
+    }
     for (size_t i = from; i < to; ++i) {
         if (t[i].k != K::Punct) continue;
         if (i < genericEnd) continue;
@@ -506,14 +536,8 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
             if (openPlace.back() >= 0) places.push_back({i, depth + 1, col, 2});
             open.push_back(x[0]);
         } else if (x == "{") {
-            bool literal = r[i] == Role::Literal && i + 1 < to && !is(&t[i + 1], "}");
-            for (size_t k = i + 1, d = 0; literal && k < to; ++k) {    // (a `{ a; b }` block is no map)
-                if (t[k].k != K::Punct) continue;
-                const std::string &y = t[k].text;
-                if (y == "(" || y == "[" || y == "{") ++d;
-                else if (y == ")" || y == "]" || y == "}") { if (d == 0) break; --d; }
-                else if (y == ";" && d == 0) literal = false;
-            }
+            bool literal = r[i] == Role::Literal && i + 1 < to && !is(&t[i + 1], "}") && !semiInside[i - from] &&
+                           entries[i - from];
             openPlace.push_back(literal ? static_cast<long>(places.size()) : -1);
             if (literal) places.push_back({i, depth + 1, col, 6});
             open.push_back('{');
@@ -595,9 +619,20 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
     int best = 1 << 30, outermost = 1 << 30;
     for (const auto &p : places) outermost = std::min(outermost, p.depth);
     best = outermost;
+    // (the places grouped by depth: a line of `{{{...}}}` has thousands of depths,
+    // and a walk of every place for each would cost their square)
+    std::vector<int> depths;
+    for (const auto &p : places) depths.push_back(p.depth);
+    std::sort(depths.begin(), depths.end());
+    depths.erase(std::unique(depths.begin(), depths.end()), depths.end());
+    std::vector<std::vector<size_t>> atDepth(depths.size());
+    for (size_t k = 0; k < places.size(); ++k)
+        atDepth[std::lower_bound(depths.begin(), depths.end(), places[k].depth) - depths.begin()].push_back(k);
     auto ofKind = [&](int kind) {
         std::vector<Place> v;
-        for (const auto &p : places) if (p.depth == best && p.kind == kind) v.push_back(p);
+        auto d = std::lower_bound(depths.begin(), depths.end(), best);
+        if (d == depths.end() || *d != best) return v;
+        for (size_t k : atDepth[d - depths.begin()]) if (places[k].kind == kind) v.push_back(places[k]);
         return v;
     };
     // (an operator break that leaves the first part too long does not help: a chain,
@@ -653,10 +688,6 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
     };
     // (inside brackets, the commas first; then, as outside, the loosest operator
     // before a chain, which binds tighter than any operator)
-    std::vector<int> depths;
-    for (const auto &p : places) depths.push_back(p.depth);
-    std::sort(depths.begin(), depths.end());
-    depths.erase(std::unique(depths.begin(), depths.end()), depths.end());
     // (deeper in, only a chain or a map literal: breaking an inner call's arguments
     // or an operator in brackets, `f(a +\n b)`, would read worse than the outer
     // operator that does not fit)
