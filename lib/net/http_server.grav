@@ -574,6 +574,7 @@ namespace std.net {
         private middleware: Array<fn(HttpRequest) -> HttpResponse>
         private afterware: Array<fn(HttpRequest, HttpResponse)>
         private listener: TcpListener
+        private boundPort: int = 0      // the listener's port, 0 while there is none (atomic: port() is asked from other threads)
         private pollThread: Thread
         private running: AtomicInt
         private active: AtomicInt
@@ -874,8 +875,9 @@ namespace std.net {
             if (!ctx.isServer()) { throw new StateError("HTTPS needs a server context (TlsContext.server or selfSigned)"); }
             self.tls = ctx;
         }
-        // The port being served.
-        public fn port() -> int { return self.listener == null ? 0 : self.listener.port(); }
+        // The port being served; 0 before listen (or start) has bound it, and after stop. Any
+        // thread may ask, as one that waits for a listen() on another does.
+        public fn port() -> int { return %{ __atomic_load_n(&self->boundPort, __ATOMIC_ACQUIRE) %} as int; }
         // Whether this server uses TLS.
         public fn isTls() -> bool { return self.tls != null; }
         // "http://127.0.0.1:8080" (or https) for the address being served.
@@ -898,6 +900,7 @@ namespace std.net {
         public fn stop() {
             self.running.set(0);
             if (self.listener != null) { self.listener.close(); }
+            %{ __atomic_store_n(&self->boundPort, 0, __ATOMIC_RELEASE); %};
             if (self.pollThread == null || self.onServerThread()) { return; }
             self.pollThread.join();
             self.pollThread = null;
@@ -937,6 +940,8 @@ namespace std.net {
             let room = %{ grav_http_fd_room() %} as int;
             self.connectionCap = self.maxConnections > 0 && self.maxConnections < room ? self.maxConnections : room;
             self.running.set(1);
+            let p = self.listener.port();                 // (last: who sees it sees the rest)
+            %{ __atomic_store_n(&self->boundPort, p, __ATOMIC_RELEASE); %};
         }
 
         // A connection over maxConnections: a short answer, then closed.

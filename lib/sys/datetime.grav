@@ -335,6 +335,12 @@ namespace std.sys {
             if (ok == 0) { throw new ValueError("'${text}' does not match '${pattern}'"); }
             return new DateTime(ts);
         }
+        // As parse with a pattern, but null for text that does not fit it.
+        static fn tryParse(text: string, pattern: string) -> DateTime {
+            let ok = 0;
+            let ts = %{ grav_strptime(text, pattern, &ok) %} as long;
+            return ok == 0 ? null : new DateTime(ts);
+        }
         // "YYYY-MM-DDTHH:MM:SS" (ISO 8601, local time), with ".ffffff" when the
         // microseconds are not 0.
         public fn iso() -> string { return self.format("%Y-%m-%dT%H:%M:%S") + self.fraction(); }

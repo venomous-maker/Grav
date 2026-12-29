@@ -1,0 +1,103 @@
+// CryptoKey: RSA encryption (PKCS #1 v1.5, OAEP) against OpenSSL's own tool, both ways, and
+// the public key of a certificate. The key below was made for this test and guards nothing.
+import "std"
+
+fn keyPem() -> string { return "-----BEGIN PRIVATE KEY-----\nMIICeAIBADANBgkqhkiG9w0BAQEFAASCAmIwggJeAgEAAoGBAMIYczrlH6eTtQDc\ne7WnOYToTWyE6QrXwCVy5iSzBtx8tt52tpj+yhyF0TQ9CT3kFHI3zPKktZ9RoV6M\nXonNZyjgv+JMl4YKwSxKjcyRI5aqKocNXCKGr9cCUNJXLAjtk6kYZR+ZdAlgSrDz\nZfdkkGnVR/yAqSPzkYJe5iqFticVAgMBAAECgYEApKXtCebXhWYtQz/FyYDDsFUH\naKkOr13550qipDsh9OPulKSLnRl2BeAWaYPlVRUnqwRe3O6QC0hJ5VSZ1bfiazWV\nlB5Vivtr20TwPG9GV7esyhPUobTXm7bt0JfhngDNboUsYS4KO6ocWzt8UCvJJpXH\nx0FbWoy1vLKFrZM22/kCQQDv9Uzuui07vOaW3lpiBBdrEsatyVUUZdv+mV9uZC0L\ne31jSnb7uvWlFBz/enm+SxnNNm7Tg/+JRyK0kq/331zDAkEAzxI+tFg3N3pFpJos\nt9YcNL9/KpP3DtZemIJuZeIgFBr0hUPjdrRYPXlcJwRZZAduclY3M7HnEc/z7g+o\nmRwPRwJAUgBF9h7xbkSzmEMMKAq15gVYl/MBfCMC9xJ6pkLdkdr1koTT/Fp7r5ob\n/sJf8EPB4XsEjIvDO6pvlb27HL3b+QJBALYLRDUomOKdDDz5jfbQtVtqP1IfY0QY\nEnHhuUy4z5rdV7sRRBhH1Iu29d0XZb8bCW5bfYxlCtAOElVoTsDMemECQQDm7x5K\nyD9h4IJU3JvVkjWLNHqBO5CBPe41yOD3tbME33czWgEcLpJ/Hxk4KM0wC3rLZHF7\nRuZU0SHB8bh5z/k8\n-----END PRIVATE KEY-----\n" }
+fn certPem() -> string { return "-----BEGIN CERTIFICATE-----\nMIICBjCCAW+gAwIBAgIURTbfKBzeMndCZaFTih/Y8fIS+yAwDQYJKoZIhvcNAQEL\nBQAwFDESMBAGA1UEAwwJZ3JhdiB0ZXN0MCAXDTI2MTIyOTA4MDEzN1oYDzIxMjYx\nMjA1MDgwMTM3WjAUMRIwEAYDVQQDDAlncmF2IHRlc3QwgZ8wDQYJKoZIhvcNAQEB\nBQADgY0AMIGJAoGBAMIYczrlH6eTtQDce7WnOYToTWyE6QrXwCVy5iSzBtx8tt52\ntpj+yhyF0TQ9CT3kFHI3zPKktZ9RoV6MXonNZyjgv+JMl4YKwSxKjcyRI5aqKocN\nXCKGr9cCUNJXLAjtk6kYZR+ZdAlgSrDzZfdkkGnVR/yAqSPzkYJe5iqFticVAgMB\nAAGjUzBRMB0GA1UdDgQWBBTOtu1WDQkBM36d2YZ46l5V6fwq6DAfBgNVHSMEGDAW\ngBTOtu1WDQkBM36d2YZ46l5V6fwq6DAPBgNVHRMBAf8EBTADAQH/MA0GCSqGSIb3\nDQEBCwUAA4GBAEbZN0Y2b8y85XyEW+J4ARtBGF/u/GBcOpQUfq8WB9CurVFj8sDl\nBTCd0o3AiXbZQpSMo24Y50H9cDVz86O39yksA1j9kt8JdbHh9EI6Q8OGKCkpFN2O\nEkRe4U2OvrSBxHuo91mDDxvCtEDKT4j1++ibTJQc1X/TrqS8/2GlIvrH\n-----END CERTIFICATE-----\n" }
+fn ecCertPem() -> string { return "-----BEGIN CERTIFICATE-----\nMIIBcDCCARegAwIBAgIUERj4Z8+HYRudiiHqTq8iPRhzQcQwCgYIKoZIzj0EAwIw\nDTELMAkGA1UEAwwCZWMwIBcNMjYxMjI5MDgwMTM3WhgPMjEyNjEyMDUwODAxMzda\nMA0xCzAJBgNVBAMMAmVjMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEDHgWE95h\nkqjl6Lpfnn5EGZGpQdY/nbm2/h1vW1Y+hqpK9uOkppcHlhGfDIT+RyZEQT9m+hf4\nff4jPXjHM1shdKNTMFEwHQYDVR0OBBYEFC/D98jvcDRiHLw7XsNsbqmYvu1uMB8G\nA1UdIwQYMBaAFC/D98jvcDRiHLw7XsNsbqmYvu1uMA8GA1UdEwEB/wQFMAMBAf8w\nCgYIKoZIzj0EAwIDRwAwRAIgTAd7Kioh2yjxoX0NsSci3OCsVKcj4tKWgjJ1U/IL\nYY8CIHPiq2EdasmrKHqnGo6IO4rCttjrYm1O3+mR7mbVhJTt\n-----END CERTIFICATE-----\n" }
+fn b(s: string) -> Bytes { return Bytes.fromString(s) }
+fn kindOf(f: fn()) -> string { try { f() } catch (e: Exception) { return e.kind() } return "none" }
+
+test "decrypts what openssl pkeyutl encrypted, with each padding" {
+    if (!Crypto.available()) { return }
+    let k = CryptoKey.fromPem(keyPem())
+    let made = [
+        ("pkcs1", "Th/xxZ8T+lr+LZLvhvRomz4Bi92zOOroLnLvLXkchlOW1cP9jrQLqpKxdWERBwsJeYiQnrweec9qZKLRoASvST9GjbvnKvGpp6VyADqTOkcM2FdXJxWhUmmMxZJyWH9ylAMRtEpAjjd4521MIFtCVbPQSDwct2lsOoyEfiVa1cs="),
+        ("oaep-sha1", "AKbL+8ki1ClSYX3kTBn7NIw/taiS9hyJVSVTKjLGQWWGkwEBl76waB6pB9678xrdgOvjyd8nLq44IC9yyHBRnTVp0UlE4RKZ8mGPQNoBJ8FYoJl5E7Krhn7OHj/AZ40fxbsYn5Vcixia0jF14EtplDi2cLEttX244oBPQH/7f+M="),
+        ("oaep-sha256", "f8+Wrnl6gWFYLzDw5gGnqoclADuJJ2ZQNLH6jN/yDENGLZtKjcqCGfUeZLYbeY16M43Q/8sPTlHe1HTSFhMr3AlP0ZGffrRg72EkfGn/OG1G952fYB6MhfxhndThcta7e+sDoR970e25OzeMbkbTze9pa7Rvgq5kNiOdvANBFUI=")
+    ]
+    for ((padding, text) in made) { assertEq(k.decrypt(Base64.decodeBytes(text), padding).toString(), "attack at dawn") }
+}
+
+test "openssl pkeyutl decrypts what encrypt made" {
+    if (!Crypto.available() || Process.exec("openssl version > /dev/null 2>&1") != 0) { return }
+    let dir = Dir.temp() + "/grav_rsa_" + str(Process.pid())
+    Dir.create(dir)
+    new File(dir + "/key.pem").write(keyPem())
+    let pub = CryptoKey.fromCertificate(certPem())
+    let ways = [
+        ("pkcs1", "-pkeyopt rsa_padding_mode:pkcs1"),
+        ("oaep-sha1", "-pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha1"),
+        ("oaep-sha256", "-pkeyopt rsa_padding_mode:oaep -pkeyopt rsa_oaep_md:sha256 -pkeyopt rsa_mgf1_md:sha256")
+    ]
+    for ((padding, options) in ways) {
+        new File(dir + "/in.b64").write(Base64.encodeBytes(pub.encrypt(b("Safaricom999!*!"), padding)))
+        assertEq(Process.exec("openssl base64 -d -A -in ${dir}/in.b64 -out ${dir}/in"), 0)
+        assertEq(Process.exec("openssl pkeyutl -decrypt -inkey ${dir}/key.pem -in ${dir}/in -out ${dir}/out ${options}"), 0)
+        assertEq(new File(dir + "/out").read(), "Safaricom999!*!")
+    }
+    Dir.removeAll(dir)
+}
+
+test "a certificate's public key, from PEM and from DER" {
+    if (!Crypto.available()) { return }
+    let want = CryptoKey.fromPem(keyPem()).publicPem()
+    let k = CryptoKey.fromCertificate(certPem())
+    assertEq(k.publicPem(), want)
+    assertEq(k.kind(), "rsa")
+    assertEq(k.bits(), 1024)
+    assertEq(k.isPrivate(), false)
+    let body = certPem()[28..certPem().length - 27]
+    assertEq(CryptoKey.fromCertificate(Base64.decodeBytes(Str.replace(body, "\n", ""))).publicPem(), want)
+    // text around the block is allowed, as `openssl x509 -text` writes it
+    assertEq(CryptoKey.fromCertificate("Certificate:\n    Data:\n" + certPem() + "\n").publicPem(), want)
+    // it checks what the certificate's owner signed
+    assert(k.verify(b("hello"), CryptoKey.fromPem(keyPem()).sign(b("hello"))))
+    assertEq(CryptoKey.fromCertificate(ecCertPem()).kind(), "ec")
+}
+
+test "what is not a certificate is a ValueError" {
+    if (!Crypto.available()) { return }
+    let cut = certPem()[0..300] + "\n-----END CERTIFICATE-----\n"
+    for (bad in ["", "nonsense", keyPem(), cut]) { assertEq(kindOf(fn() { CryptoKey.fromCertificate(bad) }), "ValueError") }
+    assertEq(kindOf(fn() { CryptoKey.fromCertificate(new Bytes()) }), "ValueError")
+    assertEq(kindOf(fn() { CryptoKey.fromCertificate(b("0123456789")) }), "ValueError")
+    // (and the errors are not left for the next call to report)
+    assertEq(CryptoKey.fromPem(keyPem()).bits(), 1024)
+}
+
+test "messages from nothing to the longest that fits, and not one byte more" {
+    if (!Crypto.available()) { return }
+    let k = CryptoKey.fromPem(keyPem())
+    let pub = k.publicKey()
+    for ((padding, most) in [("pkcs1", 117), ("oaep-sha1", 86), ("oaep-sha256", 62)]) {
+        assertEq(pub.maxEncryptSize(padding), most)
+        for (n in [0, 1, most]) {
+            let m = Crypto.randomBytes(n)
+            let c = pub.encrypt(m, padding)
+            assertEq(c.size(), 128)
+            assertEq(k.decrypt(c, padding).toHex(), m.toHex())
+            assert(pub.encrypt(m, padding).toHex() != c.toHex())
+        }
+        assertEq(kindOf(fn() { pub.encrypt(Crypto.randomBytes(most + 1), padding) }), "ValueError")
+    }
+    assertEq(pub.maxEncryptSize(), 62)
+    assertEq(k.decrypt(k.encrypt(b("the private key holds the public one"))).toString(), "the private key holds the public one")
+}
+
+test "altered data, another padding or key, and keys that cannot" {
+    if (!Crypto.available()) { return }
+    let k = CryptoKey.fromPem(keyPem())
+    let c = k.encrypt(b("secret"))
+    assertEq(kindOf(fn() { k.decrypt(c, "oaep-sha1") }), "ValueError")
+    assertEq(kindOf(fn() { k.decrypt(c.slice(0, 100)) }), "ValueError")
+    assertEq(kindOf(fn() { k.decrypt(new Bytes()) }), "ValueError")
+    let bad = c.slice(0, c.size())
+    bad.set(5, bad.get(5) ^ 1)
+    assertEq(kindOf(fn() { k.decrypt(bad) }), "ValueError")
+    assertEq(kindOf(fn() { k.publicKey().decrypt(c) }), "StateError")
+    assertEq(kindOf(fn() { k.encrypt(b("x"), "oaep") }), "ValueError")
+    let ec = CryptoKey.fromCertificate(ecCertPem())
+    assertEq(kindOf(fn() { ec.encrypt(b("x")) }), "StateError")
+    assertEq(kindOf(fn() { ec.maxEncryptSize() }), "StateError")
+}

@@ -160,3 +160,16 @@ test "DateTime to the microsecond, with zones" {
     }
     assertEq(bad.size(), 5)
 }
+
+test "tryParse with a pattern: as parse, but null for text that does not fit" {
+    for ((text, pattern) in [("29/02/2024 09:30", "%d/%m/%Y %H:%M"), ("2024-02-29", "%Y-%m-%d"), ("20240229 235959", "%Y%m%d %H%M%S")]) {
+        let d = DateTime.tryParse(text, pattern)
+        assert(d != null)
+        assertEq(d.unix(), DateTime.parse(text, pattern).unix())
+    }
+    assertEq(DateTime.tryParse("29/02/2024", "%d/%m/%Y").toString(), "2024-02-29 00:00:00")
+    for ((text, pattern) in [("29/02/2023", "%d/%m/%Y"), ("31/04/2024", "%d/%m/%Y"), ("2024-02-29", "%d/%m/%Y"), ("", "%Y"),
+                             ("29/02/2024 x", "%d/%m/%Y"), ("29/02", "%d/%m/%Y"), ("29/13/2024", "%d/%m/%Y")]) {
+        assert(DateTime.tryParse(text, pattern) == null)
+    }
+}

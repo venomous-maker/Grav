@@ -1,4 +1,4 @@
-running 14 tests
+running 16 tests
   ok    spans nest, share the trace, and end in order
   ok    a span ended out of order leaves the others current
   ok    span() ends the span and marks an escaping exception
@@ -14,4 +14,6 @@ running 14 tests
   ok    OTLP JSON carries the spans, their attributes and events
 grav trace: cannot send spans to http://127.0.0.1:1/v1/traces: cannot connect: Connection refused (127.0.0.1:1)
   ok    the OTLP exporter posts to the collector, and survives one that is down
-result: 14 passed, 0 failed
+  ok    an exporter let go by setExporter may end spans in its destructor
+  ok    the exporter can be replaced while other threads start and export spans
+result: 16 passed, 0 failed

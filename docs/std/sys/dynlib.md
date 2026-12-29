@@ -119,6 +119,11 @@ Output:
 - When the table is not usable, `table.why` is the reason as text and `table.missing` the
   first needed symbol that is not there (0 when a library is missing). Read them only
   after `grav_dyn_ready` has answered.
+- A library that wants to be started before use (MySQL's `mysql_library_init`) gets a
+  `.start`: `static const char* my_start(void)`, called once, when every needed symbol
+  is there and before any thread has the table. It returns `0`, or why the library
+  cannot be used: the table is then not usable and `why` says so. It must not load
+  another table or use `DynLib`, as the loader's lock is held.
 
 ## API
 

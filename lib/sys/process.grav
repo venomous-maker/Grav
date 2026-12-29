@@ -81,9 +81,11 @@ namespace std.sys {
     #include <signal.h>
     #include <string.h>
     #include <sys/resource.h>
-    /* The last trapped signal, until signalReceived() takes it (async-signal-safe: one store). */
-    static volatile sig_atomic_t grav_pending_signal = 0;
-    static void grav_on_signal(int sig) { grav_pending_signal = sig; }
+    /* The last trapped signal, until signalReceived() takes it. Atomic: the handler may run
+       on any thread, and between another's read of it and its clearing (async-signal-safe:
+       a lock-free store). */
+    static int grav_pending_signal = 0;
+    static void grav_on_signal(int sig) { __atomic_store_n(&grav_pending_signal, sig, __ATOMIC_SEQ_CST); }
     /* onSignal: the handler only writes the signal's number to a pipe (all a
        handler may safely do); a Grav thread reads it and runs the callbacks. A
        second SIGINT or SIGTERM ends the program at once (a stuck shutdown). */
@@ -246,9 +248,8 @@ namespace std.sys {
         static fn untrapSignal(sig: int) { %{ signal(sig, SIG_DFL); %}; }
         // The last trapped signal received since the previous call (0: none); taking it clears it.
         static fn signalReceived() -> int {
-            let s = %{ (int)grav_pending_signal %} as int;
-            %{ grav_pending_signal = 0; %};
-            return s;
+            // (one step: a signal between a read and a clear would be lost)
+            return %{ __atomic_exchange_n(&grav_pending_signal, 0, __ATOMIC_SEQ_CST) %} as int;
         }
         // Runs `handler` (on a thread of its own, as ordinary code) each time
         // `sig` arrives, instead of the signal's default action. A second SIGINT

@@ -291,3 +291,46 @@ test "the OTLP exporter posts to the collector, and survives one that is down" {
     tr2.shutdown()                                            // reported, not thrown
     assertEq(down.spansFailed(), 1 as long)
 }
+
+class Counting implements SpanExporter {
+    public total: AtomicInt
+    constructor(total: AtomicInt) { self.total = total }
+    fn export(spans: Array<Span>) { self.total.add(spans.size()) }
+    fn shutdown() {}
+}
+class Closing implements SpanExporter {
+    private tr: Tracer
+    constructor(tr: Tracer) { self.tr = tr }
+    destructor() { self.tr.start("closing").end() }
+    fn export(spans: Array<Span>) {}
+    fn shutdown() {}
+}
+test "an exporter let go by setExporter may end spans in its destructor" {
+    let tr = new Tracer("t")
+    let mem = new MemorySpanExporter()
+    tr.setExporter(new Closing(tr))
+    tr.setExporter(mem)
+    tr.shutdown()
+    assertEq(mem.taken().size(), 1)
+}
+
+test "the exporter can be replaced while other threads start and export spans" {
+    let tr = new Tracer("t")
+    tr.flushMs = 1
+    let total = new AtomicInt(0)
+    let stop = new AtomicBool(false)
+    let ts = new Array<Thread>()
+    tr.setExporter(new Counting(total))
+    for (i in 0..2) { ts.push(Thread.spawn(fn() { while (!stop.get()) { tr.start("work").end() } })) }
+    for (i in 0..150) {
+        if (i % 5 == 4) { tr.setExporter(null) } else { tr.setExporter(new Counting(total)) }
+        tr.setSampleRatio(i % 2 == 0 ? 1.0 : 0.5)
+        Time.sleepMs(1)
+    }
+    stop.set(true)
+    for (t in ts) { t.join() }
+    tr.setExporter(null)
+    assertEq(tr.isEnabled(), false)
+    tr.shutdown()
+    assert(total.get() > 0)
+}

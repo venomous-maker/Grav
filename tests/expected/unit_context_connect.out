@@ -1,0 +1,8 @@
+running 6 tests
+  ok    a cancel interrupts connecting, at once
+  ok    the deadline, and a shorter timeout, end it with a TimeoutError
+  ok    a context that has ended already connects nowhere
+  ok    looking a name up ends with the context as well
+  ok    with time enough a context changes nothing but the errors
+  ok    cancels at every moment of connecting: it connects or is cancelled, never hangs
+result: 6 passed, 0 failed

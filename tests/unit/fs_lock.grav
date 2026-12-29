@@ -67,3 +67,88 @@ test "a lock that cannot be opened is refused at once, without waiting" {
     assertEq(FileLock.acquire("/proc/no_such_folder/x.lock", 5000) == null, true)
     assertEq(Time.monotonicMs() - t0 < 1000, true)
 }
+
+test "a waiting acquire has the lock the moment it is let go, and gives up on time" {
+    let p = place("wait.lock")
+    let slowest = 0 as long
+    for (i in 0..10) {
+        let first = FileLock.acquire(p, 1000)
+        let freed = new AtomicLong(0)
+        let t = Thread.spawn(fn() { Time.sleepMs(7); freed.set(Time.monotonicNs()); first!.release() })
+        let next = FileLock.acquire(p, 5000)
+        let late = Time.monotonicNs() - freed.get()
+        t.join()
+        assert(next != null && next!.held())
+        assertEq(FileLock.tryAcquire(p) == null, true)
+        next!.release()
+        if (i == 0 || late < slowest) { slowest = late }
+    }
+    // (the quickest of ten: a machine under load may be late with any one of them)
+    assert(slowest < 5000000)
+    let held = FileLock.tryAcquire(p)
+    let t0 = Time.monotonicMs()
+    assertEq(FileLock.acquire(p, 120) == null, true)
+    let took = Time.monotonicMs() - t0
+    assert(took >= 115 && took < 1500)
+    assertEq(FileLock.acquire(p, 0) == null, true)
+    assertEq(FileLock.acquire(p, -1) == null, true)
+    held!.release()
+}
+
+test "one thread at a time, among threads and other processes" {
+    let p = place("many.lock")
+    let count = place("many.count")
+    new File(count).write("0")
+    let inside = new AtomicInt(0)
+    let bad = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (w in 0..6) {
+        ts.push(Thread.spawn(fn() {
+            for (i in 0..20) {
+                let l = FileLock.acquire(p, 60000)
+                if (l == null || inside.increment() != 1) { bad.increment() }
+                new File(count).write(str(Format.toInt(Str.trim(new File(count).read())) + 1))
+                inside.decrement()
+                if (l != null) { l!.release() }
+            }
+        }))
+    }
+    for (w in 0..2) {
+        ts.push(Thread.spawn(fn() {
+            let one = "flock " + p + " sh -c 'n=$(cat " + count + "); echo $((n+1)) > " + count + "'"
+            if (Process.exec("for i in 1 2 3 4 5 6 7 8 9 10; do " + one + "; done") != 0) { bad.increment() }
+        }))
+    }
+    for (t in ts) { t.join() }
+    assertEq(bad.get(), 0)
+    assertEq(Str.trim(new File(count).read()), "140")
+}
+
+test "many that give up while others wait: each on time, and the lock still works" {
+    let p = place("give_up.lock")
+    let held = FileLock.tryAcquire(p)
+    let bad = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (w in 0..8) {
+        ts.push(Thread.spawn(fn() {
+            for (i in 0..10) { if (FileLock.acquire(p, 1 + (w + i) % 7) != null) { bad.increment() } }
+        }))
+    }
+    for (t in ts) { t.join() }
+    assertEq(bad.get(), 0)
+    held!.release()
+    let l = FileLock.acquire(p, 1000)
+    assert(l != null)
+    l!.release()
+}
+
+test "a lock file deleted while one waits for it: the waiter locks the new file" {
+    let p = place("gone.lock")
+    let first = FileLock.tryAcquire(p)
+    let t = Thread.spawn(fn() { Time.sleepMs(60); new File(p).delete(); first!.release() })
+    let next = FileLock.acquire(p, 5000)
+    t.join()
+    assert(next != null)
+    assertEq(FileLock.tryAcquire(p) == null, true)     // (it is the file the next one opens)
+    next!.release()
+}

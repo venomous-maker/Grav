@@ -1,0 +1,172 @@
+// TcpStream.connect with a Context: a cancel or its deadline ends the connecting itself,
+// looking the name up included.
+import "std"
+import "std/net"
+
+%{
+#include <dlfcn.h>
+#include <netdb.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+#include <unistd.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <string.h>
+#include <time.h>
+/* The program's own getaddrinfo, found before the C library's: slow.test takes a second,
+   anything else is looked up as ever. */
+#ifdef __linux__
+int getaddrinfo(const char* host, const char* port, const struct addrinfo* hints, struct addrinfo** res) {
+    static int (*real)(const char*, const char*, const struct addrinfo*, struct addrinfo**) = 0;
+    int (*f)(const char*, const char*, const struct addrinfo*, struct addrinfo**) = __atomic_load_n(&real, __ATOMIC_ACQUIRE);
+    if (!f) {
+        void* p = dlsym((void*)-1L /* RTLD_NEXT */, "getaddrinfo");   /* (a sanitizer's, when it has one) */
+        memcpy(&f, &p, sizeof p);
+        __atomic_store_n(&real, f, __ATOMIC_RELEASE);
+    }
+    if (host && strcmp(host, "slow.test") == 0 && !(hints && (hints->ai_flags & AI_NUMERICHOST))) {
+        struct timespec t = { 1, 0 };
+        nanosleep(&t, 0);
+        host = "127.0.0.1";
+    }
+    return f(host, port, hints, res);
+}
+#endif
+/* A port on this machine where connecting never ends: its queue of one is full. */
+static int full_fds[16], full_n = 0;
+static int full_port(void) {
+    struct sockaddr_in a; socklen_t al = sizeof a;
+    memset(&a, 0, sizeof a);
+    a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    int l = socket(AF_INET, SOCK_STREAM, 0);
+    if (bind(l, (struct sockaddr*)&a, sizeof a) != 0 || listen(l, 0) != 0) return 0;
+    getsockname(l, (struct sockaddr*)&a, &al);
+    full_fds[full_n++] = l;
+    while (full_n < 16) {
+        int c = socket(AF_INET, SOCK_STREAM, 0);
+        fcntl(c, F_SETFL, O_NONBLOCK);
+        connect(c, (struct sockaddr*)&a, sizeof a);
+        full_fds[full_n++] = c;
+        struct pollfd p = { c, POLLOUT, 0 };
+        if (poll(&p, 1, 100) == 0) return ntohs(a.sin_port);      /* (this one waits: so will the next) */
+    }
+    return 0;
+}
+static void full_close(void) { while (full_n > 0) close(full_fds[--full_n]); }
+%}
+
+// What connecting threw ("none" when it connected), and how long it took.
+fn attempt(host: string, port: int, ctx: Context, timeoutMs: int = -1) -> (string, long) {
+    let t0 = Time.monotonicMs()
+    let kind = "none"
+    try { TcpStream.connect(host, port, timeoutMs, ctx).close() } catch (e: Exception) { kind = e.kind() }
+    return (kind, Time.monotonicMs() - t0)
+}
+fn outcome(host: string, port: int, ctx: Context) -> string { let (kind, _) = attempt(host, port, ctx); return kind }
+fn cancelAfter(ctx: Context, ms: int) -> Thread { return Thread.spawn(fn() { Time.sleepMs(ms); ctx.cancel("changed my mind") }) }
+
+test "a cancel interrupts connecting, at once" {
+    let port = %{ full_port() %} as int
+    if (port == 0) { return }                       // (a system that queues more)
+    let ctx = Context.withCancel()
+    let t = cancelAfter(ctx, 100)
+    let (kind, ms) = attempt("127.0.0.1", port, ctx)
+    t.join()
+    assertEq(kind, "CancelledError")
+    assert(ms >= 90 && ms < 900)
+    // with a deadline far away, too
+    let far = Context.withTimeout(30000)
+    let t2 = cancelAfter(far, 50)
+    let (kind2, ms2) = attempt("127.0.0.1", port, far)
+    t2.join()
+    assertEq(kind2, "CancelledError")
+    assert(ms2 < 900)
+    // and what it says
+    let named = Context.withCancel()
+    let t3 = cancelAfter(named, 20)
+    let said = ""
+    try { TcpStream.connect("127.0.0.1", port, named) } catch (e: CancelledError) { said = e.message() }
+    t3.join()
+    assertEq(said, "connecting to 127.0.0.1:${port} cancelled: changed my mind")
+    // a parent's cancel reaches it, and an HTTP request's connecting
+    let parent = Context.withCancel()
+    let t4 = cancelAfter(parent, 50)
+    let kind4 = "none"
+    let t0 = Time.monotonicMs()
+    try { new HttpClient().get("http://127.0.0.1:${port}/", parent.child()) } catch (e: Exception) { kind4 = e.kind() }
+    t4.join()
+    assertEq(kind4, "CancelledError")
+    assert(Time.monotonicMs() - t0 < 900)
+    %{ full_close(); %}
+}
+
+test "the deadline, and a shorter timeout, end it with a TimeoutError" {
+    let port = %{ full_port() %} as int
+    if (port == 0) { return }
+    let (a, ms) = attempt("127.0.0.1", port, Context.withTimeout(80))
+    assertEq(a, "TimeoutError")
+    assert(ms >= 70 && ms < 900)
+    let (b, ms2) = attempt("127.0.0.1", port, Context.withCancel(), 80)
+    assertEq(b, "TimeoutError")
+    assert(ms2 >= 70 && ms2 < 900)
+    %{ full_close(); %}
+}
+
+test "a context that has ended already connects nowhere" {
+    let ctx = Context.withCancel()
+    ctx.cancel()
+    assertEq(outcome("127.0.0.1", 1, ctx), "CancelledError")
+}
+
+test "looking a name up ends with the context as well" {
+    if (OS.platform() != "linux") { return }            // (the slow lookup above is Linux's)
+    let l = TcpListener.bind("127.0.0.1", 0)
+    let ctx = Context.withCancel()
+    let t = cancelAfter(ctx, 60)
+    let (kind, ms) = attempt("slow.test", l.port(), ctx)
+    t.join()
+    assertEq(kind, "CancelledError")
+    assert(ms < 700)
+    let (kind2, ms2) = attempt("slow.test", l.port(), Context.withTimeout(60))
+    assertEq(kind2, "TimeoutError")
+    assert(ms2 < 700)
+    // given the time, it is found and connected to
+    assertEq(outcome("slow.test", l.port(), Context.withTimeout(20000)), "none")
+    l.close()
+}
+
+test "with time enough a context changes nothing but the errors" {
+    let l = TcpListener.bind("127.0.0.1", 0)
+    for (host in ["127.0.0.1", "localhost"]) {
+        for (ctx in [Context.withCancel(), Context.withTimeout(20000), Context.background()]) {
+            assertEq(outcome(host, l.port(), ctx), "none")
+        }
+    }
+    let port = l.port()
+    l.close()
+    assertEq(outcome("127.0.0.1", port, Context.withCancel()), "NetError")
+    assertEq(outcome("127.1", port, Context.withCancel()), "NetError")
+    let none: Context = null
+    assertEq(outcome("127.0.0.1", port, none), "NetError")
+}
+
+test "cancels at every moment of connecting: it connects or is cancelled, never hangs" {
+    let l = TcpListener.bind("127.0.0.1", 0)
+    let port = l.port()
+    let odd = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (w in 0..4) {
+        ts.push(Thread.spawn(fn() {
+            for (i in 0..100) {
+                let ctx = Context.withCancel()
+                let c = Thread.spawn(fn() { ctx.cancel() })
+                let kind = outcome(i % 2 == 0 ? "127.0.0.1" : "localhost", port, ctx)
+                c.join()
+                if (kind != "none" && kind != "CancelledError") { odd.increment() }
+            }
+        }))
+    }
+    for (t in ts) { t.join() }
+    l.close()
+    assertEq(odd.get(), 0)
+}

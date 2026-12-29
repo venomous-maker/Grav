@@ -78,6 +78,17 @@ namespace std.data {
         int (*EVP_DigestVerify)(void*, const unsigned char*, size_t, const unsigned char*, size_t);
         int (*EVP_PBE_scrypt)(const char*, size_t, const unsigned char*, size_t, uint64_t, uint64_t, uint64_t, uint64_t, unsigned char*, size_t);
         int (*EVP_PKEY_get_raw_public_key)(const void*, unsigned char*, size_t*);
+        void* (*EVP_PKEY_CTX_new)(void*, void*);
+        void (*EVP_PKEY_CTX_free)(void*);
+        int (*EVP_PKEY_CTX_ctrl_str)(void*, const char*, const char*);
+        int (*EVP_PKEY_encrypt_init)(void*);
+        int (*EVP_PKEY_encrypt)(void*, unsigned char*, size_t*, const unsigned char*, size_t);
+        int (*EVP_PKEY_decrypt_init)(void*);
+        int (*EVP_PKEY_decrypt)(void*, unsigned char*, size_t*, const unsigned char*, size_t);
+        void* (*PEM_read_bio_X509)(void*, void**, void*, void*);
+        void* (*d2i_X509)(void**, const unsigned char**, long);
+        void* (*X509_get_pubkey)(void*);
+        void (*X509_free)(void*);
         unsigned long (*ERR_get_error)(void);
         void (*ERR_error_string_n)(unsigned long, char*, size_t);
         /* OpenSSL 3 only (0 before): key generation, and a key's parameters for JWK. */
@@ -105,6 +116,10 @@ namespace std.data {
         GRAV_CR_FN(PEM_write_bio_PUBKEY), GRAV_CR_FN(EVP_PKEY_free), GRAV_CR_FN(EVP_PKEY_up_ref),
         GRAV_CR_FN(EVP_DigestSignInit), GRAV_CR_FN(EVP_DigestSign), GRAV_CR_FN(EVP_DigestVerifyInit),
         GRAV_CR_FN(EVP_DigestVerify), GRAV_CR_FN(EVP_PBE_scrypt), GRAV_CR_FN(EVP_PKEY_get_raw_public_key),
+        GRAV_CR_FN(EVP_PKEY_CTX_new), GRAV_CR_FN(EVP_PKEY_CTX_free), GRAV_CR_FN(EVP_PKEY_CTX_ctrl_str),
+        GRAV_CR_FN(EVP_PKEY_encrypt_init), GRAV_CR_FN(EVP_PKEY_encrypt), GRAV_CR_FN(EVP_PKEY_decrypt_init),
+        GRAV_CR_FN(EVP_PKEY_decrypt), GRAV_CR_FN(PEM_read_bio_X509), GRAV_CR_FN(d2i_X509),
+        GRAV_CR_FN(X509_get_pubkey), GRAV_CR_FN(X509_free),
         GRAV_CR_FN(ERR_get_error), GRAV_CR_FN(ERR_error_string_n),
         /* (renamed in OpenSSL 3: get_base_id / get_bits) */
         GRAV_DYN_EITHER(0, grav_cr.EVP_PKEY_base_id, "EVP_PKEY_get_base_id", "EVP_PKEY_base_id"),
@@ -197,6 +212,31 @@ namespace std.data {
         if (!k) *err = grav_cr_error("not a PEM key");
         else while (grav_cr.ERR_get_error()) {}
         return k;
+    }
+    /* The public key of a certificate, from PEM text or (pem 0) n bytes of DER; 0 with *err. */
+    static void* grav_cr_cert_key(const char* pem, const unsigned char* der, int n, const char** err) {
+        void* cert = 0;
+        if (pem) {
+            void* bio = grav_cr.BIO_new_mem_buf(pem, -1);
+            if (bio) { cert = grav_cr.PEM_read_bio_X509(bio, 0, 0, 0); grav_cr.BIO_free(bio); }
+        } else if (n > 0) cert = grav_cr.d2i_X509(0, &der, (long)n);
+        void* k = cert ? grav_cr.X509_get_pubkey(cert) : 0;
+        if (!k) *err = grav_cr_error(cert ? "the certificate's key cannot be read" : "not a certificate");
+        if (cert) grav_cr.X509_free(cert);
+        while (grav_cr.ERR_get_error()) {}
+        return k;
+    }
+    /* RSA over one block: encrypts (or decrypts) in[0..n) into out, padded by OAEP with the
+       hash `md` for both of its uses, or by PKCS #1 v1.5 (md 0). *len is the room, then the
+       length. 1 when it worked. */
+    static int grav_cr_rsa(void* k, int decrypt, const char* md, const unsigned char* in, size_t n, unsigned char* out, size_t* len) {
+        void* c = grav_cr.EVP_PKEY_CTX_new(k, 0);
+        int ok = c && (decrypt ? grav_cr.EVP_PKEY_decrypt_init(c) : grav_cr.EVP_PKEY_encrypt_init(c)) == 1 &&
+                 grav_cr.EVP_PKEY_CTX_ctrl_str(c, "rsa_padding_mode", md ? "oaep" : "pkcs1") == 1 &&
+                 (!md || (grav_cr.EVP_PKEY_CTX_ctrl_str(c, "rsa_oaep_md", md) == 1 && grav_cr.EVP_PKEY_CTX_ctrl_str(c, "rsa_mgf1_md", md) == 1)) &&
+                 (decrypt ? grav_cr.EVP_PKEY_decrypt(c, out, len, in, n) : grav_cr.EVP_PKEY_encrypt(c, out, len, in, n)) == 1;
+        if (c) grav_cr.EVP_PKEY_CTX_free(c);
+        return ok;
     }
     /* A key as PEM (private: PKCS#8, unencrypted; else the public key). */
     static const char* grav_cr_key_pem(void* k, int privatePart) {
@@ -411,7 +451,8 @@ namespace std.data {
     }
 
     // An asymmetric key: RSA, ECDSA (P-256, P-384, P-521) or Ed25519, private
-    // (signs, and holds its public half) or public (verifies).
+    // (signs, and holds its public half) or public (verifies). An RSA key also
+    // encrypts (public) and decrypts (private) short messages.
     class CryptoKey {
         private h: long = 0
         private priv: bool = false
@@ -453,6 +494,26 @@ namespace std.data {
                            err = (unsigned char*)grav_e; (long long)(intptr_t)grav_k; }) %} as long;
             if (h == 0) { throw new ValueError(%{ (const char*)err %} as string); }
             return new CryptoKey(h, priv != 0);
+        }
+        // The public key in a certificate, as PEM text ("CERTIFICATE"; the first one when
+        // there are several); ValueError otherwise. It only reads the key: whether the
+        // certificate is to be trusted, or still valid, is not checked.
+        static fn fromCertificate(pem: string) -> CryptoKey {
+            Crypto.require();
+            let err = "";
+            let h = %{ (long long)(intptr_t)grav_cr_cert_key(pem, 0, 0, &err) %} as long;
+            if (h == 0) { throw new ValueError(err); }
+            return new CryptoKey(h, false);
+        }
+        // The same, from the certificate's DER bytes (a binary .cer or .der file).
+        static fn fromCertificate(der: Bytes) -> CryptoKey {
+            Crypto.require();
+            let err = "";
+            let p = der.rawData();
+            let n = der.size();
+            let h = %{ (long long)(intptr_t)grav_cr_cert_key(0, p, n, &err) %} as long;
+            if (h == 0) { throw new ValueError(err); }
+            return new CryptoKey(h, false);
         }
         // A public key from a JWK (kty RSA with n and e, EC with crv, x and y,
         // or OKP Ed25519 with x).
@@ -532,6 +593,62 @@ namespace std.data {
                          if (grav_c) grav_cr.EVP_MD_CTX_free(grav_c);
                          while (grav_cr.ERR_get_error()) {}
                          grav_ok; }) %} as bool;
+        }
+        // `data` encrypted for whoever holds the private half (RSA only). `padding`:
+        // "oaep-sha256", "oaep-sha1" (both with MGF1 over the same hash) or "pkcs1"
+        // (PKCS #1 v1.5: only for a protocol that asks for it). It takes one short message,
+        // at most maxEncryptSize(padding) bytes (ValueError for more): encrypt anything
+        // longer with AesGcm under a random key, and that key with this. The same data
+        // gives other bytes each time.
+        fn encrypt(data: Bytes, padding: string = "oaep-sha256") -> Bytes {
+            let most = self.maxEncryptSize(padding);
+            if (data.size() > most) { throw new ValueError("a ${self.bits()}-bit RSA key encrypts at most ${most} bytes with ${padding}, not ${data.size()}"); }
+            let out = self.rsa(false, data, padding);
+            if (out == null) { throw new StateError(%{ grav_cr_error("encryption failed") %} as string); }
+            return out;
+        }
+        // What encrypt made from the public half, back (`padding` as it was given there).
+        // ValueError when it cannot be: another key, another padding or altered data, not
+        // saying which. With "pkcs1" newer OpenSSL returns random bytes instead of failing
+        // (so that an attacker learns nothing from the answer): check what comes back, and
+        // never tell a sender whether decryption failed.
+        fn decrypt(data: Bytes, padding: string = "oaep-sha256") -> Bytes {
+            if (!self.priv) { throw new StateError("a public key cannot decrypt"); }
+            let out = self.rsa(true, data, padding);
+            if (out == null) {
+                %{ while (grav_cr.ERR_get_error()) {} %};
+                throw new ValueError("cannot decrypt: the data was altered, or the key or padding is another");
+            }
+            return out;
+        }
+        // The most bytes encrypt takes with `padding`: 190, 214 and 245 for a 2048-bit key
+        // with "oaep-sha256", "oaep-sha1" and "pkcs1".
+        fn maxEncryptSize(padding: string = "oaep-sha256") -> int {
+            let hash = self.paddingHash(padding);
+            let most = (self.bits() + 7) / 8 - (hash == "" ? 11 : (hash == "sha1" ? 42 : 66));
+            return most > 0 ? most : 0;
+        }
+        // The hash of an OAEP padding, "" for PKCS #1 v1.5.
+        private fn paddingHash(padding: string) -> string {
+            if (self.kind() != "rsa") { throw new StateError("only an RSA key encrypts, not ${self.kind()}"); }
+            switch (padding) {
+                case "oaep-sha256": return "sha256"
+                case "oaep-sha1": return "sha1"
+                case "pkcs1": return ""
+            }
+            throw new ValueError("unknown RSA padding '${padding}' (oaep-sha256, oaep-sha1, pkcs1)");
+        }
+        private fn rsa(decrypt: bool, data: Bytes, padding: string) -> Bytes {
+            let hash = self.paddingHash(padding);
+            let h = self.h;
+            let p = data.rawData();
+            let n = data.size();
+            let size = (self.bits() + 7) / 8;
+            let out = new Bytes(size);
+            let ok = %{ ({ size_t grav_l = (size_t)size;
+                           int grav_ok = grav_cr_rsa((void*)(intptr_t)h, decrypt, hash[0] ? hash : 0, p ? p : (const unsigned char*)"", (size_t)n, out->data, &grav_l);
+                           out->len = grav_ok ? (int)grav_l : 0; grav_ok; }) %} as bool;
+            return ok ? out : null;
         }
         // The public key as a JWK (kty, and n/e, crv/x/y or crv/x), for publishing
         // in a JWKS (OpenSSL 3).

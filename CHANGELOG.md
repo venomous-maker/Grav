@@ -33,6 +33,21 @@ Packages state the compiler versions they need in `grav.toml`
   list): `null as Array<any>` or `null as any` says which.
 - A test program kept with `--emit bin` takes `--filter text` when run by itself.
 
+- `CryptoKey.encrypt(data, padding)` and `decrypt(data, padding)`: RSA with OAEP (SHA-256 or
+  SHA-1) or PKCS #1 v1.5, and `maxEncryptSize(padding)`. `CryptoKey.fromCertificate(pem)`, or
+  its DER bytes: the public key of a certificate. See [Crypto](docs/std/data/crypto.md).
+
+- `TcpStream.readByte()`: the next byte, or -1 at the end of input.
+
+- `TcpStream.connect(host, port, timeoutMs, ctx)`: a timeout and a context together.
+
+- `DateTime.tryParse(text, pattern)`: `null` instead of an exception for text that does not fit
+  the pattern.
+
+- `GravDynTable.start` (inline C): a function called once after a library loads, before any
+  thread uses it, for libraries that want to be started. See
+  [DynLib](docs/std/sys/dynlib.md).
+
 ### Changed
 
 - With `f(x: int, y: int = 0)` and `f(x: int, ...ys: int)`, `f(1)` calls the first, with its
@@ -40,6 +55,15 @@ Packages state the compiler versions they need in `grav.toml`
 - `setOf<int>()` says to write `setOf::<int>()`; the error was about a cast.
 - A variable that is a fixed-length array (`let v = [1]`) given where an `Array` is wanted: the error says to give
   the variable the type.
+
+- `FileLock.acquire` waits in the kernel instead of looking every 25 ms: one of those waiting
+  has the lock as soon as it is let go. It is the same kind of lock as before, so programs built with
+  earlier versions, and the `flock` command, still take turns with it. (Linux: the wait's end
+  uses the signal `SIGRTMAX - 3`; elsewhere `SIGURG`.)
+
+- Cancelling a `Context` interrupts `TcpStream.connect(host, port, ctx)` and an `HttpClient`
+  request while they are still connecting or looking the name up, with a `CancelledError`.
+  Only a deadline did, and it did not cover the lookup.
 
 ### Fixed
 
@@ -53,6 +77,24 @@ Packages state the compiler versions they need in `grav.toml`
 - A default value that is a list literal did not fit its own parameter once the method had
   overloads.
 - A secondary base class with several methods of one name gave its subclass only the first.
+
+- **An object could be freed twice** when the thread that made it and another one let go of
+  its last two references within a few instructions of each other. A program with threads that
+  hand objects around could crash or corrupt memory, rarely.
+
+- `Tracer.setExporter` raced with the export thread, which could use an exporter that was
+  being freed. It may be called at any time now, as may `setSampleRatio`.
+
+- `HttpServer.port()` may be polled while another thread is in `listen()`: it was a data race.
+  It is 0 again once the server has stopped (it was -1).
+
+- `Process.signalReceived()` could lose a signal that came while it was being asked.
+
+- `TcpStream.connect` with a timeout took a connection for made when a signal interrupted the
+  wait for it; the next read or write then failed.
+
+- Editors reported `@directive(...)` as not closed in an Apogee view when a string in its
+  arguments held an escaped quote.
 
 ## 1.24.0 (2026-12-29)
 

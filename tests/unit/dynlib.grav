@@ -136,3 +136,45 @@ test "threads may share a DynLib" {
     for (t in ts) { t.join() }
     assertEq(good.get(), 8)
 }
+
+%{
+/* Tables whose library wants to be started: `start` runs once, after the symbols are there. */
+static int dt_started = 0, dt_refused = 0, dt_never = 0;
+static struct { double (*cosine)(double); } dt_hook, dt_no, dt_late;
+static const char* dt_hook_start(void) { dt_started += dt_hook.cosine(0.0) == 1.0 ? 1 : 100; return 0; }
+static const char* dt_no_start(void) { dt_refused++; return "it would not start"; }
+static const char* dt_never_start(void) { dt_never++; return 0; }
+static const GravDynSym dt_hook_syms[] = { GRAV_DYN_SYM(0, dt_hook.cosine, "cos") };
+static const GravDynSym dt_no_syms[] = { GRAV_DYN_SYM(0, dt_no.cosine, "cos") };
+static const GravDynSym dt_late_syms[] = { GRAV_DYN_SYM(0, dt_late.cosine, "grav_missing_c") };
+static GravDynTable dt_hook_lib = { .file = { { TRY_LIBM } }, .syms = dt_hook_syms, .count = 1, .start = dt_hook_start };
+static GravDynTable dt_no_lib = { .file = { { TRY_LIBM } }, .syms = dt_no_syms, .count = 1, .start = dt_no_start };
+static GravDynTable dt_late_lib = { .file = { { TRY_LIBM } }, .syms = dt_late_syms, .count = 1, .start = dt_never_start };
+%}
+
+test "a table's start runs once, before any thread has the table" {
+    let go = new CountDownLatch(1)
+    let good = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (i in 0..16) {
+        ts.push(Thread.spawn(fn() {
+            go.wait()
+            if (%{ grav_dyn_ready(&dt_hook_lib) && dt_started == 1 %} as bool) { good.increment() }
+        }))
+    }
+    go.countDown()
+    for (t in ts) { t.join() }
+    assertEq(good.get(), 16)
+}
+
+test "a start that refuses makes the table unusable, and says why" {
+    assert(!(%{ grav_dyn_ready(&dt_no_lib) %} as bool))
+    assert(!(%{ grav_dyn_ready(&dt_no_lib) %} as bool))
+    assertEq(%{ dt_refused %} as int, 1)
+    assert(Str.startsWith(%{ grav_strdup(dt_no_lib.why) %} as string, "lib"))
+    assert(Str.endsWith(%{ grav_strdup(dt_no_lib.why) %} as string, ": it would not start"))
+    assert(%{ dt_no_lib.missing == 0 %} as bool)
+    // and it is not called at all when a symbol is missing
+    assert(!(%{ grav_dyn_ready(&dt_late_lib) %} as bool))
+    assertEq(%{ dt_never %} as int, 0)
+}

@@ -1,7 +1,11 @@
-running 5 tests
+running 9 tests
   ok    replace writes the whole file with only its owner's bits, over one that was there
   ok    replace puts a file in place of a link, and never writes through it
   ok    isOwned: a regular file of this user, not a folder or nothing
   ok    one holder of a lock at a time, and the next gets it once it is released
   ok    a lock that cannot be opened is refused at once, without waiting
-result: 5 passed, 0 failed
+  ok    a waiting acquire has the lock the moment it is let go, and gives up on time
+  ok    one thread at a time, among threads and other processes
+  ok    many that give up while others wait: each on time, and the lock still works
+  ok    a lock file deleted while one waits for it: the waiter locks the new file
+result: 9 passed, 0 failed

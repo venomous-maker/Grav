@@ -6,7 +6,8 @@ Cryptography through the system's OpenSSL (`libcrypto`, loaded the first time it
 is needed): digests, HMAC and PBKDF2 with SHA-1, SHA-256, SHA-384 and SHA-512; secure
 random bytes and constant-time comparison; AES-GCM authenticated encryption;
 asymmetric keys (RSA, ECDSA on P-256/P-384/P-521, Ed25519) that sign and verify
-and read and write PEM and JWK; and scrypt password hashes. Key generation and
+and read and write PEM and JWK; RSA encryption and the public key of a certificate;
+and scrypt password hashes. Key generation and
 JWK output need OpenSSL 3 (`Crypto.hasKeyGeneration()`).
 
 ```grav
@@ -49,6 +50,21 @@ true true false
   "p521" | "ed25519")`, `fromPem` (private or public, any common PEM form),
   `fromJwk` (public). ECDSA signatures from `sign` are DER; [JWT](jwt.md) turns
   them into the `r || s` form JWS uses.
+- **Certificates**: `CryptoKey.fromCertificate(pem)` (or its DER `Bytes`) is the
+  public key in an X.509 certificate. It only reads the key: it does not check who
+  signed the certificate or whether it has expired.
+- **RSA encryption**: `key.encrypt(data, padding)` with the public key and
+  `key.decrypt(data, padding)` with the private one. The padding is
+  `"oaep-sha256"` (the default), `"oaep-sha1"`, or `"pkcs1"` (PKCS #1 v1.5) where a
+  protocol asks for it; OAEP uses the same hash for its mask (MGF1). One message is
+  at most `maxEncryptSize(padding)` bytes: encrypt more with `AesGcm` under a random
+  key, and encrypt that key. An M-Pesa security credential, for example:
+
+```grav
+let certificate = CryptoKey.fromCertificate(new File("ProductionCertificate.cer").read())
+let credential = Base64.encodeBytes(certificate.encrypt(Bytes.fromString(password), "pkcs1"))
+```
+
 - **Passwords**: `PasswordHash.make` writes `$scrypt$ln=15,r=8,p=1$<salt>$<hash>`,
   carrying its own settings, so `verify` keeps working after the defaults change
   and `needsRehash` says when to store a stronger one.
@@ -98,12 +114,15 @@ altered data (or the wrong key) is a ValueError, never garbage.
 ### class CryptoKey
 
 An asymmetric key: RSA, ECDSA (P-256, P-384, P-521) or Ed25519, private
-(signs, and holds its public half) or public (verifies).
+(signs, and holds its public half) or public (verifies). An RSA key also
+encrypts (public) and decrypts (private) short messages.
 
 **Static members**
 
 - `static fn generate(kind: string) -> CryptoKey` — A new key: "rsa" (3072 bits), "rsa-2048", "rsa-3072", "rsa-4096", "p256", "p384", "p521", or "ed25519" (needs OpenSSL 3).
 - `static fn fromPem(pem: string) -> CryptoKey` — A key from PEM: a private key ("PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY") or a public one ("PUBLIC KEY"); ValueError otherwise.
+- `static fn fromCertificate(pem: string) -> CryptoKey` — The public key in a certificate, as PEM text ("CERTIFICATE"; the first one when there are several); ValueError otherwise. It only reads the key: whether the certificate is to be trusted, or still valid, is not checked.
+- `static fn fromCertificate(der: Bytes) -> CryptoKey` — The same, from the certificate's DER bytes (a binary .cer or .der file).
 - `static fn fromJwk(jwk: JsonValue) -> CryptoKey` — A public key from a JWK (kty RSA with n and e, EC with crv, x and y, or OKP Ed25519 with x).
 
 **Methods**
@@ -116,6 +135,9 @@ An asymmetric key: RSA, ECDSA (P-256, P-384, P-521) or Ed25519, private
 - `fn publicKey() -> CryptoKey` — The public half, as its own key.
 - `fn sign(data: Bytes, hash: string = "sha256") -> Bytes` — A signature of `data` (`hash`: "sha256", "sha384" or "sha512"; Ed25519 ignores it). ECDSA signatures are DER (see JWT for r || s).
 - `fn verify(data: Bytes, signature: Bytes, hash: string = "sha256") -> bool` — Whether `signature` is this key's (or its private half's) signature of `data`.
+- `fn encrypt(data: Bytes, padding: string = "oaep-sha256") -> Bytes` — `data` encrypted for whoever holds the private half (RSA only). `padding`: "oaep-sha256", "oaep-sha1" (both with MGF1 over the same hash) or "pkcs1" (PKCS #1 v1.5: only for a protocol that asks for it). It takes one short message, at most maxEncryptSize(padding) bytes (ValueError for more): encrypt anything longer with AesGcm under a random key, and that key with this. The same data gives other bytes each time.
+- `fn decrypt(data: Bytes, padding: string = "oaep-sha256") -> Bytes` — What encrypt made from the public half, back (`padding` as it was given there). ValueError when it cannot be: another key, another padding or altered data, not saying which. With "pkcs1" newer OpenSSL returns random bytes instead of failing (so that an attacker learns nothing from the answer): check what comes back, and never tell a sender whether decryption failed.
+- `fn maxEncryptSize(padding: string = "oaep-sha256") -> int` — The most bytes encrypt takes with `padding`: 190, 214 and 245 for a 2048-bit key with "oaep-sha256", "oaep-sha1" and "pkcs1".
 - `fn toJwk() -> JsonValue` — The public key as a JWK (kty, and n/e, crv/x/y or crv/x), for publishing in a JWKS (OpenSSL 3).
 
 ### class Der

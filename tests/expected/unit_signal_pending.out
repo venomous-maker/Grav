@@ -1,0 +1,4 @@
+running 2 tests
+  ok    a signal that comes while another thread is asking is not lost
+  ok    taking a signal clears it
+result: 2 passed, 0 failed

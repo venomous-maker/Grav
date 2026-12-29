@@ -1,4 +1,4 @@
-running 9 tests
+running 10 tests
   ok    Math extras
   ok    Stats
   ok    Array, HashMap, Map and SortedMap helpers
@@ -8,4 +8,5 @@ running 9 tests
   ok    trapped signals and memory usage
   ok    command-line arguments
   ok    DateTime to the microsecond, with zones
-result: 9 passed, 0 failed
+  ok    tryParse with a pattern: as parse, but null for text that does not fit
+result: 10 passed, 0 failed

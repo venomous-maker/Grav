@@ -39,11 +39,16 @@ namespace std.sys {
     #define GRAV_DYN_SYM(file, slot, name) { &(slot), name, 0, file, 0 }
     #define GRAV_DYN_EITHER(file, slot, name, other) { &(slot), name, other, file, 0 }
     #define GRAV_DYN_OPTIONAL(file, slot, name) { &(slot), name, 0, file, 1 }
-    /* What to load. Everything after `count` belongs to the loader. */
+    /* What to load. Everything after `start` belongs to the loader. */
     typedef struct {
         GravDynFile file[2];        /* the libraries, all needed (one: leave the second empty) */
         const GravDynSym* syms;
         int count;
+        const char* (*start)(void); /* or 0: called once, after everything needed was found and before
+                                       any thread uses the table, for a library that wants to be
+                                       started (mysql_library_init). It returns 0, or why the library
+                                       cannot be used. It must not load another table or use DynLib:
+                                       the loader's lock is held. */
         int state;                  /* 0: not tried yet, 1: usable, 2: not */
         const char* missing;        /* the first symbol that was needed and is not there, or 0 */
         char why[256];              /* why it is not usable ("" when it is) */
@@ -90,7 +95,10 @@ namespace std.sys {
             t->missing = s->name;
             snprintf(t->why, sizeof t->why, "%s has no symbol %s", used[s->file], s->name);
         }
-        return t->missing == 0;
+        if (t->missing) return 0;
+        const char* no = t->start ? t->start() : 0;
+        if (no) snprintf(t->why, sizeof t->why, "%s: %s", used[0], no);
+        return no == 0;
     }
     static GRAV_COLD int grav_dyn_first(GravDynTable* t) {
         int s = __atomic_load_n(&t->state, __ATOMIC_ACQUIRE);

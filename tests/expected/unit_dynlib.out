@@ -1,4 +1,4 @@
-running 11 tests
+running 13 tests
   ok    the first name that loads is used, and its functions can be called
   ok    a symbol that is not there is null, and the error names it and the library
   ok    a library that is not there: not available, no exception, the first name in the error
@@ -10,4 +10,6 @@ running 11 tests
   ok    a missing library makes the table unusable, and is named
   ok    threads that ask for a table at once all get it loaded
   ok    threads may share a DynLib
-result: 11 passed, 0 failed
+  ok    a table's start runs once, before any thread has the table
+  ok    a start that refuses makes the table unusable, and says why
+result: 13 passed, 0 failed

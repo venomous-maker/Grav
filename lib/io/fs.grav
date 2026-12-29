@@ -33,6 +33,9 @@ namespace std.io {
     #include <fcntl.h>
     #include <sys/time.h>
     #include <sys/file.h>
+    #include <pthread.h>
+    #include <signal.h>
+    #include <time.h>
     /* Removes `name` in the directory `parent` (rm -r), walking by descriptor: each
        directory is opened with O_NOFOLLOW | O_DIRECTORY from its parent's descriptor,
        so a directory swapped for a symbolic link mid-walk is never followed (the
@@ -263,6 +266,117 @@ namespace std.io {
         int busy = errno == EWOULDBLOCK || errno == EINTR;
         close(fd);
         return busy ? -1 : -2;
+    }
+#if defined(__linux__)
+    #define GRAV_LOCK_SIGNAL (SIGRTMAX - 3)
+#else
+    #define GRAV_LOCK_SIGNAL SIGURG
+#endif
+    /* Ends a wait for a lock at its deadline: a thread that then interrupts the waiting one,
+       again every millisecond until it says it is out (a signal that comes just before
+       flock() blocks interrupts nothing). */
+    typedef struct {
+        pthread_mutex_t mu; pthread_cond_t cv;
+        pthread_t waiter; long long until; int out;
+        int late;                                    /* atomic: the time has run out */
+    } GravLockTimer;
+    static void grav_lock_interrupt(int sig) { (void)sig; }
+    static long long grav_lock_now(void) {
+        struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+        return (long long)t.tv_sec * 1000000000LL + t.tv_nsec;
+    }
+    static void* grav_lock_timer(void* arg) {
+        GravLockTimer* t = (GravLockTimer*)arg;
+        pthread_mutex_lock(&t->mu);
+        while (!t->out) {
+            long long left = t->until - grav_lock_now();
+            if (left <= 0) {
+                __atomic_store_n(&t->late, 1, __ATOMIC_SEQ_CST);
+                pthread_kill(t->waiter, GRAV_LOCK_SIGNAL);
+                left = 1000000LL;
+            }
+            struct timespec at;
+            clock_gettime(CLOCK_REALTIME, &at);      /* (the condition's clock; a changed one is looked at again) */
+            if (left > 60000000000LL) left = 60000000000LL;
+            long long ns = at.tv_nsec + left % 1000000000LL;
+            at.tv_sec += (time_t)(left / 1000000000LL + ns / 1000000000LL);
+            at.tv_nsec = (long)(ns % 1000000000LL);
+            pthread_cond_timedwait(&t->cv, &t->mu, &at);
+        }
+        pthread_mutex_unlock(&t->mu);
+        return 0;
+    }
+    /* Whether `fd` is still what `path` names (it may have been deleted or replaced while
+       this waited, and then the lock on it keeps no one out). */
+    static int grav_lock_current(int fd, const char* path) {
+        struct stat a, b;
+        return fstat(fd, &a) == 0 && lstat(path, &b) == 0 && a.st_dev == b.st_dev && a.st_ino == b.st_ino;
+    }
+    /* As grav_lock_try, waiting in the kernel up to `ms` for another holder to let go, and
+       woken the moment that happens. flock() belongs to the open
+       file, not the process, so two threads that each open the path keep each other out as
+       two processes do (fcntl's F_SETLKW would let every thread of a process in, and drop
+       the lock when any of them closed the file; F_OFD_SETLKW would not, but Linux keeps
+       fcntl locks apart from flock ones, so the flock command and programs built with an
+       earlier Grav would no longer be kept out). */
+    static int grav_lock_wait(const char* path, long long ms) {
+        int fd = grav_lock_try(path);
+        if (fd != -1 || ms <= 0) return fd;
+        grav_safepoint();
+        if (ms > 1000000000000LL) ms = 1000000000000LL;
+        GravLockTimer t;
+        memset(&t, 0, sizeof t);
+        t.until = grav_lock_now() + ms * 1000000LL;
+        t.waiter = pthread_self();
+        pthread_mutex_init(&t.mu, 0);
+        pthread_cond_init(&t.cv, 0);
+        struct sigaction act;
+        memset(&act, 0, sizeof act);
+        act.sa_handler = grav_lock_interrupt;        /* (no SA_RESTART: flock returns EINTR) */
+        sigemptyset(&act.sa_mask);
+        sigaction(GRAV_LOCK_SIGNAL, &act, 0);
+        sigset_t all, old, ours;
+        sigfillset(&all);
+        pthread_sigmask(SIG_SETMASK, &all, &old);    /* (the timer takes none of the program's signals) */
+        pthread_t th;
+        int timed = pthread_create(&th, 0, grav_lock_timer, &t) == 0;
+        ours = old;
+        sigdelset(&ours, GRAV_LOCK_SIGNAL);
+        pthread_sigmask(SIG_SETMASK, &ours, 0);
+        fd = -1;
+        while (fd == -1) {
+            if (!timed) {                            /* no thread to be had: look every few milliseconds */
+                if (grav_lock_now() >= t.until) break;
+                struct timespec nap = { 0, 5000000 };
+                grav_blocking_enter(); nanosleep(&nap, 0); grav_blocking_leave();
+                fd = grav_lock_try(path);
+                continue;
+            }
+            fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (fd < 0) { fd = -2; break; }
+            int got;
+            grav_blocking_enter();
+            do got = flock(fd, LOCK_EX) == 0;
+            while (!got && errno == EINTR && !__atomic_load_n(&t.late, __ATOMIC_SEQ_CST));
+            int late = !got && errno == EINTR;
+            grav_blocking_leave();
+            if (got && grav_lock_current(fd, path)) break;
+            close(fd);
+            fd = got ? -1 : -2;
+            if (late) { fd = -1; break; }
+            if (got && __atomic_load_n(&t.late, __ATOMIC_SEQ_CST)) break;
+        }
+        if (timed) {
+            pthread_mutex_lock(&t.mu);
+            t.out = 1;
+            pthread_cond_signal(&t.cv);
+            pthread_mutex_unlock(&t.mu);
+            pthread_join(th, 0);
+        }
+        pthread_sigmask(SIG_SETMASK, &old, 0);       /* (a last signal is taken here at the latest) */
+        pthread_mutex_destroy(&t.mu);
+        pthread_cond_destroy(&t.cv);
+        return fd;
     }
     static void grav_lock_release(int fd) { if (fd >= 0) { flock(fd, LOCK_UN); close(fd); } }
     static long long grav_file_size(const char* path) {
@@ -841,7 +955,8 @@ namespace std.io {
     }
 
     // An exclusive lock that processes on this machine share, held on a file (created if
-    // needed, readable by this user only): one process at a time gets past acquire.
+    // needed, readable by this user only): one process at a time gets past acquire, and one
+    // thread of it.
     // Released by release(), or when it is no longer referenced, or when the process ends.
     //
     //   let lock = FileLock.acquire("/var/run/app/token.lock", 10000)
@@ -858,17 +973,13 @@ namespace std.io {
             let fd: int = %{ grav_lock_try(path) %};
             return fd >= 0 ? new FileLock(path, fd) : null;
         }
-        // Waits up to `waitMs` for the lock; null when the time runs out, and at once when the
-        // file cannot be opened (no point waiting: callers usually go on without the lock).
+        // Waits up to `waitMs` milliseconds for the lock, in the kernel: one of those waiting
+        // has it the moment the holder lets go (no order among them is promised). null when
+        // the time runs out, and at once when the file cannot be opened (no point waiting:
+        // callers usually go on without the lock).
         static fn acquire(path: string, waitMs: long) -> FileLock? {
-            let until = Time.monotonicMs() + waitMs;
-            while (true) {
-                let fd: int = %{ grav_lock_try(path) %};
-                if (fd >= 0) { return new FileLock(path, fd); }
-                if (fd == -2 || Time.monotonicMs() >= until) { return null; }
-                Time.sleepMs(25);
-            }
-            return null;
+            let fd: int = %{ grav_lock_wait(path, waitMs) %};
+            return fd >= 0 ? new FileLock(path, fd) : null;
         }
         // Whether it is still held by this one.
         fn held() -> bool { return self.fd >= 0; }

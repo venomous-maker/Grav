@@ -264,7 +264,7 @@ function matchParen(s, open) {
   let depth = 0, q = "";
   for (let i = open; i < s.length; i++) {
     const c = s[i];
-    if (q) { if (c === "\\") continue; if (c === q) q = ""; continue; }
+    if (q) { if (c === "\\") i++; else if (c === q) q = ""; continue; }     // (\" does not end a string)
     if (c === '"' || c === "'") q = c;
     else if (c === "(") depth++;
     else if (c === ")") { depth--; if (depth === 0) return i; }

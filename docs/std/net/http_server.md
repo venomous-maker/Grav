@@ -352,7 +352,7 @@ An HTTP/1.1 server with a router.
 - `fn start(port: int) -> HttpServer` — Serves on 127.0.0.1:port on a background thread and returns at once (port 0 picks a free port).
 - `fn startTls(port: int, ctx: TlsContext) -> HttpServer` — Serves https on 127.0.0.1:port in the background.
 - `fn startTls(host: string, port: int, ctx: TlsContext) -> HttpServer` — Serves https on host:port in the background.
-- `fn port() -> int` — The port being served.
+- `fn port() -> int` — The port being served; 0 before listen (or start) has bound it, and after stop. Any thread may ask, as one that waits for a listen() on another does.
 - `fn isTls() -> bool` — Whether this server uses TLS.
 - `fn baseUrl() -> string` — "http://127.0.0.1:8080" (or https) for the address being served.
 - `fn activeConnections() -> int` — Connections open now.
