@@ -80,6 +80,22 @@ for want in '7: names: Array<string>' '11: sh: Shape' '12: i: int' '13: s: strin
   grep -qxF "$want" "$T/source.txt" || fail "inlay hint from the source: $want"
 done
 grep -qxF '14: k: string' "$T/source.txt" || fail "a generic's type parameter is bound (HashMap<string, ...>.keys() gives strings)"
+# A variadic parameter is a sequence of its type: what it has, and what a loop over it gives.
+printf 'import "std"\nfn f(a: int, ...xs: string) -> int {\n    for (x in xs) { print(x) }\n    return xs.size() + a\n}\n' > "$T/rest.grav"
+"$GRAV" check --types "$T/rest.grav" | grep -q '"name": "xs", "type": "...string"' || fail "grav check --types: a variadic parameter"
+for compiler in "$GRAV" /nonexistent/grav; do
+  node -e 'const [index, file, compiler] = process.argv.slice(1);
+    const ws = new (require(index).Workspace)({ compiler });
+    const text = require("fs").readFileSync(file, "utf8"), lines = text.split("\n");
+    const show = () => {
+      ws.setDoc(file, [...lines.slice(0, 3), "    xs.", ...lines.slice(3)].join("\n"));
+      console.log(ws.completion(file, { line: 3, character: 7 }).map((c) => c.label).join(" "));
+      ws.setDoc(file, text);
+      console.log(ws.inlayHints(file, 0, Infinity, { parameterNames: false }).map((h) => h.label).join(" ")); };
+    if (compiler.startsWith("/nonexistent")) show(); else ws.check(file, show);' "$INDEX" "$T/rest.grav" "$compiler" > "$T/rest.txt"
+  [ "$(cat "$T/rest.txt")" = "length size isEmpty
+: string" ] || { cat "$T/rest.txt"; fail "completion and the loop's hint on a variadic parameter ($compiler)"; }
+done
 # Methods on built-in values (std/types): `n.toHex()` is `Integer.toHex(n)`.
 cat > "$T/values.grav" <<'EOF'
 import "std"
