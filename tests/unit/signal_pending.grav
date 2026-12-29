@@ -1,0 +1,35 @@
+// Process.trapSignals and signalReceived: every signal is seen once, whichever thread asks.
+import "std"
+
+test "a signal that comes while another thread is asking is not lost" {
+    Process.trapSignals(Process.SIGUSR1(), Process.SIGUSR2())
+    let seen = new AtomicInt(0)
+    let stop = new AtomicBool(false)
+    let other = new AtomicInt(0)
+    let t = Thread.spawn(fn() {
+        while (!stop.get()) {
+            let s = Process.signalReceived()
+            if (s == Process.SIGUSR1()) { seen.increment() } else if (s != 0) { other.increment() }
+        }
+    })
+    let lost = 0
+    for (let i = 1; i <= 20000 && lost == 0; i++) {
+        Process.kill(OS.pid(), Process.SIGUSR1())
+        let until = Time.monotonicMs() + 3000
+        while (seen.get() != i) { if (Time.monotonicMs() > until) { lost += 1; break } }
+    }
+    stop.set(true)
+    t.join()
+    assertEq(lost, 0)
+    assertEq(other.get(), 0)
+}
+
+test "taking a signal clears it" {
+    Process.trapSignals([Process.SIGUSR2()])
+    assertEq(Process.signalReceived(), 0)
+    Process.kill(OS.pid(), Process.SIGUSR2())
+    let s = 0
+    while (s == 0) { s = Process.signalReceived() }
+    assertEq(s, Process.SIGUSR2())
+    assertEq(Process.signalReceived(), 0)
+}
