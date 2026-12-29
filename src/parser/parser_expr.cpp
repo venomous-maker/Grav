@@ -1050,6 +1050,7 @@ ExprPtr Parser::parsePrimaryInner() {
         }
         case TokenType::LParen: {
             advance();
+            if (check(TokenType::RParen) && pos_ >= 2) genericCallHint(pos_ - 2);
             ExprPtr inner = parseExpression();
             // `(a, b)` .. `(a, b, c, d)`: a tuple, built as the standard library's Pair / Triple / Quad.
             if (check(TokenType::Comma)) {
@@ -1070,7 +1071,9 @@ ExprPtr Parser::parsePrimaryInner() {
         case TokenType::KwFloat:
         case TokenType::KwBool:
         case TokenType::KwString: {
+            size_t start = pos_;
             TypeRef target = parseType("for the cast");
+            if (!check(TokenType::LParen)) genericCallHint(start);
             expect(TokenType::LParen, "after the cast type");
             auto e = at<CastExpr>(t);
             e->target = target;

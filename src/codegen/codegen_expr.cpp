@@ -172,6 +172,41 @@ std::string CodeGen::emitAs(const Expr &expr, const TypeRef &target) const {
     return e;
 }
 
+std::string CodeGen::copiedSpread(const std::vector<std::string> &before, const Expr &xs, const TypeRef &elem) const {
+    std::string v = emitExpr(xs), n, src;
+    TypeRef from = elem;
+    if (xs.type.isArray()) {
+        from = *xs.type.elem;
+        n = xs.type.isSlice() ? v + "__n" : std::to_string(xs.type.arrayLen);
+        src = xs.type.isSlice() ? v : "(" + v + ").data";
+    } else {
+        if (const FieldInfo *data = reg_->findField(xs.type.name, "data"); data && data->type.elem) from = *data->type.elem;
+        n = "(" + v + ")->len";
+        src = "(" + v + ")->data";
+    }
+    // Room for a few on the stack; more take a block that goes with the statement's temporaries.
+    const std::string elemTy = cTy(elem), count = std::to_string(before.size());
+    const std::string cap = std::to_string(before.size() + 16);
+    std::string room = "(" + elemTy + "[" + cap + "]){ ";
+    for (const auto &b : before) room += b + ", ";
+    if (before.empty()) room += "0";
+    room += " }, " + cap + ", " + count + ", " + src + ", " + n;
+    std::string out = (before.empty() ? "" : count + " + ") + n + ", ";
+    if (from == elem) return out + "(" + elemTy + "*)grav_spread(" + room + ", sizeof(" + elemTy + "))";
+    std::string &fn = spreadFns_[typeRefName(from) + " " + typeRefName(elem)];
+    if (fn.empty()) {
+        fn = "grav_spread__" + std::to_string(spreadFns_.size());
+        NameExpr one;
+        one.name = "src[i]";
+        one.type = from;
+        thunks_[fn] = "static " + elemTy + "* " + fn + "(" + elemTy + "* small, int cap, int before, " + cTy(from) +
+                      " const* src, int n) {\n    " + elemTy + "* out = (" + elemTy +
+                      "*)grav_spread_room(small, cap, before, n, sizeof(" + elemTy + "));\n" +
+                      "    for (int i = 0; i < n; i++) out[before + i] = " + emitAs(one, elem) + ";\n    return out;\n}\n";
+    }
+    return out + fn + "(" + room + ")";
+}
+
 std::string CodeGen::argList(const std::vector<ExprPtr> &args, const std::vector<TypeRef> &params,
                              bool variadic, bool spread, bool borrowed) const {
     auto pass = [&](const Expr &a, const TypeRef &t) { return borrowed ? emitAs(a, t) : emitStable(a, t); };
@@ -185,6 +220,11 @@ std::string CodeGen::argList(const std::vector<ExprPtr> &args, const std::vector
     if (fixed) out += ", ";
     if (spread) { // `...xs`: its length and its elements
         const Expr &xs = *args.back();
+        if (xs.copiedSpread) {
+            std::vector<std::string> before;
+            for (size_t i = fixed; i + 1 < args.size(); ++i) before.push_back(pass(*args[i], params.back()));
+            return out + copiedSpread(before, xs, params.back());
+        }
         std::string v = emitExpr(xs);
         if (xs.type.isSlice()) return out + v + "__n, " + v;
         if (xs.type.isArray()) return out + std::to_string(xs.type.arrayLen) + ", (" + v + ").data";
@@ -601,6 +641,10 @@ std::string CodeGen::emitCall(const CallExpr &call) const {
                 return "((" + cTy(call.type) + ")grav_autorelease((void*)" + methodCName("std.core.ClassInfo", "__fromType") +
                        "((unsigned char*)&" + mangle(call.ownerClass) + "_typeinfo)))";
             if (call.targetName == "nameof") return "\"" + escapeC(call.ownerClass) + "\"";
+            if (call.targetName == "__restSize" || call.targetName == "__restEmpty") { // a variadic parameter's
+                std::string n = emitExpr(*static_cast<const MemberExpr *>(call.callee.get())->object) + "__n";
+                return call.targetName == "__restSize" ? n : "(" + n + " == 0)";
+            }
             if (call.targetName == "typename") {
                 if (call.args[0]->type.isAny()) return "grav_any_typename(" + emitExpr(*call.args[0]) + ")";
                 return "grav_typename(" + emitExpr(*call.args[0]) + ")";

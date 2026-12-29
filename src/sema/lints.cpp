@@ -3,12 +3,14 @@
 // expression with a call in it is never "the same" as another.
 #include "common/stack_guard.h"
 #include "sema/lints.h"
+#include "sema/throws.h"
 
 #include <unordered_map>
 #include <algorithm>
 #include <cctype>
 #include <functional>
 #include <map>
+#include <memory>
 #include <set>
 #include <string>
 #include <tuple>
@@ -177,6 +179,8 @@ std::string sizeCallReceiver(const Expr *e) {
 }
 
 struct Linter {
+    explicit Linter(Program &p) : throws(p) {}
+    Throws throws; // (works nothing out until a lint asks)
     std::vector<GravError> out;
     std::set<std::tuple<int, int, std::string>> seen;
 
@@ -323,6 +327,7 @@ struct Linter {
         for (size_t i = 0; i < st.size(); ++i) {
             Stmt *s = st[i].get();
             stmt(*s);
+            if (auto *d = as<DeferStmt>(s)) deferredRelease(b, i, *d);
             bool leaves = as<ReturnStmt>(s) || as<ThrowStmt>(s) || as<BreakStmt>(s) || as<ContinueStmt>(s);
             if (leaves && i + 1 < st.size() && st[i + 1]->line > s->line) {
                 const char *how = as<ReturnStmt>(s) ? "return" : as<ThrowStmt>(s) ? "throw" : as<BreakStmt>(s) ? "break" : "continue";
@@ -342,6 +347,44 @@ struct Linter {
                      e.empty() ? "return the expression directly" : "write " + tick("return " + e));
             }
         }
+    }
+
+    // `m.lock()  defer m.unlock()  <something that can throw>`: a defer does not run when
+    // an exception leaves its block, so the lock stays held. Also a close/stop of what a
+    // variable of the block was given, unless its class has a destructor (which runs then).
+    void deferredRelease(Block &b, size_t at, DeferStmt &d) {
+        static const std::set<std::string> releases = {"unlock", "release", "close", "stop", "shutdown", "disconnect"};
+        static const std::set<std::string> acquires = {"lock", "tryLock", "readLock", "writeLock", "acquire", "tryAcquire",
+                                                       "open", "start", "connect", "listen"};
+        auto *es = d.body.statements.size() == 1 ? as<ExprStmt>(d.body.statements[0].get()) : nullptr;
+        auto *call = es ? as<CallExpr>(es->expr.get()) : nullptr;
+        auto *callee = call && call->kind == CallKind::InstanceMethod ? as<MemberExpr>(call->callee.get()) : nullptr;
+        if (!callee || !releases.count(callee->member) || at + 1 >= b.statements.size()) return;
+        const Expr *what = callee->object.get();
+        auto *local = as<const NameExpr>(what);
+        bool acquired = false;
+        for (size_t i = 0; i < at && !acquired; ++i) {
+            if (auto *let = as<LetStmt>(b.statements[i].get()); let && local && let->name == local->name && let->init) {
+                // (made here: with a destructor, the exception's unwinding releases it)
+                bool made = as<CallExpr>(let->init.get()) || as<NewExpr>(let->init.get());
+                acquired = made && what->type.isNamed() && !throws.hasDestructor(what->type.name) &&
+                           callee->member != "unlock" && callee->member != "release";
+                continue;
+            }
+            visitStmt(*b.statements[i], [](Stmt &) {}, [&](Expr &e) {
+                auto *c = as<CallExpr>(&e);
+                auto *m = c ? as<MemberExpr>(c->callee.get()) : nullptr;
+                if (m && acquires.count(m->member) && same(m->object.get(), what)) acquired = true;
+            });
+        }
+        if (!acquired) return;
+        std::string why = throws.from(b.statements, at + 1);
+        if (why.empty()) return;
+        std::string release = show(call);
+        warn(d.line, d.col, "defer-on-throw",
+             (release.empty() ? "this `defer`" : tick("defer " + release)) + " does not run when an exception leaves the block, which " +
+                 why + " after it can cause",
+             "put what follows in `try { ... } finally { " + (release.empty() ? "..." : release) + " }` instead of the `defer`");
     }
 
     void stmt(Stmt &s) {
@@ -585,7 +628,7 @@ void unusedMembers(Program &program, Linter &l) {
 } // namespace
 
 std::vector<GravError> lintProgram(Program &program) {
-    Linter l;
+    Linter l(program);
     unusedMembers(program, l);
     for (auto &d : program.decls) {
         if (auto *fn = as<FunctionDecl>(d.get())) l.block(fn->body);

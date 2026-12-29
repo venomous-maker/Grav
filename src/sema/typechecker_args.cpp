@@ -101,7 +101,7 @@ void TypeChecker::narrowByType(const std::vector<ExprPtr> &args, const std::vect
         auto *na = as<const NamedArgExpr>(a.get());
         Expr *v = na ? na->value.get() : a.get();
         names.push_back(na ? na->name : "");
-        bool fromParam = as<const LambdaExpr>(v) || as<const ArrayLiteralExpr>(v);
+        bool fromParam = argShape(v) != ArgShape::Own;
         types.push_back(fromParam ? TypeRef::prim(TypeRef::Kind::Error) : checkExpr(*v));
     }
     errors_.erase(errors_.begin() + static_cast<long>(nErr), errors_.end());

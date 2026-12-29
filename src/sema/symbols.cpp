@@ -305,8 +305,9 @@ const std::vector<GravError> &Registry::build(Program &program) {
 }
 
 namespace {
-// A C-identifier-safe spelling of a parameter list, e.g. (int, string) -> "int_string".
-std::string signatureSuffix(const std::vector<TypeRef> &params) {
+// A C-identifier-safe spelling of a parameter list, e.g. (int, string) -> "int_string"
+// ((int, ...string) -> "int_string__rest": it may stand beside the plain one).
+std::string signatureSuffix(const std::vector<TypeRef> &params, bool variadic) {
     if (params.empty()) return "void";
     std::string out;
     for (size_t i = 0; i < params.size(); ++i) {
@@ -314,7 +315,7 @@ std::string signatureSuffix(const std::vector<TypeRef> &params) {
         for (char c : typeRefName(params[i]))
             out += std::isalnum(static_cast<unsigned char>(c)) ? c : (c == '*' ? 'P' : '_');
     }
-    return out;
+    return variadic ? out + "__rest" : out;
 }
 } // namespace
 
@@ -335,17 +336,25 @@ void Registry::assignMethodNames() {
             std::string internal;
             bool nameTaken = false;
             // Inherited method with the same source name: same signature = override.
+            // (`f(...xs: T)` where only `f(x: T)` is inherited is taken for a wrong
+            // override, reported in checkHierarchies, unless this class has f(x: T) too.)
+            const MethodInfo *almost = nullptr;
             for (const MethodInfo *b : findMethodsBySource(ci.baseClass, m.sourceName)) {
                 nameTaken = true;
-                if (b->paramTypes == m.paramTypes && b->isStatic == m.isStatic) {
-                    internal = b->name;
-                    break;
-                }
+                if (b->paramTypes != m.paramTypes || b->isStatic != m.isStatic) continue;
+                if (b->isVariadic == m.isVariadic) { internal = b->name; break; }
+                almost = b;
             }
+            if (internal.empty() && almost &&
+                std::none_of(ci.methods.begin(), ci.methods.end(), [&](const MethodInfo &o) {
+                    return &o != &m && (o.sourceName.empty() ? o.name : o.sourceName) == m.sourceName &&
+                           o.isVariadic == almost->isVariadic && o.paramTypes == m.paramTypes;
+                }))
+                internal = almost->name;
             for (MethodInfo *o : seen) {
                 if (o->sourceName != m.sourceName) continue;
                 nameTaken = true;
-                if (o->paramTypes == m.paramTypes) {
+                if (o->paramTypes == m.paramTypes && o->isVariadic == m.isVariadic) {
                     int line = m.decl ? m.decl->line : ci.decl->line;
                     int col = m.decl ? m.decl->col : ci.decl->col;
                     error(line, col, "duplicate method '" + memberDisplayName(m.sourceName) + "' with the same "
@@ -353,7 +362,7 @@ void Registry::assignMethodNames() {
                 }
             }
             if (internal.empty())
-                internal = nameTaken ? m.sourceName + "__" + signatureSuffix(m.paramTypes)
+                internal = nameTaken ? m.sourceName + "__" + signatureSuffix(m.paramTypes, m.isVariadic)
                                      : m.sourceName;
             m.name = internal;
             if (m.decl) {
@@ -364,8 +373,25 @@ void Registry::assignMethodNames() {
         }
     };
     for (auto &[fq, ci] : classes_) assign(fq);
+    // An interface's overloads: the first keeps the plain name, as in a class (each is
+    // a slot of its table).
     for (auto &[fq, ii] : interfaces_)
-        for (auto &m : ii.methods) m.sourceName = m.name;
+        for (size_t i = 0; i < ii.methods.size(); ++i) {
+            MethodInfo &m = ii.methods[i];
+            m.sourceName = m.name;
+            bool taken = false, dup = false;
+            for (size_t j = 0; j < i; ++j) {
+                const MethodInfo &o = ii.methods[j];
+                if (o.sourceName != m.sourceName) continue;
+                taken = true;
+                dup = dup || (o.paramTypes == m.paramTypes && o.isVariadic == m.isVariadic);
+            }
+            if (dup && m.decl)
+                error(m.decl->line, m.decl->col, "duplicate method '" + memberDisplayName(m.sourceName) +
+                                                     "' with the same parameter types in " +
+                                                     (ii.decl && ii.decl->isTrait ? "trait '" : "interface '") + fq + "'");
+            if (taken) m.name = m.sourceName + "__" + signatureSuffix(m.paramTypes, m.isVariadic);
+        }
 }
 
 std::vector<const MethodInfo *> Registry::findMethodsBySource(const std::string &classFq,
@@ -395,14 +421,31 @@ std::string Registry::implementingMethod(const std::string &classFq,
         if (w.isNamed() && w.name == "Self") w = TypeRef::named(classFq);
         return h == w;
     };
-    for (const MethodInfo *m : findMethodsBySource(classFq, want.name)) {
+    // The same signature; else the one with the same parameters (its result may be
+    // narrower); else the one with the same types that is not variadic, or is, when
+    // the interface's is the other way round (an error, reported by the caller).
+    const MethodInfo *sameParams = nullptr, *sameTypes = nullptr;
+    for (const MethodInfo *m : findMethodsBySource(classFq, want.sourceName.empty() ? want.name : want.sourceName)) {
         if (m->isStatic || m->paramTypes.size() != want.paramTypes.size()) continue;
-        bool ok = matches(m->returnType, want.returnType);
+        bool ok = true;
         for (size_t i = 0; ok && i < want.paramTypes.size(); ++i)
             ok = matches(m->paramTypes[i], want.paramTypes[i]);
-        if (ok) return m->name;
+        if (!ok) continue;
+        if (m->isVariadic != want.isVariadic) { if (!sameTypes) sameTypes = m; continue; }
+        if (matches(m->returnType, want.returnType)) return m->name;
+        if (!sameParams) sameParams = m;
     }
-    return "";
+    if (!sameParams) sameParams = sameTypes;
+    return sameParams ? sameParams->name : "";
+}
+
+std::vector<const MethodInfo *> Registry::findInterfaceMethods(const std::string &ifaceFq,
+                                                               const std::string &sourceName) const {
+    std::vector<const MethodInfo *> out;
+    if (const InterfaceInfo *ii = iface(ifaceFq))
+        for (const auto &m : ii->methods)
+            if (m.sourceName == sourceName) out.push_back(&m);
+    return out;
 }
 
 // Auto-generate get_<field>/set_<field> methods for each private field, unless
@@ -642,7 +685,7 @@ void Registry::registerDecls(Program &program) {
             auto &set = funcOverloads_[fn->fqName];
             bool dup = false;
             for (const auto &prev : set)
-                if (prev.paramTypes == info.paramTypes) { dup = true; break; }
+                if (prev.paramTypes == info.paramTypes && prev.isVariadic == info.isVariadic) { dup = true; break; }
             if (dup) {
                 error(fn->line, fn->col, "duplicate function '" + fn->fqName +
                                              "' with the same parameter types");
@@ -858,7 +901,8 @@ void Registry::canonicalize() {
         // Constructor overloads must differ in their parameter types.
         for (size_t a = 0; a < ci.ctors.size(); ++a)
             for (size_t b = a + 1; b < ci.ctors.size(); ++b) {
-                bool same = ci.ctors[a]->params.size() == ci.ctors[b]->params.size();
+                const auto &pa = ci.ctors[a]->params, &pb = ci.ctors[b]->params;
+                bool same = pa.size() == pb.size() && (pa.empty() || pa.back().variadic == pb.back().variadic);
                 for (size_t k = 0; same && k < ci.ctors[a]->params.size(); ++k)
                     same = ci.ctors[a]->params[k].type == ci.ctors[b]->params[k].type;
                 if (same)
@@ -1133,12 +1177,12 @@ void Registry::checkHierarchies() {
                 if (std::string impl = implementingMethod(fq, want); !impl.empty())
                     have = findMethod(fq, impl);
                 if (!have) {
-                    auto all = findMethodsBySource(fq, want.name);
+                    auto all = findMethodsBySource(fq, want.sourceName);
                     have = all.empty() ? nullptr : all.front();
                 }
                 if (!have || have->isStatic) {
-                    error(line, col, "class '" + fq + "' does not implement " + (propertyOf(want.name).empty() ? "method '" : "property accessor '") +
-                                         memberDisplayName(want.name) + "' required by " + (ii->decl && ii->decl->isTrait ? "trait '" : "interface '") + ifq + "'");
+                    error(line, col, "class '" + fq + "' does not implement " + (propertyOf(want.sourceName).empty() ? "method '" : "property accessor '") +
+                                         memberDisplayName(want.sourceName) + "' required by " + (ii->decl && ii->decl->isTrait ? "trait '" : "interface '") + ifq + "'");
                     continue;
                 }
                 // An interface type of `Self` is satisfied by the class's own type, or
@@ -1161,11 +1205,11 @@ void Registry::checkHierarchies() {
                     ok = matches(have->paramTypes[i], want.paramTypes[i]);
                 const std::string from = (ii->decl && ii->decl->isTrait ? "trait '" : "interface '") + ifq + "'";
                 if (!ok) {
-                    error(line, col, "method '" + memberDisplayName(want.name) + "' in '" + fq + "' does not match " + from);
+                    error(line, col, "method '" + memberDisplayName(want.sourceName) + "' in '" + fq + "' does not match " + from);
                 } else if (have->isVariadic != want.isVariadic) {
                     const std::string &p = have->paramNames.back();
                     error(have->decl ? have->decl->line : line, have->decl ? have->decl->col : col,
-                          "method '" + memberDisplayName(want.name) + "' in '" + fq + "' must " +
+                          "method '" + memberDisplayName(want.sourceName) + "' in '" + fq + "' must " +
                               (want.isVariadic ? "take a variadic parameter ('..." + p + ": "
                                                : "not take a variadic parameter ('" + p + ": ") +
                               typeRefName(want.paramTypes.back()) + "'), like the one in " + from);

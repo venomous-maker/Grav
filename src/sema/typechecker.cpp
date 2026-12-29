@@ -124,8 +124,24 @@ bool TypeChecker::isAssignable(const TypeRef &from, const TypeRef &to) const {
 
 // Why a `T?` value does not fit where a T is wanted, appended to a mismatch error.
 std::string TypeChecker::nullHint(const TypeRef &from, const TypeRef &to) const {
+    if (from.isArray() && collectionAdder(to)) {
+        if (from.isSlice())
+            return " (the arguments of a variadic parameter: pass them on to another one with '...', or copy them into " +
+                   aTypeName(to) + ")";
+        return " (a fixed-length array: give the variable the type, as in `let xs: " + typeRefName(to) + " = [...]`)";
+    }
     if (!from.isNullable() || to.isNullable() || !isAssignable(*from.elem, to)) return "";
     return " (it may be null: use 'x!', 'x ?" "? fallback', or check 'x != null' first)";
+}
+
+// The same hint for a call no overload takes, about an argument that is a fixed array
+// (or a variadic parameter) where some overload has a collection.
+std::string TypeChecker::listHint(const std::vector<CallCandidate> &cands, const std::vector<TypeRef> &argTypes) const {
+    for (size_t i = 0; i < argTypes.size(); ++i)
+        if (argTypes[i].isArray())
+            for (const CallCandidate &c : cands)
+                if (c.takes && collectionAdder(c.param(i))) return nullHint(argTypes[i], c.param(i));
+    return "";
 }
 
 // For a member used on a `T?`.

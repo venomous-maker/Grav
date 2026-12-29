@@ -523,6 +523,8 @@ bool CodeGen::exprMayCall(const Expr *e) const {
     return r;
 }
 bool CodeGen::exprMayCallUncached(const Expr *e) const {
+    if (auto *c = as<const CallExpr>(e); c && c->kind == CallKind::Builtin && c->targetName.rfind("__rest", 0) == 0)
+        return false; // a variadic parameter's size() / isEmpty()
     if (as<const CallExpr>(e) || as<const NewExpr>(e) ||
         as<const CBlockExpr>(e))
         return true;

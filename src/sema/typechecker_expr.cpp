@@ -139,7 +139,14 @@ TypeRef TypeChecker::checkExpr(Expr &expr) {
         } else if (auto fr = tryFunctionRef(*e)) {
             t = *fr; // a named function used as a value
         } else {
-            error(e->line, e->col, "use of undeclared variable '" + e->name + "'" +
+            bool generic = false; // `setOf<User>(...)`, read as two comparisons
+            if (program_)
+                for (const auto &cand : nameCandidates(e->name, currentNs_, program_->uses))
+                    generic = generic || program_->generics.functions.count(cand);
+            if (generic)
+                error(e->line, e->col, "'" + e->name + "' is a generic function: call it, with its type arguments after "
+                                       "'::' if it needs them, as in " + e->name + "::<int>(...)");
+            else error(e->line, e->col, "use of undeclared variable '" + e->name + "'" +
                                    (currentFunction_.find("__local") != std::string::npos
                                         ? " (a generic local function sees only the block's variables declared before it)"
                                         : ""));
@@ -741,16 +748,8 @@ TypeRef TypeChecker::checkSizeof(SizeofExpr &e) {
 // `(fn() -> C { let c = new C()  c.add(a)  c.add(b)  return c })()`, with the
 // class's add / push / enqueue / pushBack method.
 TypeRef TypeChecker::buildCollection(ArrayLiteralExpr &e, const TypeRef &type) {
-    const MethodInfo *adder = nullptr;
-    for (const char *name : {"add", "push", "enqueue", "pushBack"}) {
-        for (const MethodInfo *m : reg_->findMethodsBySource(type.name, name))
-            if (!m->isStatic && m->paramTypes.size() == 1) { adder = m; break; }
-        if (adder) break;
-    }
-    const ClassInfo *ci = reg_->cls(type.name);
-    bool plainNew = ci && (ci->ctors.empty() || std::any_of(ci->ctors.begin(), ci->ctors.end(),
-                                                             [](const ConstructorDecl *c) { return c->params.empty(); }));
-    if (!adder || !plainNew) {
+    const MethodInfo *adder = collectionAdder(type);
+    if (!adder) {
         error(e.line, e.col, "a [...] literal can build " + prettyNames(type.name) +
                                  " only if it has a constructor without parameters and add/push");
         for (auto &el : e.elements) checkExpr(*el);
@@ -1099,45 +1098,168 @@ void TypeChecker::validateArgTypes(const std::vector<ExprPtr> &args,
                       typeRefName(argTypes[i]) + nullHint(argTypes[i], params[i]));
 }
 
-// Chooses the best overload for the given argument types: an exact-match wins;
-// otherwise a unique assignable candidate. Returns null if none or ambiguous.
-const FunctionInfo *TypeChecker::pickOverload(const std::vector<FunctionInfo> &cands,
-                                              const std::vector<TypeRef> &argTypes,
-                                              const std::vector<ParamList> *pls, bool *tied) const {
-    // Tiers as in resolveMethodOverload: the call's arity (exact, then assignable),
-    // then the same for candidates whose left-out trailing parameters have defaults.
-    // Within a tier, a candidate without a variadic parameter goes first.
-    int count[4] = {0, 0, 0, 0}, fixedCount[4] = {0, 0, 0, 0};
-    const FunctionInfo *pick[4] = {nullptr, nullptr, nullptr, nullptr};
+// Picks among a call's candidates by its arguments' types. Tiers: 0 the call's
+// arity, exact; 1 its arity, assignable; 2 and 3 the same with left-out trailing
+// parameters that have defaults. The first tier holding exactly one candidate wins,
+// and within a tier one without a variadic parameter goes first, then the variadic
+// one with the most parameters of its own. A variadic
+// parameter left with nothing to collect gives way to a default as well: `f(1)` with
+// `f(x: int, y: int = 0)` and `f(x: int, ...ys: int)` calls the first.
+int TypeChecker::rankCandidates(const std::vector<CallCandidate> &cands, const std::vector<TypeRef> &argTypes,
+                                bool &tied) const {
+    int count[4] = {0, 0, 0, 0}, fixedCount[4] = {0, 0, 0, 0}, pick[4] = {-1, -1, -1, -1};
+    const size_t n = argTypes.size();
     for (size_t k = 0; k < cands.size(); ++k) {
-        const FunctionInfo &c = cands[k];
-        size_t fixed = c.isVariadic && !c.paramTypes.empty() ? c.paramTypes.size() - 1
-                                                             : c.paramTypes.size();
-        bool arityOk = c.isVariadic ? argTypes.size() >= fixed
-                                    : argTypes.size() == c.paramTypes.size();
-        bool defaulted = !arityOk && pls && !c.isVariadic && c.paramTypes.size() > argTypes.size() &&
-                         defaultsFrom((*pls)[k], argTypes.size());
-        if (!arityOk && !defaulted) continue;
-        bool allAssignable = true, allExact = true;
-        for (size_t i = 0; i < argTypes.size(); ++i) {
-            const TypeRef &want =
-                (c.isVariadic && i >= fixed) ? c.paramTypes.back() : c.paramTypes[i];
-            if (!isAssignable(argTypes[i], want)) { allAssignable = false; break; }
-            if (!(argTypes[i] == want)) allExact = false;
+        const CallCandidate &c = cands[k];
+        if (!c.takes) continue;
+        bool ok = true, same = true;
+        for (size_t i = 0; ok && i < n; ++i) {
+            const TypeRef &want = c.param(i);
+            if (argTypes[i] == want) continue;
+            same = false;
+            ok = isAssignable(argTypes[i], want);
         }
-        if (!allAssignable) continue;
-        int tier = (defaulted ? 2 : 0) + (allExact ? 0 : 1);
+        if (!ok) continue;
+        int tier = (c.variadic || c.params->size() == n ? 0 : 2) + (same ? 0 : 1);
         count[tier]++;
-        if (!c.isVariadic) fixedCount[tier]++;
-        if (!c.isVariadic || !fixedCount[tier]) pick[tier] = &c;
+        if (!c.variadic) fixedCount[tier]++;
+        else if (!fixedCount[tier] && pick[tier] >= 0) {
+            // two variadic ones: the one with more parameters of its own, `f(a, ...xs)` before `f(...xs)`
+            size_t have = cands[static_cast<size_t>(pick[tier])].params->size();
+            if (c.params->size() < have) { --count[tier]; continue; }
+            if (c.params->size() > have) count[tier] = 1;
+        }
+        if (!c.variadic || !fixedCount[tier]) pick[tier] = static_cast<int>(k);
     }
+    tied = false;
     for (int tier = 0; tier < 4; ++tier) {
         if (!count[tier]) continue;
-        bool one = count[tier] == 1 || fixedCount[tier] == 1;
-        if (tied) *tied = !one;
-        return one ? pick[tier] : nullptr;
+        if (tier < 2 && !fixedCount[tier])
+            for (int d = 2; d <= tier + 2; ++d) {
+                if (!fixedCount[d]) continue;
+                bool nothing = true; // every variadic candidate here collects nothing
+                for (const auto &c : cands) nothing = nothing && (!c.takes || !c.variadic || c.params->size() == n + 1);
+                if (nothing && fixedCount[d] == 1) return pick[d];
+                break;
+            }
+        if (count[tier] == 1 || fixedCount[tier] == 1) return pick[tier];
+        tied = true;
+        return -1;
     }
+    return -1;
+}
+
+// How a [...] literal builds a collection of class `t`: its add / push / enqueue /
+// pushBack method taking one element. Null when it cannot (no such method, or no
+// constructor without parameters): a class that merely has an `add` is no collection.
+const MethodInfo *TypeChecker::collectionAdder(const TypeRef &t) const {
+    if (!t.isNamed()) return nullptr;
+    const ClassInfo *ci = reg_->cls(t.name);
+    if (!ci || (!ci->ctors.empty() && std::none_of(ci->ctors.begin(), ci->ctors.end(),
+                                                   [](const ConstructorDecl *c) { return c->params.empty(); })))
+        return nullptr;
+    for (const char *name : {"add", "push", "enqueue", "pushBack"})
+        for (const MethodInfo *m : reg_->findMethodsBySource(t.name, name))
+            if (!m->isStatic && !m->isVariadic && m->paramTypes.size() == 1) return m;
     return nullptr;
+}
+
+TypeChecker::ArgShape TypeChecker::argShape(const Expr *a) {
+    if (as<const ArrayLiteralExpr>(a)) return ArgShape::List;
+    if (as<const LambdaExpr>(a)) return ArgShape::Lambda;
+    if (auto *t = as<const TernaryExpr>(a)) { // `c ? [1] : [2]`, `c ? [1] : null`
+        ArgShape x = argShape(t->thenExpr.get()), y = argShape(t->elseExpr.get());
+        if (x == y || as<const NullLiteralExpr>(t->elseExpr.get())) return x;
+        if (as<const NullLiteralExpr>(t->thenExpr.get())) return y;
+    }
+    return ArgShape::Own;
+}
+
+namespace {
+void literalElements(Expr *a, std::vector<Expr *> &out) {
+    if (auto *l = as<ArrayLiteralExpr>(a)) for (auto &el : l->elements) out.push_back(el.get());
+    if (auto *t = as<TernaryExpr>(a)) { literalElements(t->thenExpr.get(), out); literalElements(t->elseExpr.get(), out); }
+}
+} // namespace
+
+// The type of an expression looked at ahead of its real check (its errors are left to
+// that one). Error for one whose type comes from where it is used.
+TypeRef TypeChecker::peekType(Expr &e) {
+    if (argShape(&e) != ArgShape::Own || takesTypeFromContext(e)) return TypeRef::prim(TypeRef::Kind::Error);
+    size_t nErr = errors_.size(), nWarn = warnings_.size();
+    TypeRef t = checkExpr(e);
+    errors_.erase(errors_.begin() + static_cast<long>(nErr), errors_.end());
+    warnings_.erase(warnings_.begin() + static_cast<long>(nWarn), warnings_.end());
+    return t;
+}
+
+// An array literal or a lambda takes its type from the parameter it goes to. Among
+// overloads: the one type at argument `i` that such a literal can become (a function
+// type for a lambda; for a list, a fixed array or a class [...] can build). When a list
+// could become several, its elements decide, then the overloads that are not variadic.
+// Null when nothing decides: the literal then has the type it has by itself.
+const TypeRef *TypeChecker::contextParam(Expr &arg, size_t i, const std::vector<CallCandidate> &cands) {
+    ArgShape shape = argShape(&arg);
+    if (shape == ArgShape::Own) return nullptr;
+    struct Fit { const TypeRef *type, *elem; bool fixed; };
+    std::vector<Fit> fits;
+    for (const CallCandidate &c : cands) {
+        if (!c.takes) continue;
+        const TypeRef &t = c.param(i);
+        const TypeRef *elem = nullptr;
+        if (shape == ArgShape::Lambda) {
+            if (!t.isFunction()) continue;
+        } else if (t.isArray()) {
+            elem = t.elem.get();
+        } else {
+            const MethodInfo *adder = collectionAdder(t);
+            if (!adder) continue;
+            elem = &adder->paramTypes[0];
+        }
+        bool have = false;
+        for (Fit &f : fits) if (*f.type == t) { have = true; f.fixed = f.fixed || !c.variadic; }
+        if (!have) fits.push_back({&t, elem, !c.variadic});
+    }
+    if (fits.empty()) return nullptr;
+    if (fits.size() == 1) return fits[0].type;
+    if (shape == ArgShape::Lambda) return nullptr;
+    std::vector<Expr *> elements;
+    literalElements(&arg, elements);
+    std::vector<TypeRef> types;
+    for (Expr *e : elements) types.push_back(peekType(*e));
+    std::vector<Fit> exact, usable;
+    for (const Fit &f : fits) {
+        bool ok = true, same = true;
+        for (const TypeRef &t : types) {
+            if (t.isError() || !f.elem) continue;
+            same = same && t == *f.elem;
+            ok = ok && isAssignable(t, *f.elem);
+        }
+        if (ok) (same ? exact : usable).push_back(f);
+    }
+    std::vector<Fit> &best = exact.empty() ? usable : exact;
+    if (best.size() > 1) std::erase_if(best, [](const Fit &f) { return !f.fixed; });
+    return best.size() == 1 ? best[0].type : nullptr;
+}
+
+// `f(null)` with `f(xs: Array<any>)` and `f(...xs: any)`: the null is the list, which
+// may not be what was meant.
+void TypeChecker::warnNullList(const std::vector<CallCandidate> &cands, size_t chosen, const std::vector<ExprPtr> &args,
+                               const std::vector<TypeRef> &argTypes, const std::string &what) {
+    size_t n = argTypes.size();
+    if (!n || argTypes[n - 1].kind != TypeRef::Kind::Null || cands[chosen].variadic) return;
+    const TypeRef &list = cands[chosen].param(n - 1);
+    if (!collectionAdder(list)) return;
+    for (const CallCandidate &c : cands) {
+        if (!c.takes || !c.variadic || c.params->size() != n || c.params->back() == list) continue;
+        bool ok = true;
+        for (size_t i = 0; ok && i < n; ++i) ok = isAssignable(argTypes[i], c.param(i));
+        if (!ok) continue;
+        std::string one = typeRefName(c.params->back()), l = typeRefName(list);
+        warn(args[n - 1]->line, args[n - 1]->col, "this null is taken for the whole list (" + l + "), not as one argument of the "
+             "variadic " + what + ": write `null as " + l + "` or `null as " + one + "` to say which");
+        return;
+    }
 }
 
 // The element type a spread argument `...xs` provides: a fixed array, a variadic
@@ -1168,49 +1290,69 @@ int TypeChecker::resolveSpread(const std::vector<const std::vector<TypeRef> *> &
             checkArgValues(args);
             return -1;
         }
-    std::vector<int> fits; // the array goes in the variadic parameter's place
+    // The array goes in the variadic parameter's place, maybe after some of its other
+    // arguments (`f(a, b, ...rest)` with `f(...xs)`).
+    std::vector<int> fits;
+    std::vector<CallCandidate> takers;
     for (size_t k = 0; k < sigs.size(); ++k)
-        if (sigs[k] && sigs[k]->size() == args.size()) fits.push_back(static_cast<int>(k));
+        if (sigs[k] && !sigs[k]->empty() && sigs[k]->size() <= args.size()) {
+            fits.push_back(static_cast<int>(k));
+            takers.push_back({sigs[k], true, true});
+        }
     if (fits.empty()) {
         error(line, col, "'...' spreads into a variadic parameter, and " + what + " has none in that position");
         checkArgValues(args);
         return -1;
     }
     size_t last = args.size() - 1;
+    // The call passes the array as it is only when nothing goes before its elements and
+    // they need no conversion.
+    auto chosen = [&](size_t f, const TypeRef &el) {
+        args[last]->copiedSpread = takers[f].params->size() != args.size() || el != takers[f].params->back();
+        return fits[f];
+    };
     if (fits.size() > 1) { // several: the types decide, an exact match first
         std::vector<TypeRef> types;
-        for (size_t i = 0; i < last; ++i) types.push_back(checkExpr(*args[i]));
+        for (size_t i = 0; i < last; ++i) {
+            const TypeRef *want = contextParam(*args[i], i, takers);
+            types.push_back(want ? checkExprExpect(*args[i], *want) : checkExpr(*args[i]));
+        }
         types.push_back(spreadElement(*args[last]));
         for (const auto &t : types) if (t.isError()) return -1;
-        std::vector<int> exact, usable;
-        for (int k : fits) {
-            const std::vector<TypeRef> &ps = *sigs[static_cast<size_t>(k)];
-            bool ok = types[last] == ps[last], same = ok;
-            for (size_t i = 0; ok && i < last; ++i) {
-                ok = isAssignable(types[i], ps[i]);
-                same = same && types[i] == ps[i];
+        // Those with the most parameters of their own go first (`f(a, ...xs)` before `f(...xs)`).
+        std::vector<size_t> best;
+        for (size_t size = args.size(); best.empty() && size > 0; --size) {
+            std::vector<size_t> usable;
+            for (size_t f = 0; f < fits.size(); ++f) {
+                if (takers[f].params->size() != size) continue;
+                bool ok = true, same = true;
+                for (size_t i = 0; ok && i <= last; ++i) {
+                    ok = isAssignable(types[i], takers[f].param(i));
+                    same = same && types[i] == takers[f].param(i);
+                }
+                if (ok) (same ? best : usable).push_back(f);
             }
-            if (ok) (same ? exact : usable).push_back(k);
+            if (best.empty()) best = usable;
         }
-        const std::vector<int> &best = exact.empty() ? usable : exact;
-        if (best.size() == 1) return best[0];
+        if (best.size() == 1) return chosen(best[0], types[last]);
         std::string got;
         for (size_t i = 0; i < types.size(); ++i) got += (i ? ", " : "") + std::string(i == last ? "..." : "") + typeRefName(types[i]);
         error(line, col, std::string(best.empty() ? "no overload of " : "ambiguous call to ") + what + " matches (" + got + ")");
         return -1;
     }
-    const std::vector<TypeRef> &ps = *sigs[static_cast<size_t>(fits[0])];
     for (size_t i = 0; i < last; ++i) {
-        TypeRef at = checkExprExpect(*args[i], ps[i]);
-        if (!isAssignable(at, ps[i]))
-            error(args[i]->line, args[i]->col, "argument " + std::to_string(i + 1) + " expects " + typeRefName(ps[i]) +
-                                                   ", but got " + typeRefName(at) + nullHint(at, ps[i]));
+        const TypeRef &want = takers[0].param(i);
+        TypeRef at = checkExprExpect(*args[i], want);
+        if (!isAssignable(at, want))
+            error(args[i]->line, args[i]->col, "argument " + std::to_string(i + 1) + " expects " + typeRefName(want) +
+                                                   ", but got " + typeRefName(at) + nullHint(at, want));
     }
     TypeRef el = spreadElement(*args[last]);
-    if (!el.isError() && el != ps[last])
+    const TypeRef &want = takers[0].params->back();
+    if (!isAssignable(el, want))
         error(args[last]->line, args[last]->col, "the spread elements are " + typeRefName(el) + ", but " + what +
-                                                     " takes " + typeRefName(ps[last]));
-    return fits[0];
+                                                     " takes " + typeRefName(want));
+    return chosen(0, el);
 }
 
 // Resolves a call to a free function, choosing among overloads of the name.
@@ -1227,67 +1369,66 @@ TypeRef TypeChecker::resolveFreeCall(CallExpr &e, const std::string &fnFq) {
         e.resolvedOverload = fi.overloadIndex;
         return fi.returnType; // (an async function has no variadic parameter)
     }
+    const FunctionInfo *fi = nullptr;
     std::vector<ParamList> pls;
-    for (const auto &c : cands)
-        pls.push_back(c.decl ? paramList(c.decl->params, Registry::namespaceOf(fnFq)) : ParamList{c.paramNames, std::vector<std::shared_ptr<Expr>>(c.paramNames.size()), c.isVariadic, ""});
-    std::vector<const std::vector<TypeRef> *> types;
-    if (hasNamedArg(e.args))
-        for (const auto &c : cands) types.push_back(&c.paramTypes);
-    candTypes_ = types.empty() ? nullptr : &types;
-    int done = completeArgs(e.args, pls, e.line, e.col, "function '" + fnFq + "'", true);
-    candTypes_ = nullptr;
-    if (done == -2) {
-        checkArgValues(e.args);
-        return TypeRef::prim(TypeRef::Kind::Error);
+    int done = -1;
+    // (one function given every argument by position: nothing to match up)
+    if (cands.size() != 1 || cands[0].isVariadic || cands[0].paramTypes.size() != e.args.size() || hasNamedArg(e.args)) {
+        for (const auto &c : cands)
+            pls.push_back(c.decl ? paramList(c.decl->params, Registry::namespaceOf(fnFq)) : ParamList{c.paramNames, std::vector<std::shared_ptr<Expr>>(c.paramNames.size()), c.isVariadic, ""});
+        std::vector<const std::vector<TypeRef> *> types;
+        if (hasNamedArg(e.args))
+            for (const auto &c : cands) types.push_back(&c.paramTypes);
+        candTypes_ = types.empty() ? nullptr : &types;
+        done = completeArgs(e.args, pls, e.line, e.col, "function '" + fnFq + "'", true);
+        candTypes_ = nullptr;
+        if (done == -2) {
+            checkArgValues(e.args);
+            return TypeRef::prim(TypeRef::Kind::Error);
+        }
     }
+    // The only one, or the only one that takes these arguments by name and count (its
+    // defaults now among them).
+    if (cands.size() == 1) fi = &cands[0];
+    else if (done >= 0) fi = &cands[static_cast<size_t>(done)];
     std::vector<TypeRef> argTypes;
     argTypes.reserve(e.args.size());
-    for (size_t i = 0; i < e.args.size(); ++i) {
-        // With a single candidate its parameter types guide lambda inference;
-        // with several, an array literal or a lambda takes the one type that the
-        // candidates taking this many arguments have for it, if they agree.
-        const TypeRef *want = nullptr;
-        if (cands.size() == 1) {
-            const auto &ps = cands[0].paramTypes;
-            if (i < ps.size()) want = &ps[i];
-            else if (cands[0].isVariadic && !ps.empty()) want = &ps.back();
-        } else {
-            const Expr *a = e.args[i].get();
-            bool list = as<const ArrayLiteralExpr>(a) != nullptr, lambda = as<const LambdaExpr>(a) != nullptr;
-            for (size_t k = 0; (list || lambda) && k < cands.size(); ++k) {
-                const auto &c = cands[k];
-                bool takes = !c.isVariadic && (c.paramTypes.size() == e.args.size() ||
-                             (done == -3 && c.paramTypes.size() > e.args.size() && defaultsFrom(pls[k], e.args.size())));
-                if (!takes) continue;
-                const TypeRef &t = c.paramTypes[i];
-                bool fits = lambda ? t.isFunction()
-                                   : t.isArray() || (t.isNamed() && reg_->isClass(t.name) &&
-                                                     (reg_->findMethod(t.name, "push") || reg_->findMethod(t.name, "add")));
-                if (!fits) continue;
-                if (want && *want != t) { want = nullptr; break; }   // two different ones: no single context
-                want = &t;
-            }
+    if (fi) {
+        const auto &ps = fi->paramTypes;
+        for (size_t i = 0; i < e.args.size(); ++i) {
+            const TypeRef *want = i < ps.size() ? &ps[i] : fi->isVariadic && !ps.empty() ? &ps.back() : nullptr;
+            argTypes.push_back(want ? checkExprExpect(*e.args[i], *want) : checkExpr(*e.args[i]));
         }
-        argTypes.push_back(want ? checkExprExpect(*e.args[i], *want) : checkExpr(*e.args[i]));
-    }
-
-    bool tied = false;
-    const FunctionInfo *fi = pickOverload(cands, argTypes, done == -3 ? &pls : nullptr, &tied);
-    if (fi && !fi->isVariadic && fi->paramTypes.size() > e.args.size()) {   // chosen with its defaults
-        fillDefaults(e.args, pls[static_cast<size_t>(fi - cands.data())], e.line, e.col);
-        for (size_t i = argTypes.size(); i < e.args.size(); ++i) argTypes.push_back(checkExprExpect(*e.args[i], fi->paramTypes[i]));
-    }
-    if (!fi) {
-        if (cands.size() == 1) {
-            fi = &cands[0]; // single overload: fall through to a precise mismatch error
-        } else {
+    } else {
+        const size_t given = e.args.size();
+        std::vector<CallCandidate> cs;
+        cs.reserve(cands.size());
+        for (size_t k = 0; k < cands.size(); ++k) {
+            size_t np = cands[k].paramTypes.size();
+            bool takes = cands[k].isVariadic ? given + 1 >= np
+                                             : np == given || (done == -3 && np > given && defaultsFrom(pls[k], given));
+            cs.push_back({&cands[k].paramTypes, cands[k].isVariadic, takes});
+        }
+        for (size_t i = 0; i < given; ++i) {
+            const TypeRef *want = contextParam(*e.args[i], i, cs);
+            argTypes.push_back(want ? checkExprExpect(*e.args[i], *want) : checkExpr(*e.args[i]));
+        }
+        bool tied = false;
+        int k = rankCandidates(cs, argTypes, tied);
+        if (k < 0) {
             std::string got, options;
             for (size_t i = 0; i < argTypes.size(); ++i) got += (i ? ", " : "") + typeRefName(argTypes[i]);
             for (const auto &c : cands)
                 options += "\n    " + fnFq + signatureText(c.paramNames, c.paramTypes, c.returnType, c.isVariadic);
             error(e.line, e.col, std::string(tied ? "ambiguous call to '" : "no overload of '") + fnFq + "' matches (" + got +
-                                     "); candidates are:" + options);
+                                     ")" + listHint(cs, argTypes) + "; candidates are:" + options);
             return TypeRef::prim(TypeRef::Kind::Error);
+        }
+        warnNullList(cs, static_cast<size_t>(k), e.args, argTypes, "'" + fnFq + "'");
+        fi = &cands[static_cast<size_t>(k)];
+        if (!fi->isVariadic && fi->paramTypes.size() > given) {   // chosen with its defaults
+            fillDefaults(e.args, pls[static_cast<size_t>(k)], e.line, e.col);
+            for (size_t i = given; i < e.args.size(); ++i) argTypes.push_back(checkExprExpect(*e.args[i], fi->paramTypes[i]));
         }
     }
     e.kind = CallKind::FreeFunction;
@@ -1759,6 +1900,13 @@ TypeRef TypeChecker::checkCall(CallExpr &e) {
     // Instance method: dispatch on the object's class via its vtable.
     TypeRef objType = checkExpr(*mem->object);
     if (objType.isError()) return TypeRef::prim(TypeRef::Kind::Error);
+    // `xs.size()` and `xs.isEmpty()` on a variadic parameter, as on an Array.
+    if (objType.isSlice() && e.args.empty() && (mem->member == "size" || mem->member == "isEmpty")) {
+        bool empty = mem->member == "isEmpty";
+        e.kind = CallKind::Builtin;
+        e.targetName = empty ? "__restEmpty" : "__restSize";
+        return TypeRef::prim(empty ? TypeRef::Kind::Bool : TypeRef::Kind::Int);
+    }
     // `n.toHex()` on a built-in value: the static method of its type's class in
     // std.types, with the value first (`Integer.toHex(n)`): one plain call.
     if (std::vector<std::string> owners = valueMethodClasses(objType); !owners.empty()) {
@@ -1827,7 +1975,8 @@ TypeRef TypeChecker::checkCall(CallExpr &e) {
 
     // Interface-typed receiver: dispatch through the interface's itable.
     if (objType.isNamed() && reg_->isInterface(objType.name)) {
-        const MethodInfo *mi = reg_->findInterfaceMethod(objType.name, mem->member);
+        std::vector<const MethodInfo *> declared = reg_->findInterfaceMethods(objType.name, mem->member);
+        const MethodInfo *mi = declared.empty() ? nullptr : declared[0];
         if (!mi && program_) {
             // A generic method of the interface called without type arguments: they are
             // inferred, and the next pass calls (and makes) the instance `m$Args`.
@@ -1852,10 +2001,10 @@ TypeRef TypeChecker::checkCall(CallExpr &e) {
         e.kind = CallKind::InstanceMethod;
         e.ifaceDispatch = true;
         e.ownerClass = objType.name; // interface fq
-        e.methodName = mem->member;
-        if (!resolveMethodOverload({mi}, e.args, e.line, e.col, "method '" + objType.name + "." + mem->member + "'",
-                                   nullptr, e.spreadLast))
-            return TypeRef::prim(TypeRef::Kind::Error);
+        mi = resolveMethodOverload(declared, e.args, e.line, e.col, "method '" + objType.name + "." + mem->member + "'",
+                                   nullptr, e.spreadLast);
+        if (!mi) return TypeRef::prim(TypeRef::Kind::Error);
+        e.methodName = mi->name;
         if (mi->returnType.isNamed() && mi->returnType.name == "Self") {
             error(mem->line, mem->col, "method '" + mem->member + "' returns Self, which cannot be called through "
                                        "interface '" + objType.name + "' yet: call it on a class value");
@@ -2148,7 +2297,8 @@ TypeRef TypeChecker::checkMember(MemberExpr &e) {
     if (objType.isArray()) {
         if (e.member == "length") return TypeRef::prim(TypeRef::Kind::Int);
         error(e.line, e.col,
-              "an array has no member '" + e.member + "' (only 'length')");
+              objType.isSlice() ? "a variadic parameter has no member '" + e.member + "' (only 'length', size() and isEmpty())"
+                                : "an array has no member '" + e.member + "' (only 'length')");
         return TypeRef::prim(TypeRef::Kind::Error);
     }
     // `s.length` is a string's length in bytes (UTF-8), as an int.

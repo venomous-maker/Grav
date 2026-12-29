@@ -41,6 +41,9 @@ struct Expr {
     // What the lints and C generation ask of the expression, kept once worked out (-1:
     // not yet; they fit in the padding after depth). Each is asked of every operator in
     // a chain, and working it out again each time took time with the square of its length.
+    // As the last argument of a call, `...xs`: its elements are copied for the call (some
+    // arguments go before them, or they are converted), not passed where they lie.
+    bool copiedSpread = false;
     mutable signed char hiddenKnown = -1, mayCallKnown = -1, mayThrowKnown = -1, readsMutableKnown = -1;
     virtual ~Expr() = default;
 };

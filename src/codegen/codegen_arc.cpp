@@ -491,6 +491,7 @@ bool CodeGen::releaseFreeNode(Expr &e, bool ctorSelf, const std::string &exactSe
     if (auto *cb = as<CBlockExpr>(&e)) return cBlockReleaseFree(cb->code);
     if (auto *c = as<CallExpr>(&e)) {
         if (c->kind == CallKind::Builtin) {
+            if (c->targetName == "__restSize" || c->targetName == "__restEmpty") return true;
             // str() of a number, bool or string formats it; of anything else it may call toString().
             if (c->targetName == "str" && c->args.size() == 1) {
                 RefKind k = refKind(c->args[0]->type);
@@ -648,8 +649,10 @@ bool CodeGen::exprMayAutorelease(const Expr *e) const {
             else if (auto *ar = as<const ArrayLiteralExpr>(x)) { for (const auto &el : ar->elements) expr(el.get()); }
             else if (auto *sl = as<const StructLiteralExpr>(x)) { for (const auto &f : sl->fields) expr(f.value.get()); }
             else if (auto *n = as<const NewExpr>(x)) {
+                if (n->spreadLast && n->args.back()->copiedSpread) { found = true; return; } // (its block)
                 for (const auto &a : n->args) { if (g->isUnstableRef(*a)) { found = true; return; } expr(a.get()); }
             } else if (auto *cl = as<const CallExpr>(x)) {
+                if (cl->spreadLast && cl->args.back()->copiedSpread) { found = true; return; }
                 // emitStable holds field/element/global arguments and receivers on the list
                 if (auto *m = as<const MemberExpr>(cl->callee.get()); m && g->isUnstableRef(*m->object)) { found = true; return; }
                 for (const auto &a : cl->args) if (g->isUnstableRef(*a)) { found = true; return; }

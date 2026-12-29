@@ -134,7 +134,7 @@ TypeRef TypeChecker::toCanonical(const TypeRef &t) const {
 
 // Whether an expression's type is decided by where it is used: a generic
 // `new` without type arguments, a collection literal, or a map literal.
-static bool takesTypeFromContext(const Expr &e) {
+bool takesTypeFromContext(const Expr &e) {
     if (auto *n = as<const NewExpr>(&e)) return n->typeArgs.empty();
     if (as<const ArrayLiteralExpr>(&e)) return true;
     if (auto *c = as<const CallExpr>(&e))
@@ -166,7 +166,7 @@ bool TypeChecker::inferArgs(const GenericSig &sig, std::vector<ExprPtr> &args,
               std::to_string(args.size());
         return false;
     }
-    if (spread && !(sig.variadic && args.size() == sig.params.size())) {
+    if (spread && !(sig.variadic && args.size() >= sig.params.size())) {
         why = "'...' spreads into a variadic parameter, and it has none in that position";
         return false;
     }

@@ -51,6 +51,7 @@ add_executable(gravc
         src/sema/entry.cpp
         src/sema/typechecker_match.cpp
         src/sema/lints.cpp
+        src/sema/throws.cpp
         src/codegen/prune.cpp
         src/codegen/fold.cpp
         src/codegen/mangle.cpp
