@@ -1196,12 +1196,18 @@ TypeRef TypeChecker::peekType(Expr &e) {
 // An array literal or a lambda takes its type from the parameter it goes to. Among
 // overloads: the one type at argument `i` that such a literal can become (a function
 // type for a lambda; for a list, a fixed array or a class [...] can build). When a list
-// could become several, its elements decide, then the overloads that are not variadic.
-// Null when nothing decides: the literal then has the type it has by itself.
-const TypeRef *TypeChecker::contextParam(Expr &arg, size_t i, const std::vector<CallCandidate> &cands) {
+// could become several, an Array goes before a class built element by element, then its
+// elements decide, then the overloads that are not variadic. Null when nothing decides
+// (`several`: a list fits more than one): the literal then has the type it has by itself.
+const TypeRef *TypeChecker::contextParam(Expr &arg, size_t i, const std::vector<CallCandidate> &cands, bool &several) {
+    several = false;
     ArgShape shape = argShape(&arg);
     if (shape == ArgShape::Own) return nullptr;
-    struct Fit { const TypeRef *type, *elem; bool fixed; };
+    struct Fit {
+        const TypeRef *type, *elem;
+        bool fixed;
+        bool array() const { return type->isArray() || isArrayClass(*type); }
+    };
     std::vector<Fit> fits;
     for (const CallCandidate &c : cands) {
         if (!c.takes) continue;
@@ -1227,9 +1233,11 @@ const TypeRef *TypeChecker::contextParam(Expr &arg, size_t i, const std::vector<
     literalElements(&arg, elements);
     std::vector<TypeRef> types;
     for (Expr *e : elements) types.push_back(peekType(*e));
+    // (a fixed array only of the literal's own length)
+    size_t length = as<ArrayLiteralExpr>(&arg) ? elements.size() : 0;
     std::vector<Fit> exact, usable;
     for (const Fit &f : fits) {
-        bool ok = true, same = true;
+        bool ok = !f.type->isArray() || !length || f.type->arrayLen == static_cast<int>(length), same = true;
         for (const TypeRef &t : types) {
             if (t.isError() || !f.elem) continue;
             same = same && t == *f.elem;
@@ -1237,9 +1245,96 @@ const TypeRef *TypeChecker::contextParam(Expr &arg, size_t i, const std::vector<
         }
         if (ok) (same ? exact : usable).push_back(f);
     }
+    auto plainArray = [](const Fit &f) { return f.fixed && f.array(); };
+    if (std::any_of(exact.begin(), exact.end(), plainArray) || std::any_of(usable.begin(), usable.end(), plainArray))
+        for (auto *v : {&exact, &usable}) std::erase_if(*v, [](const Fit &f) { return !f.array(); });
     std::vector<Fit> &best = exact.empty() ? usable : exact;
-    if (best.size() > 1) std::erase_if(best, [](const Fit &f) { return !f.fixed; });
+    // Among equals: not variadic, then an Array, then the fixed array the literal is by itself.
+    auto prefer = [&](auto &&good) {
+        if (best.size() > 1 && std::any_of(best.begin(), best.end(), good))
+            std::erase_if(best, [&](const Fit &f) { return !good(f); });
+    };
+    prefer([](const Fit &f) { return f.fixed; });
+    prefer([](const Fit &f) { return f.array(); });
+    prefer([](const Fit &f) { return f.type->isArray(); });
+    several = best.size() > 1;
     return best.size() == 1 ? best[0].type : nullptr;
+}
+
+bool TypeChecker::isArrayClass(const TypeRef &t) {
+    return t.isNamed() && t.name.rfind("std.collections.Array$", 0) == 0;
+}
+
+// Checks the first `count` arguments of a call with several candidates. Those with a
+// type of their own first: a list literal or a lambda then chooses only among the
+// candidates that take the others. Returns the index of a list literal that fits several
+// of them equally well (the call is ambiguous), or -1.
+int TypeChecker::checkOverloadArgs(const std::vector<ExprPtr> &args, size_t count, const std::vector<CallCandidate> &cands,
+                                   std::vector<TypeRef> &types) {
+    types.reserve(args.size());
+    bool literals = false;
+    for (size_t i = 0; i < count; ++i) {
+        bool own = argShape(args[i].get()) == ArgShape::Own;
+        types.push_back(own ? checkExpr(*args[i]) : TypeRef::prim(TypeRef::Kind::Error));
+        literals = literals || !own;
+    }
+    if (!literals) return -1;
+    std::vector<CallCandidate> left = cands;
+    auto keep = [&](auto &&fits) { // (unless that leaves none: the call is then reported as it stands)
+        if (std::any_of(left.begin(), left.end(), [&](const CallCandidate &c) { return c.takes && fits(c); }))
+            for (CallCandidate &c : left) c.takes = c.takes && fits(c);
+    };
+    keep([&](const CallCandidate &c) {
+        for (size_t i = 0; i < count; ++i) if (!isAssignable(types[i], c.param(i))) return false;
+        return true;
+    });
+    int tied = -1;
+    for (size_t i = 0; i < count; ++i) {
+        if (argShape(args[i].get()) == ArgShape::Own) continue;
+        bool several = false;
+        if (const TypeRef *want = contextParam(*args[i], i, left, several)) {
+            types[i] = checkExprExpect(*args[i], *want);
+            keep([&](const CallCandidate &c) { return c.param(i) == *want; });
+            continue;
+        }
+        if (!several) { types[i] = checkExpr(*args[i]); continue; }
+        // (its elements' own errors are reported; `[]` having no type by itself is not one)
+        std::vector<Expr *> elements;
+        literalElements(args[i].get(), elements);
+        size_t before = errors_.size();
+        for (Expr *e : elements) checkExpr(*e);
+        if (errors_.size() == before && tied < 0) tied = static_cast<int>(i);
+    }
+    return tied;
+}
+
+// `f()` where several overloads fit with their defaults alone: the one whose default is a
+// list literal for an Array, where the others build another class from theirs. Or -1.
+int TypeChecker::arrayDefault(const std::vector<CallCandidate> &cands, const std::vector<ParamList> &pls,
+                              const std::vector<TypeRef> &argTypes) const {
+    const size_t n = argTypes.size();
+    std::vector<size_t> exact, usable;
+    for (size_t k = 0; k < cands.size(); ++k) {
+        const CallCandidate &c = cands[k];
+        if (!c.takes) continue;
+        bool ok = true, same = true;
+        for (size_t i = 0; ok && i < n; ++i) {
+            same = same && argTypes[i] == c.param(i);
+            ok = isAssignable(argTypes[i], c.param(i));
+        }
+        if (!ok) continue;
+        if (c.variadic || c.params->size() <= n) return -1;
+        (same ? exact : usable).push_back(k);
+    }
+    const std::vector<size_t> &fit = exact.empty() ? usable : exact;
+    int found = -1;
+    for (size_t k : fit) {
+        if (cands[k].params->size() != n + 1 || argShape(pls[k].defaults[n].get()) != ArgShape::List) return -1;
+        if (!isArrayClass(cands[k].params->back())) continue;
+        if (found >= 0) return -1;
+        found = static_cast<int>(k);
+    }
+    return found;
 }
 
 // `f(null)` with `f(xs: Array<any>)` and `f(...xs: any)`: the null is the list, which
@@ -1282,6 +1377,9 @@ TypeRef TypeChecker::spreadElement(Expr &arg) {
     return TypeRef::prim(TypeRef::Kind::Error);
 }
 
+// An argument's type for a "matches (...)" list; a list literal nothing decided has none.
+std::string TypeChecker::argName(const TypeRef &t) { return t.isError() ? "[...]" : typeRefName(t); }
+
 int TypeChecker::resolveSpread(const std::vector<const std::vector<TypeRef> *> &sigs, std::vector<ExprPtr> &args,
                                int line, int col, const std::string &what) {
     for (const auto &a : args)
@@ -1313,15 +1411,12 @@ int TypeChecker::resolveSpread(const std::vector<const std::vector<TypeRef> *> &
     };
     if (fits.size() > 1) { // several: the types decide, an exact match first
         std::vector<TypeRef> types;
-        for (size_t i = 0; i < last; ++i) {
-            const TypeRef *want = contextParam(*args[i], i, takers);
-            types.push_back(want ? checkExprExpect(*args[i], *want) : checkExpr(*args[i]));
-        }
+        int several = checkOverloadArgs(args, last, takers, types);
         types.push_back(spreadElement(*args[last]));
-        for (const auto &t : types) if (t.isError()) return -1;
+        for (size_t i = 0; i < types.size(); ++i) if (types[i].isError() && static_cast<int>(i) != several) return -1;
         // Those with the most parameters of their own go first (`f(a, ...xs)` before `f(...xs)`).
         std::vector<size_t> best;
-        for (size_t size = args.size(); best.empty() && size > 0; --size) {
+        for (size_t size = several < 0 ? args.size() : 0; best.empty() && size > 0; --size) {
             std::vector<size_t> usable;
             for (size_t f = 0; f < fits.size(); ++f) {
                 if (takers[f].params->size() != size) continue;
@@ -1336,8 +1431,8 @@ int TypeChecker::resolveSpread(const std::vector<const std::vector<TypeRef> *> &
         }
         if (best.size() == 1) return chosen(best[0], types[last]);
         std::string got;
-        for (size_t i = 0; i < types.size(); ++i) got += (i ? ", " : "") + std::string(i == last ? "..." : "") + typeRefName(types[i]);
-        error(line, col, std::string(best.empty() ? "no overload of " : "ambiguous call to ") + what + " matches (" + got + ")");
+        for (size_t i = 0; i < types.size(); ++i) got += (i ? ", " : "") + std::string(i == last ? "..." : "") + argName(types[i]);
+        error(line, col, std::string(best.empty() && several < 0 ? "no overload of " : "ambiguous call to ") + what + " matches (" + got + ")");
         return -1;
     }
     for (size_t i = 0; i < last; ++i) {
@@ -1409,19 +1504,17 @@ TypeRef TypeChecker::resolveFreeCall(CallExpr &e, const std::string &fnFq) {
                                              : np == given || (done == -3 && np > given && defaultsFrom(pls[k], given));
             cs.push_back({&cands[k].paramTypes, cands[k].isVariadic, takes});
         }
-        for (size_t i = 0; i < given; ++i) {
-            const TypeRef *want = contextParam(*e.args[i], i, cs);
-            argTypes.push_back(want ? checkExprExpect(*e.args[i], *want) : checkExpr(*e.args[i]));
-        }
-        bool tied = false;
-        int k = rankCandidates(cs, argTypes, tied);
+        const int several = checkOverloadArgs(e.args, given, cs, argTypes);
+        bool tied = several >= 0;
+        int k = tied ? -1 : rankCandidates(cs, argTypes, tied);
+        if (tied && several < 0 && done == -3) k = arrayDefault(cs, pls, argTypes);
         if (k < 0) {
             std::string got, options;
-            for (size_t i = 0; i < argTypes.size(); ++i) got += (i ? ", " : "") + typeRefName(argTypes[i]);
+            for (size_t i = 0; i < argTypes.size(); ++i) got += (i ? ", " : "") + argName(argTypes[i]);
             for (const auto &c : cands)
                 options += "\n    " + fnFq + signatureText(c.paramNames, c.paramTypes, c.returnType, c.isVariadic);
             error(e.line, e.col, std::string(tied ? "ambiguous call to '" : "no overload of '") + fnFq + "' matches (" + got +
-                                     ")" + listHint(cs, argTypes) + "; candidates are:" + options);
+                                     ")" + (tied ? "" : listHint(cs, e.args, argTypes)) + "; candidates are:" + options);
             return TypeRef::prim(TypeRef::Kind::Error);
         }
         warnNullList(cs, static_cast<size_t>(k), e.args, argTypes, "'" + fnFq + "'");

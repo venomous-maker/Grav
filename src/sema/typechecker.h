@@ -245,12 +245,19 @@ private:
     // Whether an argument has a type of its own, or takes it from its parameter.
     enum class ArgShape { Own, List, Lambda };
     static ArgShape argShape(const Expr *a);
-    const TypeRef *contextParam(Expr &arg, size_t i, const std::vector<CallCandidate> &cands);
+    const TypeRef *contextParam(Expr &arg, size_t i, const std::vector<CallCandidate> &cands, bool &several);
+    int checkOverloadArgs(const std::vector<ExprPtr> &args, size_t count, const std::vector<CallCandidate> &cands,
+                          std::vector<TypeRef> &types);
+    int arrayDefault(const std::vector<CallCandidate> &cands, const std::vector<ParamList> &pls,
+                     const std::vector<TypeRef> &argTypes) const;
+    static bool isArrayClass(const TypeRef &t);
+    static std::string argName(const TypeRef &t);
     TypeRef peekType(Expr &e);
     const MethodInfo *collectionAdder(const TypeRef &t) const;
     void warnNullList(const std::vector<CallCandidate> &cands, size_t chosen, const std::vector<ExprPtr> &args,
                       const std::vector<TypeRef> &argTypes, const std::string &what);
-    std::string listHint(const std::vector<CallCandidate> &cands, const std::vector<TypeRef> &argTypes) const;
+    std::string listHint(const std::vector<CallCandidate> &cands, const std::vector<ExprPtr> &args,
+                         const std::vector<TypeRef> &argTypes) const;
     void validateArgTypes(const std::vector<ExprPtr> &args,
                           const std::vector<TypeRef> &argTypes,
                           const std::vector<TypeRef> &params, bool variadic,

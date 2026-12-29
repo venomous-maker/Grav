@@ -124,6 +124,32 @@ void TypeChecker::narrowByType(const std::vector<ExprPtr> &args, const std::vect
     }
     if (exact.size() == 1) fitting = exact;
     else if (exact.empty() && assignable.size() <= 1) fitting = assignable; // none: no overload takes these types
+    else {
+        // Several still: a list literal among the arguments chooses as it does by position.
+        std::vector<size_t> left = exact.empty() ? assignable : exact;
+        size_t positional = 0;
+        for (size_t i = 0; i < args.size(); ++i) {
+            auto *na = as<const NamedArgExpr>(args[i].get());
+            Expr *v = na ? na->value.get() : args[i].get();
+            std::vector<std::vector<TypeRef>> one; // each candidate's parameter for it
+            for (size_t k : left) {
+                size_t at = positional;
+                if (na) { at = 0; while (cands[k].names[at] != na->name) ++at; }
+                one.push_back({(*(*ct)[k])[at]});
+            }
+            if (!na) ++positional;
+            if (argShape(v) != ArgShape::List) continue;
+            std::vector<CallCandidate> cs;
+            for (const auto &p : one) cs.push_back({&p, false, true});
+            bool several = false;
+            const TypeRef *want = contextParam(*v, 0, cs, several);
+            if (!want) continue;
+            std::vector<size_t> next;
+            for (size_t j = 0; j < left.size(); ++j) if (one[j][0] == *want) next.push_back(left[j]);
+            left = next;
+        }
+        if (left.size() == 1) fitting = left;
+    }
 }
 
 int TypeChecker::completeArgs(std::vector<ExprPtr> &args, const std::vector<ParamList> &cands, int line,

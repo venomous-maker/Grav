@@ -196,22 +196,20 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
         cs.push_back({&cands[k]->paramTypes, cands[k]->isVariadic, takes});
     }
     std::vector<TypeRef> argTypes;
-    argTypes.reserve(args.size());
-    for (size_t i = 0; i < args.size(); ++i) {
-        const TypeRef *ctx = contextParam(*args[i], i, cs);
-        argTypes.push_back(ctx ? checkExprExpect(*args[i], *ctx) : checkExpr(*args[i]));
-    }
-    for (const auto &t : argTypes) if (t.isError()) return nullptr;
-    bool tied = false;
-    int chosen = rankCandidates(cs, argTypes, tied);
+    int several = checkOverloadArgs(args, given0, cs, argTypes);
+    for (size_t i = 0; i < argTypes.size(); ++i)
+        if (argTypes[i].isError() && static_cast<int>(i) != several) return nullptr;
+    bool tied = several >= 0;
+    int chosen = tied ? -1 : rankCandidates(cs, argTypes, tied);
+    if (tied && several < 0 && done == -3) chosen = arrayDefault(cs, pls, argTypes);
     if (chosen < 0) {
         std::string got;
         for (size_t i = 0; i < argTypes.size(); ++i)
-            got += (i ? ", " : "") + typeRefName(argTypes[i]);
+            got += (i ? ", " : "") + argName(argTypes[i]);
         std::string options;
         for (const MethodInfo *m : cands) options += "\n    " + sigOf(m);
         error(line, col, std::string(tied ? "ambiguous call to " : "no overload of ") +
-                             what + " matches (" + got + ")" + listHint(cs, argTypes) + "; candidates are:" + options);
+                             what + " matches (" + got + ")" + (tied ? "" : listHint(cs, args, argTypes)) + "; candidates are:" + options);
         return nullptr;
     }
     warnNullList(cs, static_cast<size_t>(chosen), args, argTypes, what);

@@ -136,9 +136,10 @@ std::string TypeChecker::nullHint(const TypeRef &from, const TypeRef &to) const 
 
 // The same hint for a call no overload takes, about an argument that is a fixed array
 // (or a variadic parameter) where some overload has a collection.
-std::string TypeChecker::listHint(const std::vector<CallCandidate> &cands, const std::vector<TypeRef> &argTypes) const {
+std::string TypeChecker::listHint(const std::vector<CallCandidate> &cands, const std::vector<ExprPtr> &args,
+                                  const std::vector<TypeRef> &argTypes) const {
     for (size_t i = 0; i < argTypes.size(); ++i)
-        if (argTypes[i].isArray())
+        if (argTypes[i].isArray() && argShape(args[i].get()) != ArgShape::List) // (a literal has no variable to give it)
             for (const CallCandidate &c : cands)
                 if (c.takes && collectionAdder(c.param(i))) return nullHint(argTypes[i], c.param(i));
     return "";
