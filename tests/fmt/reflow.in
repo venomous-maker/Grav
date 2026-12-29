@@ -1,0 +1,66 @@
+// Code wrapped before (by hand or by an older grav fmt) is laid out afresh: the
+// breaks inside calls, after operators and in chains are taken out and the
+// statement wrapped again, so a staircase never builds up. A list whose `]` is on
+// a line of its own, a chain written a call per line, comments and case blocks
+// keep their lines.
+namespace app {
+    class Reports {
+        static fn declare(d: Declarations) {
+            Reports.add(d,
+                Report.of(key: "payments", portal: "admin", unit: "money", title: "Payments by day").about(
+                    "What came in, by the way it was paid.").day("day", "Day").text("gateway",
+                    "Through").money("amount", "Amount").money(
+                    "fees", "Fees").select("SELECT DATE(p.paid_at) AS day, p.gateway AS gateway FROM payments p")
+                        .within(
+                            "p.paid_at")
+                                .narrowTo("gateway", "Through", "p.gateway",
+                                    [["mpesa", "M-Pesa"], ["wallet", "Wallet"],
+                                        ["bonga", "Bonga points"], ["flutterwave",
+                                            "Card (Flutterwave)"], ["pesapal", "Pesapal"], ["bank",
+                                            "Bank"], ["cash", "Cash"]])
+                                                .group("DATE(p.paid_at), p.gateway")
+                                                .sort("day, gateway"));
+        }
+        static fn run() -> long {
+            return Each.safely("scheduled report", ReportSchedule.where(name: "nextAt", op: "<=", now).get(),
+                fn(s: ReportSchedule) {
+                    // (taken first: two schedulers do not both send it)
+                    if (
+                            ReportSchedule.where(name: "id", s.id).where("nextAt", due).update(
+                                { "nextAt": ReportSchedules.after(s.every, now) as any }) == 0) {
+                        return
+                    }
+                    KpiTarget.create(
+                        {
+                            "kpi": k as any, "month": DateTime.now()
+                                .format("%Y-%m"), "target": aims.get(
+                                    k)
+                        })
+            })
+        }
+        fn start(p: Payment) -> Answer {
+            let r: Mpesa = Daraja.collect()
+                .lipaNaBonga()
+                .setAccountNumber(
+                    p.reference).redeem()
+            let kept = Fetch.sequence()
+                .push(1)
+                .push(2)
+            let rows = [
+                "a", "b",
+                "c", "d",
+            ]
+            let aims: HashMap<string, double> = { "active_users": 50000.0, "active_shops": 2000.0, "gmv": 50000000.0 }
+            switch (p.kind) {
+                case 0: {
+                    check(p)
+                    return r.isSuccessful() ? new Answer("waiting",
+                        "Confirm on your phone.") : new Answer(
+                        "failed", r.getCustomerMessage())
+                }
+            }
+            return e.uncertain ? new Answer(outcome: "unknown") : new Answer("failed", // why it failed
+                "Bonga could not be reached. Try again.")
+        }
+    }
+}
