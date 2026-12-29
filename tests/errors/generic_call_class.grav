@@ -1,0 +1,9 @@
+// The same with a class, which parses only up to the empty parentheses.
+import "std"
+
+class User { constructor() {} }
+
+fn main() {
+    let s = setOf<Array<User>>()
+    print(s.size())
+}

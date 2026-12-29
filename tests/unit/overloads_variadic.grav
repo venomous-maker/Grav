@@ -1,0 +1,253 @@
+// Overloads beside variadic ones, and what may be spread into a variadic parameter.
+import "std"
+
+interface Shape { fn area() -> int }
+class Square implements Shape {
+    public side: int
+    constructor(side: int) { self.side = side }
+    fn area() -> int { return self.side * self.side }
+}
+
+class Keys {
+    public made: string
+    constructor(_name: string) { self.made = "one" }
+    constructor(...names: string) { self.made = "many ${names.length}" }
+    fn del(key: string) -> string { return "one ${key}" }
+    fn del(...keys: string) -> string { return "many ${keys.length}" }
+    fn tag(name: string, value: string = "none") -> string { return "${name}=${value}" }
+    fn tag(name: string, ...values: string) -> string { return "${name} has ${values.length}" }
+    static fn low(_n: int) -> string { return "one" }
+    static fn low(...ns: int) -> string { return "many ${ns.length}" }
+}
+class MoreKeys extends Keys {
+    constructor(...names: string) { super("first", ...names) }
+    fn del(...keys: string) -> string { return "more ${keys.length}, " + super.del(...keys) }
+}
+class Handler {
+    constructor() {}
+    fn on(_x: int) -> string { return "base" }
+}
+class Wide extends Handler {               // overrides on(x), and adds on(...xs)
+    constructor() {}
+    fn on(x: int) -> string { return "wide" }
+    fn on(...xs: int) -> string { return "wide ${xs.length}" }
+}
+
+fn low(_n: int) -> string { return "one" }
+fn low(...ns: int) -> string { return "many ${ns.length}" }
+
+test "an overload without the variadic parameter takes what it fits" {
+    let k = new Keys("a")
+    assertEq(k.made, "one")
+    assertEq(new Keys("a", "b").made, "many 2")
+    assertEq(new Keys().made, "many 0")
+    assertEq(k.del("a"), "one a")
+    assertEq(k.del(key: "a"), "one a")
+    assertEq(k.del("a", "b"), "many 2")
+    assertEq(k.del(), "many 0")
+    let two = ["a", "b"]
+    assertEq(k.del(...two), "many 2")
+    assertEq(Keys.low(1) + Keys.low(1, 2), "onemany 2")
+    assertEq(low(1) + low(), "onemany 0")
+}
+
+test "a default value beats a variadic parameter with nothing to collect" {
+    let k = new Keys("a")
+    assertEq(k.tag("t"), "t=none")
+    assertEq(k.tag("t", "x"), "t=x")
+    assertEq(k.tag("t", "x", "y"), "t has 2")
+}
+
+test "variadic overloads keep apart in subclasses" {
+    let k: Keys = new MoreKeys("x", "y")
+    assertEq(k.made, "many 3")
+    assertEq(k.del("a"), "one a")
+    assertEq(k.del("a", "b"), "more 2, many 2")
+    let h: Handler = new Wide()
+    assertEq(h.on(1), "wide")
+    assertEq(new Wide().on(1, 2), "wide 2")
+}
+
+fn sum(_first: int, ...rest: int) -> string { return "first and ${rest.length}" }
+fn sum(...all: int) -> string { return "all ${all.length}" }
+
+test "of two variadic ones, the one with more parameters of its own" {
+    assertEq(sum(1), "first and 0")
+    assertEq(sum(1, 2, 3), "first and 2")
+    assertEq(sum(), "all 0")
+    let xs = [1, 2]
+    assertEq(sum(1, ...xs), "first and 2")
+    assertEq(sum(...xs), "all 2")
+}
+
+fn join(...parts: string) -> string {
+    let out = ""
+    for (p in parts) { out += p + "," }
+    return out
+}
+fn wrap(...parts: string) -> string { return join("<", "a${parts.size()}", ...parts) }
+fn show(...args: any) -> string {
+    let out = ""
+    for (a in args) { out += str(a) + "," }
+    return out
+}
+fn total(...xs: float) -> float {
+    let t = 0.0
+    for (x in xs) { t += x }
+    return t
+}
+fn areas(...shapes: Shape) -> int {
+    let t = 0
+    for (s in shapes) { t += s.area() }
+    return t
+}
+fn grow(xs: Array<int>) -> int { xs.push(99); return xs.size() }
+fn refuse(...parts: string) { throw new StateError("${parts.size()} parts") }
+
+test "arguments before a spread" {
+    assertEq(wrap(), "<,a0,")
+    assertEq(wrap("x", "y"), "<,a2,x,y,")
+    let many: Array<string> = []
+    for (i in 0..100) { many.push("s${i}") }         // more than fit in the call's own room
+    let all = join("first", ...many)
+    assertEq(all.length, join(...many).length + 6)
+    assert(all.startsWith("first,s0,s1,") && all.endsWith("s98,s99,"))
+    let none: Array<string> = []
+    assertEq(join("only", ...none), "only,")
+    let nums: Array<int> = [1]
+    assertEq(show(grow(nums), ...nums), "2,1,99,")   // the array is read after grow() ran
+}
+
+test "a spread whose elements are converted" {
+    let words: Array<string> = ["a", "b"]
+    let nums: Array<int> = [1, 2, 3]
+    let fixed = [4, 5]
+    assertEq(show(...words), "a,b,")
+    assertEq(show(...nums), "1,2,3,")
+    assertEq(show("n", true, ...fixed), "n,true,4,5,")
+    assertEq(total(0.5, ...nums), 6.5)
+    let squares: Array<Square> = [new Square(1), new Square(2)]
+    assertEq(areas(...squares), 5)
+    assertEq(areas(new Square(3), ...squares), 14)
+}
+
+test "a copied spread leaves nothing behind" {
+    let before = %{ (int)grav_str_live() %} as int
+    for (round in 0..200) {
+        let parts: Array<string> = []
+        for (i in 0..40) { parts.push("p${round}-${i}") }
+        show("x${round}", ...parts)
+        try { refuse("y${round}", ...parts) } catch (e: StateError) { assertEq(e.message(), "41 parts") }
+    }
+    assertEq(%{ (int)grav_str_live() %} as int, before)
+}
+
+test "size and isEmpty of a variadic parameter" {
+    assertEq(sizes(), "0 true")
+    assertEq(sizes(1, 2), "2 false")
+}
+fn sizes(...xs: int) -> string { return "${xs.size()} ${xs.isEmpty()}" }
+
+// A class with an `add` method is not a collection a [...] literal can build.
+class Money {
+    public cents: int
+    constructor(cents: int) { self.cents = cents }
+    fn add(n: int) -> Money { return new Money(self.cents + n) }
+    static fn least(all: Array<Money>) -> string { return "list ${all.size()}" }
+    static fn least(...all: Money) -> string { return "args ${all.size()}" }
+}
+// One that is, beside an Array of them: the elements tell.
+class Bag {
+    public n: int = 0
+    constructor() {}
+    fn add(x: int) { self.n += x }
+}
+class Bags {
+    static fn put(all: Array<Bag>) -> string { return "list ${all.size()}" }
+    static fn put(...all: Bag) -> string { return "args ${all.size()}" }
+    static fn make(name: string, can: Array<string> = ["*"], at: long = 0) -> string { return name + str(can.size()) + str(at) }
+    static fn make(name: string, can: string, ..._more: string) -> string { return name + can }
+}
+fn anyOf(xs: Array<any>) -> string { return "list ${xs.size()}" }
+fn anyOf(...xs: any) -> string { return "args ${xs.size()}" }
+
+test "a list literal among overloads" {
+    let m = new Money(1)
+    assertEq(Money.least([m, m]), "list 2")
+    assertEq(Money.least(m, m), "args 2")
+    let b = new Bag()
+    assertEq(Bags.put([b, b]), "list 2")
+    assertEq(Bags.put([1, 2]), "args 1")
+    let yes = b.n == 0
+    assertEq(anyOf(yes ? [1] : [2, 3]), "list 1")
+    assertEq(anyOf([1, "a"]), "list 2")
+    assertEq(anyOf(null as any), "args 1")
+}
+
+test "a list literal as a default value" {
+    assertEq(Bags.make("x"), "x10")
+    assertEq(Bags.make("x", ["a", "b"]), "x20")
+    assertEq(Bags.make("x", "a", "b"), "xa")
+    assertEq(Bags.make("x", at: 5), "x15")
+}
+
+class Checks {
+    constructor() {}
+    fn names<T>(_xs: Array<string>) -> string { return "list" }
+    fn names<T>(...xs: string) -> string { return "args ${xs.size()}" }
+    fn one<T>(_x: T) -> string { return "one" }
+    fn one<T>(...xs: T) -> string { return "many ${xs.size()}" }
+}
+fn names<T>(xs: Array<string>) -> string { return "list" }
+fn names<T>(...xs: string) -> string { return "args ${xs.size()}" }
+
+test "generic overloads" {
+    let c = new Checks()
+    assertEq(c.names::<int>("a", "b"), "args 2")
+    assertEq(c.names::<int>(["a"]), "list")
+    assertEq(c.one(1), "one")
+    assertEq(c.one("a", "b"), "many 2")
+    let xs = [1, 2]
+    assertEq(c.one(0, ...xs), "many 3")
+    assertEq(names::<int>("a", "b"), "args 2")
+    assertEq(names::<int>(["a"]), "list")
+}
+
+type Names = Array<string>
+interface Greeter {
+    fn greet(name: string, extras: Array<string> = null) -> string { return "list" }
+    fn greet(name: string, n: int) -> string { return "int" }
+    fn greet(name: string, ...rest: string) -> string { return "args ${rest.size()}" }
+    fn all(names: Names) -> string { return "names" }
+    fn all(n: int) -> string { return "n" }
+    fn must(x: int) -> string
+    fn must(...xs: int) -> string
+}
+class Plain implements Greeter {
+    constructor() {}
+    fn must(x: int) -> string { return "one" }
+    fn must(...xs: int) -> string { return "many ${xs.size()}" }
+}
+class Own implements Greeter {             // its own greet(name, n) and all(names); the rest are the interface's
+    constructor() {}
+    fn greet(name: string, n: int) -> string { return "own int" }
+    fn all(names: Array<string>) -> string { return "own names" }
+    fn must(x: int) -> string { return "own one" }
+    fn must(...xs: int) -> string { return "own many ${xs.size()}" }
+}
+class Sub extends Plain {
+    constructor() {}
+    fn must(...xs: int) -> string { return "sub ${xs.size()}" }
+}
+fn greetAll(g: Greeter) -> string {
+    let said: Array<string> = [g.greet("x"), g.greet("x", 1), g.greet("x", "a", "b"), g.greet("x", ["a"]), g.all(["a"]), g.all(1), g.must(1),
+            g.must(1, 2)]
+    return said.join("|")
+}
+
+test "an interface's overloads" {
+    assertEq(greetAll(new Plain()), "list|int|args 2|list|names|n|one|many 2")
+    assertEq(greetAll(new Own()), "list|own int|args 2|list|own names|n|own one|own many 2")
+    assertEq(greetAll(new Sub()), "list|int|args 2|list|names|n|one|sub 2")
+    assertEq(new Plain().greet("x", 1), "int")
+}

@@ -1,0 +1,17 @@
+gravc: tests/warnings/defer_throw.grav:25:9: warning: `defer self.m.unlock()` does not run when an exception leaves the block, which `check(...)` after it can cause [defer-on-throw]
+            defer self.m.unlock()
+            ^
+    help: put what follows in `try { ... } finally { self.m.unlock() }` instead of the `defer`
+gravc: tests/warnings/defer_throw.grav:49:5: warning: `defer c.close()` does not run when an exception leaves the block, which `send(...)` after it can cause [defer-on-throw]
+        defer c.close()
+        ^
+    help: put what follows in `try { ... } finally { c.close() }` instead of the `defer`
+gravc: tests/warnings/defer_throw.grav:54:5: warning: `defer m.unlock()` does not run when an exception leaves the block, which `f(...)` after it can cause [defer-on-throw]
+        defer m.unlock()
+        ^
+    help: put what follows in `try { ... } finally { m.unlock() }` instead of the `defer`
+gravc: tests/warnings/defer_throw.grav:59:5: warning: `defer m.unlock()` does not run when an exception leaves the block, which the `throw` after it can cause [defer-on-throw]
+        defer { m.unlock() }
+        ^
+    help: put what follows in `try { ... } finally { m.unlock() }` instead of the `defer`
+gravc: ok (4 warning(s))

@@ -1,0 +1,4 @@
+gravc: tests/warnings/null_list.grav:18:19: warning: this null is taken for the whole list (Array<any>), not as one argument of the variadic method 'Db.query': write `null as Array<any>` or `null as any` to say which
+        db.query("a", null)
+                      ^
+gravc: ok (1 warning(s))

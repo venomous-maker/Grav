@@ -1,0 +1,8 @@
+// With an argument it parses, as two comparisons.
+import "std"
+
+class User { constructor() {} }
+
+fn main() {
+    print(setOf<User>(1))
+}

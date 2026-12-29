@@ -106,6 +106,19 @@ run_bench() {
     echo "ok   $f (bench)"; res pass
   else echo "FAIL (bench)   $f"; sed 's/^/    /' "$out" | head -10; res fail; fi
 }
+# A test program kept with --emit bin takes `--filter` itself, as `grav test` does.
+run_kept_filter() {
+  printf 'test "alpha" { assert(true) }\ntest "beta" { assert(true) }\n' >"$J/kept.grav"
+  local one="running 2 tests
+  ok    beta
+result: 1 passed, 0 failed, 1 filtered out"
+  if "$GRAV" test "$J/kept.grav" --emit bin -o "$J/kept" >"$J/err" 2>&1 &&
+     [ "$("$J/kept" --filter bet 2>&1)" = "$one" ] && [ "$("$J/kept" --filter=bet 2>&1)" = "$one" ] &&
+     [ "$(GRAV_TEST_FILTER=alpha "$J/kept" --filter bet 2>&1)" = "$one" ] &&
+     "$J/kept" | grep -q "2 passed" && ! "$J/kept" --filter >/dev/null 2>&1; then
+    echo "ok   --filter on a kept test program"; res pass
+  else echo "FAIL (filter)  a kept test program ignores --filter"; sed 's/^/    /' "$J/err"; res fail; fi
+}
 # `grav fmt` on tests/fmt/*.in: golden-checked, and formatting its result changes nothing.
 run_fmt() {
   local f="$1" name; name="fmt_$(basename "$f" .in)"; local gold="tests/expected/$name.out"
@@ -292,6 +305,7 @@ for f in tests/fmt/*.in; do spawn run_fmt "$f"; done
 for f in tests/lintfix/*.in; do spawn run_lintfix "$f"; done
 for p in examples/apps/bank_server; do spawn run_project "$p"; done
 spawn run_cache
+spawn run_kept_filter
 spawn run_safety
 spawn run_entry
 spawn run_quick

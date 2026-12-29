@@ -1,0 +1,47 @@
+// Overloads that cannot be told apart, and what cannot go into a variadic parameter.
+import "std"
+
+class Twice {
+    constructor(...a: int) {}
+    constructor(...b: int) {}
+    fn f(...a: int) {}
+    fn f(...b: int) {}
+}
+fn free(...a: int) {}
+fn free(...b: int) {}
+interface Same {
+    fn a(x: int)
+    fn a(y: int)
+}
+class Base { fn on(x: int) { print(x) } }
+class Wrong extends Base { fn on(...xs: int) { print(xs.size()) } }          // no on(x: int) of its own beside it
+class Right extends Base {
+    fn on(x: int) { print(x) }
+    fn on(...xs: int) { print(xs.size()) }
+}
+
+fn near(...xs: long) { print(xs.size()) }
+fn near(...xs: float) { print(xs.size()) }
+fn sets(xs: Array<int>) { print(xs.size()) }
+fn sets(xs: HashSet<int>) { print(xs.size()) }
+fn words(...xs: string) { print(xs.size()) }
+fn list(xs: Array<string>) { print(xs.size()) }
+fn anyOf(xs: Array<any>) { print(xs.size()) }
+fn anyOf(...xs: any) { print(xs.size()) }
+
+fn pass(...xs: string) {
+    list(xs)
+    xs.push("a")
+    print(xs.count)
+}
+
+fn main() {
+    near(1)
+    sets([1, 2])
+    let numbers = [1, 2]
+    words("a", ...numbers)
+    words(1, ...numbers)
+    anyOf(numbers)
+    pass("a")
+    new Right().on(1)
+}

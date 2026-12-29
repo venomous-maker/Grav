@@ -1,0 +1,24 @@
+// A lone null that fits both a list and the variadic overload beside it.
+import "std"
+
+class Item { constructor() {} }
+class Db {
+    constructor() {}
+    fn query(sql: string, args: Array<any>) { print(sql + (args == null ? " no list" : " list")) }
+    fn query(sql: string, ...args: any) { print(sql + " ${args.size()}") }
+    fn put(items: Array<Item>) { print(items == null) }
+    fn put(...items: Item) { print(items.size()) }
+    fn put(item: Item) { print(item == null) }
+    fn text(xs: Array<string>) { print(xs == null) }
+    fn text(...xs: string) { print(xs.size()) }
+}
+
+fn main() {
+    let db = new Db()
+    db.query("a", null)
+    // fine: it says which; a string is never null, so only the list fits; several arguments
+    db.query("b", null as Array<any>)
+    db.query("c", null as any)
+    db.query("d", null, 1)
+    db.text(null)
+}

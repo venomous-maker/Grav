@@ -1,0 +1,14 @@
+running 12 tests
+  ok    an overload without the variadic parameter takes what it fits
+  ok    a default value beats a variadic parameter with nothing to collect
+  ok    variadic overloads keep apart in subclasses
+  ok    of two variadic ones, the one with more parameters of its own
+  ok    arguments before a spread
+  ok    a spread whose elements are converted
+  ok    a copied spread leaves nothing behind
+  ok    size and isEmpty of a variadic parameter
+  ok    a list literal among overloads
+  ok    a list literal as a default value
+  ok    generic overloads
+  ok    an interface's overloads
+result: 12 passed, 0 failed
