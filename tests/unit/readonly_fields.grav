@@ -1,0 +1,335 @@
+// Values read from readonly fields, and the names a destructuring binds, are
+// passed to calls without a reference of their own when their holder keeps them
+// alive. Each test here either checks that such a value is what it should be, or
+// sets up one of the ways a readonly field's object can go away during a call
+// (where it must be held); run it with --sanitize to see a use-after-free.
+import "std"
+
+fn long(s: string) -> string { return Str.repeat(s, 20) }       // a counted string, freed with its last reference
+
+class Item {
+    static live: int = 0
+    public name: string
+    constructor(name: string) { self.name = long(name); Item.live += 1 }
+    destructor() { Item.live -= 1 }
+}
+
+// Calls `f` from a method that then goes on using its own fields.
+class Runner {
+    public log: Array<string>
+    constructor() { self.log = new Array<string>() }
+    public fn run(f: fn()) -> int {
+        self.log.push(long("before"))
+        f()
+        self.log.push(long("after"))
+        return self.log.length()
+    }
+}
+
+class Owner {
+    private readonly runner: Runner
+    public readonly items: HashMap<string, Item>
+    public readonly label: string
+    private readonly show: fn(string) -> string
+    constructor(label: string) {
+        self.runner = new Runner()
+        self.items = new HashMap<string, Item>()
+        self.label = long(label)
+        let tag = long("#")
+        self.show = fn(s) => tag + s
+    }
+    public fn run(f: fn()) -> int { return self.runner.run(f) }
+    public fn put(name: string) { self.items.put(name, new Item(name)) }
+    public fn labelled(f: fn(string, string) -> string) -> string { return f(self.label, self.show(self.label)) }
+    public fn runnerOf() -> Runner { return self.runner }
+}
+
+test "calls through readonly fields" {
+    let o = new Owner("x")
+    for (i in 0..100) { o.put("k${i % 10}") }
+    assertEq(o.items.size(), 10)
+    assertEq(Item.live, 10)
+    assertEq(o.run(fn() { o.put("more") }), 2)
+    assertEq(o.items.size(), 11)
+    assertEq(o.labelled(fn(a, b) => a + b), long("x") + long("#") + long("x"))
+}
+
+test "what a readonly field held outlives its object when kept" {
+    let r: Runner = null
+    if (true) { let o = new Owner("gone"); r = o.runnerOf() }
+    assertEq(r.run(fn() { }), 2)
+}
+
+// The only reference to the object is a global (or a field, or an element) that
+// the call clears: the caller holds the object, and the object its fields.
+class Globals { static owner: Owner = null }
+class Slot { public o: Owner = null }
+
+test "the object's last reference is dropped during the call" {
+    Globals.owner = new Owner("global")
+    assertEq(Globals.owner.run(fn() { Globals.owner = null }), 2)
+    assert(Globals.owner == null)
+    let s = new Slot()
+    s.o = new Owner("field")
+    assertEq(s.o.run(fn() { s.o = null }), 2)
+    let xs: Array<Owner> = [new Owner("element")]
+    assertEq(xs[0].run(fn() { xs.clear() }), 2)
+    let local = new Owner("local")
+    assertEq(local.run(fn() { local = null }), 2)
+    assertEq(new Owner("temporary").run(fn() { }), 2)
+}
+
+test "the last reference is dropped while a readonly string is an argument" {
+    Globals.owner = new Owner("y")
+    let got = Globals.owner.labelled(fn(a, b) { Globals.owner = null; return a + b })
+    assertEq(got, long("y") + long("#") + long("y"))
+}
+
+// free() empties an object that others still hold, readonly fields included.
+class Freed {
+    private readonly runner: Runner = new Runner()
+    public fn run(f: fn()) -> int { return self.runner.run(f) }
+}
+class FreedBase {
+    private readonly runner: Runner = new Runner()
+    public fn run(f: fn()) -> int { return self.runner.run(f) }
+}
+class FreedChild extends FreedBase { }
+class FreedParent { }
+class FreedUnder extends FreedParent {
+    private readonly runner: Runner = new Runner()
+    public fn run(f: fn()) -> int { return self.runner.run(f) }
+}
+
+test "free() of the object during the call" {
+    let a = new Freed()
+    assertEq(a.run(fn() { free(a) }), 2)
+    let b = new FreedChild()
+    assertEq(b.run(fn() { free(b) }), 2)
+    let c = new FreedUnder()
+    let up: FreedParent = c
+    assertEq(c.run(fn() { free(up) }), 2)
+}
+
+// A constructor may store into the readonly fields of another object of its class.
+class Swapped {
+    private readonly runner: Runner
+    constructor() { self.runner = new Runner() }
+    constructor(other: Swapped) { self.runner = new Runner(); other.runner = new Runner() }
+    public fn run(f: fn()) -> int { return self.runner.run(f) }
+}
+
+test "another object's constructor replaces the field during the call" {
+    let a = new Swapped()
+    assertEq(a.run(fn() { new Swapped(a) }), 2)
+}
+
+// Reflection stores into readonly fields.
+class Reflected {
+    public readonly runner: Runner = new Runner()
+    public fn run(f: fn()) -> int { return self.runner.run(f) }
+}
+
+test "reflection replaces the field during the call" {
+    let a = new Reflected()
+    let f = reflect(Reflected).field("runner")
+    assertEq(a.run(fn() { f.set(a, new Runner()) }), 2)
+}
+
+// So does inline C.
+class InC {
+    private readonly runner: Runner = new Runner()
+    public fn run(f: fn()) -> int { return self.runner.run(f) }
+    public fn swap(r: Runner) {
+        let old = %{ self->runner %} as Runner
+        %{ self->runner = grav_retain(r); %}
+        __release(old)
+    }
+}
+
+test "inline C replaces the field during the call" {
+    let a = new InC()
+    assertEq(a.run(fn() { a.swap(new Runner()) }), 2)
+}
+
+// A struct in a readonly field can change inside: not held.
+struct Holder {
+    r: Runner
+    n: int
+}
+class WithStruct {
+    public readonly h: Holder
+    constructor() { self.h = Holder { r: new Runner(), n: 1 } }
+    public fn run(f: fn()) -> int { return self.h.r.run(f) }
+}
+
+test "a struct inside a readonly field" {
+    let w = new WithStruct()
+    assertEq(w.run(fn() { }), 2)
+}
+
+// Chains, inheritance and a base's private field.
+class Inner { public readonly runner: Runner = new Runner() }
+class Outer {
+    protected readonly inner: Inner = new Inner()
+    public fn run(f: fn()) -> int { return self.inner.runner.run(f) }
+}
+class OuterChild extends Outer {
+    public fn again(f: fn()) -> int { return self.run(f) + self.inner.runner.run(f) }
+}
+
+test "chains of readonly fields" {
+    let slot: OuterChild = new OuterChild()
+    assertEq(slot.again(fn() { slot = null }), 6)
+}
+
+test "an exception through a call on a readonly field" {
+    Globals.owner = new Owner("thrown")
+    let caught = false
+    try { Globals.owner.run(fn() { Globals.owner = null; throw new StateError("x") }) } catch (e: StateError) { caught = true }
+    assert(caught)
+}
+
+// ── destructured names ──────────────────────────────────────────────────────
+
+fn items(n: int) -> HashMap<string, Item> {
+    let m = new HashMap<string, Item>()
+    for (i in 0..n) { m.put(long("k${i}"), new Item("v${i}")) }
+    return m
+}
+
+test "for ((k, v) in map): the map changes under the names" {
+    let m = items(20)
+    let seen = 0
+    for ((k, v) in m) {
+        let name = v.name
+        m.put(k, new Item("other"))                          // drops v's other reference
+        assertEq(v.name, name)
+        assertEq(k.length % 20, 0)
+        seen += 1
+    }
+    assertEq(seen, 20)
+    for ((k, v) in m) { m.clear(); assert(k.length > 0 && v.name.length == 100); break }
+    assertEq(m.size(), 0)
+}
+
+test "for ((k, v) in map): the names are stored into" {
+    let m = items(5)
+    let total = 0
+    for ((k, v) in m) {
+        k = k + "!"
+        k += "?"
+        v = new Item("mine")
+        total += k.length + v.name.length
+    }
+    assertEq(total, 5 * (40 + 2 + 80))
+    assertEq(m.size(), 5)
+    for ((k, v) in m) { assert(Str.endsWith(v.name, k[k.length - 1..]) ) }
+}
+
+test "for ((k, v) in map): the names outlive the loop" {
+    let m = items(5)
+    let ks = new Array<string>()
+    let fs = new Array<fn() -> string>()
+    let last: Item = null
+    for ((k, v) in m) { ks.push(k); fs.push(fn() => k + v.name); last = v }
+    m.clear()
+    assertEq(ks.length(), 5)
+    for (i in 0..5) { assertEq(fs[i]().length, ks[i].length + 40) }
+    assertEq(last.name.length, 40)
+}
+
+fn firstKey(m: HashMap<string, Item>) -> string { for ((k, _) in m) { return k } return "" }
+fn firstItem(m: HashMap<string, Item>) -> Item { for ((_, v) in m) { return v } return null }
+// (an outer name the loop's hides: what is returned is the inner one)
+fn hidden(m: HashMap<string, Item>) -> Item {
+    let v = new Item("outer")
+    if (v.name == "") { return v }
+    for ((_, v) in m) { return v }
+    return null
+}
+fn parts(p: Pair<string, Item>) -> Item { let (_, b) = p; return b }
+
+test "destructured names returned" {
+    let m = items(3)
+    let k = firstKey(m)
+    let a = firstItem(m)
+    let b = hidden(m)
+    let c = parts(new Pair<string, Item>("p", new Item("c")))
+    m.clear()
+    assertEq(k.length, 40)
+    assertEq(a.name.length, 40)
+    assertEq(b.name, a.name)
+    assertEq(c.name, long("c"))
+}
+
+test "destructured names, exceptions and defer" {
+    let m = items(4)
+    let n = 0
+    for ((k, v) in m) {
+        try {
+            defer { n += v.name.length }
+            if (k.length > 0) { m.clear(); throw new StateError(k) }
+        } catch (e: StateError) { assertEq(e.message(), k) }
+        break
+    }
+    let caught = ""
+    try { for ((k, v) in items(3)) { throw new StateError(k + v.name) } } catch (e: StateError) { caught = e.message() }
+    assertEq(caught.length, 80)
+}
+
+test "every kind of map gives the same entries both ways" {
+    let h = new HashMap<string, int>()
+    let m = new Map<string, int>()
+    let s = new SortedMap<string, int>(fn(a, b) => Str.compare(a, b))
+    let seed = 7 as long
+    let next = fn(n: int) -> int { seed = (seed * 1103515245 + 12345) % 2147483648; return ((seed / 65536) % (n as long)) as int }
+    for (i in 0..500) {
+        let k = "k${next(300)}"
+        if (next(4) == 0) { h.remove(k); m.remove(k); s.remove(k) } else { h.put(k, i); m.put(k, i); s.put(k, i) }
+        if (i % 25 != 0) { continue }
+        let a = new Array<string>()
+        let b = new Array<string>()
+        for ((k, v) in h) { a.push("${k}=${v}") }
+        h.forEach(fn(k, v) { b.push("${k}=${v}") })
+        assertEq(a.join(","), b.join(","))
+        a.clear(); b.clear()
+        for ((k, v) in m) { a.push("${k}=${v}") }
+        m.forEach(fn(k, v) { b.push("${k}=${v}") })
+        assertEq(a.join(","), b.join(","))
+        a.clear(); b.clear()
+        for ((k, v) in s) { a.push("${k}=${v}") }
+        s.forEach(fn(k, v) { b.push("${k}=${v}") })
+        assertEq(a.join(","), b.join(","))
+        assertEq(a.length(), h.size())
+    }
+    let it = h.iterator()
+    let n = 0
+    while (it.hasNext()) { it.next(); n += 1 }
+    assertEq(n, h.size())
+    let ended = false
+    try { it.next() } catch (e: StateError) { ended = e.message() == "HashMap iterator: no more entries" }
+    assert(ended)
+}
+
+test "nothing is left alive" {
+    Globals.owner = null
+    GC.collect()
+    assertEq(Item.live, 0)
+}
+
+test "threads calling through one readonly field" {
+    let o = new Owner("threads")
+    for (i in 0..50) { o.put("k${i}") }
+    let hits = new AtomicInt(0)
+    let ts = new Array<Thread>()
+    for (t in 0..4) {
+        ts.push(Thread.spawn(fn() {
+            for (i in 0..500) {
+                if (o.items.containsKey("k${i % 50}") && o.labelled(fn(a, b) => b).length == 160) { hits.add(1) }
+            }
+        }))
+    }
+    for (t in ts) { t.join() }
+    assertEq(hits.get(), 2000)
+}
