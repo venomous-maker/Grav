@@ -43,8 +43,10 @@ struct Expr {
     // a chain, and working it out again each time took time with the square of its length.
     // As the last argument of a call, `...xs`: its elements are copied for the call (some
     // arguments go before them, or they are converted), not passed where they lie.
-    bool copiedSpread = false;
-    mutable signed char hiddenKnown = -1, mayCallKnown = -1, mayThrowKnown = -1, readsMutableKnown = -1;
+    // (sharing a byte with the next one: there is an Expr for every node of the program)
+    bool copiedSpread : 1 = false;
+    mutable signed char hiddenKnown : 2 = -1;
+    mutable signed char mayCallKnown = -1, mayThrowKnown = -1, readsMutableKnown = -1;
     virtual ~Expr() = default;
 };
 using ExprPtr = std::unique_ptr<Expr>;
