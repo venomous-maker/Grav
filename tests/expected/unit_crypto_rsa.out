@@ -1,0 +1,8 @@
+running 6 tests
+  ok    decrypts what openssl pkeyutl encrypted, with each padding
+  ok    openssl pkeyutl decrypts what encrypt made
+  ok    a certificate's public key, from PEM and from DER
+  ok    what is not a certificate is a ValueError
+  ok    messages from nothing to the longest that fits, and not one byte more
+  ok    altered data, another padding or key, and keys that cannot
+result: 6 passed, 0 failed
