@@ -30,6 +30,9 @@ Packages state the compiler versions they need in `grav.toml`
 
 ### Fixed
 
+- `grav fmt` spaced the type arguments of an extension method on a generic receiver
+  as comparisons: `fn Array<T>.groupBy<T, K>(key: ...)` became `groupBy<T, K > (key:`,
+  and the code after it went wrong too.
 - `grav fmt` indented a chain's next `.` line from the last line of the previous
   link's wrapped arguments. Each step of a long chain went further right.
 
