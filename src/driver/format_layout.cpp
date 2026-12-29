@@ -441,9 +441,9 @@ bool declBody(const std::vector<Tok> &t, const std::vector<Role> &r, const std::
 // For one break, the last place that keeps the first part within the width wins
 // (when none does, the first place).
 std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role> &r, size_t from, size_t to,
-                               int width) {
+                               int width, bool inBracket, bool &block) {
     // kind: 0 operator (`prec` its level), 1 comma, 2 bracket, 3 statement, 4 chain,
-    // 5 ternary; `close`: the column a bracket's closing one ends at (past the line:
+    // 5 ternary, 6 a map literal opened out (an entry per line); `close`: the column a bracket's closing one ends at (past the line:
     // not closed on it); `first`: the width of a bracket's first part
     struct Place { size_t at; int depth; int end; int kind; int prec = 0; int close = 1 << 30; int first = 0; };
     std::vector<Place> places;
@@ -456,6 +456,18 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
     auto startAt = [&](size_t i) { return endAt(i) - static_cast<int>(t[i].text.size()); };
     const int indent = static_cast<int>(t[from].ws.size());
     size_t genericEnd = 0; // inside type arguments `<...>` up to here: no place
+    // (a `,` outside this line's brackets but before a bracket it closes is inside an
+    // earlier line's: a place, like any comma in brackets)
+    size_t lastUnmatched = from;
+    {
+        int d = 0;
+        for (size_t i = from; i < to; ++i) {
+            if (t[i].k != K::Punct) continue;
+            const std::string &x = t[i].text;
+            if (x == "(" || x == "[" || x == "{") ++d;
+            else if (x == ")" || x == "]" || x == "}") { if (d > 0) --d; else lastUnmatched = i; }
+        }
+    }
     for (size_t i = from; i < to; ++i) {
         if (t[i].k != K::Punct) continue;
         if (i < genericEnd) continue;
@@ -483,14 +495,29 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         else if ((x == "." || x == "?.") && !inBlock && i > from && i + 2 < to && t[i + 1].k == K::Word &&
                  is(&t[i + 2], "(") && (is(&t[i - 1], ")") || is(&t[i - 1], "]")))
             places.push_back({i - 1, depth, endAt(i - 1), 4});               // (before a chain's `.`)
-        else if (x == "," && depth > 0 && !inBlock) places.push_back({i, depth, col, 1});
+        else if (x == "," && (depth > 0 || inBracket || i < lastUnmatched) && !inBlock)
+            places.push_back({i, depth, col, 1});
         else if (x == ";" && depth == 0) places.push_back({i, 0, col, 3});  // statements on one line
         if (x == "(" || x == "[") {
             bool empty = i + 1 < to && t[i + 1].k == K::Punct && (t[i + 1].text == ")" || t[i + 1].text == "]");
-            openPlace.push_back(empty || i + 1 >= to ? -1 : static_cast<long>(places.size()));
+            // (nor between a `(` and the `[` or map literal it holds: `f({` opens out the literal)
+            bool hug = i + 1 < to && (is(&t[i + 1], "[") || (is(&t[i + 1], "{") && r[i + 1] == Role::Literal));
+            openPlace.push_back(empty || hug || i + 1 >= to ? -1 : static_cast<long>(places.size()));
             if (openPlace.back() >= 0) places.push_back({i, depth + 1, col, 2});
             open.push_back(x[0]);
-        } else if (x == "{") { open.push_back('{'); openPlace.push_back(-1); }
+        } else if (x == "{") {
+            bool literal = r[i] == Role::Literal && i + 1 < to && !is(&t[i + 1], "}");
+            for (size_t k = i + 1, d = 0; literal && k < to; ++k) {    // (a `{ a; b }` block is no map)
+                if (t[k].k != K::Punct) continue;
+                const std::string &y = t[k].text;
+                if (y == "(" || y == "[" || y == "{") ++d;
+                else if (y == ")" || y == "]" || y == "}") { if (d == 0) break; --d; }
+                else if (y == ";" && d == 0) literal = false;
+            }
+            openPlace.push_back(literal ? static_cast<long>(places.size()) : -1);
+            if (literal) places.push_back({i, depth + 1, col, 6});
+            open.push_back('{');
+        }
         else if ((x == ")" || x == "]" || x == "}") && !open.empty()) {
             if (openPlace.back() >= 0) places[static_cast<size_t>(openPlace.back())].close = col;
             open.pop_back();
@@ -552,7 +579,7 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
                 if (depth < pickDepth || (depth == pickDepth && o < pick)) { pick = o; pickDepth = depth; }
             }
         }
-        if (pick != std::string::npos) return {pick};
+        if (pick != std::string::npos) { block = true; return {pick}; }
     }
     if (places.empty()) return {};
     auto lastFitting = [&](const std::vector<Place> &at) -> std::vector<size_t> {
@@ -563,14 +590,20 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
     std::vector<Place> at;
     for (const auto &p : places) if (p.kind == 3) at.push_back(p);
     if (!at.empty()) return lastFitting(at);
-    int best = 1 << 30;
-    for (const auto &p : places) best = std::min(best, p.depth);
+    // (the outermost depth first; a depth where only an operator break that does not
+    // help is left gives way to the next one in)
+    int best = 1 << 30, outermost = 1 << 30;
+    for (const auto &p : places) outermost = std::min(outermost, p.depth);
+    best = outermost;
     auto ofKind = [&](int kind) {
         std::vector<Place> v;
         for (const auto &p : places) if (p.depth == best && p.kind == kind) v.push_back(p);
         return v;
     };
-    auto operators = [&]() -> std::vector<size_t> {
+    // (an operator break that leaves the first part too long does not help: a chain,
+    // a map literal or a bracket goes first, and the operator only when none is there)
+    bool anyOperatorFits = false;
+    auto operators = [&](bool onlyFitting) -> std::vector<size_t> {
         std::vector<Place> ternary = ofKind(5), ops = ofKind(0);
         if (!ternary.empty()) {                                        // the loosest: its `?` and `:` both
             std::vector<size_t> v;
@@ -582,7 +615,36 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
         for (const auto &p : ops) loosest = std::min(loosest, p.prec);
         std::vector<Place> v;
         for (const auto &p : ops) if (p.prec == loosest) v.push_back(p);
+        if (onlyFitting) {
+            // (nor one that leaves a scrap on the next line: `... ==` then `0) {`)
+            const int lineEnd = endAt(to - 1);
+            std::vector<Place> worth;
+            for (const auto &p : v) if (lineEnd - p.end >= 12) worth.push_back(p);
+            v = worth;
+        }
+        for (const auto &p : v) if (p.end <= width) anyOperatorFits = true;
+        if (onlyFitting && !anyOperatorFits) return {};
+        if (v.empty()) return {};
         return lastFitting(v);
+    };
+    // A map literal opened out: after its `{`, after each of its own commas, and
+    // before its `}` (the one in the fewest brackets; the first of those)
+    auto literal = [&]() -> std::vector<size_t> {
+        std::vector<Place> lits = ofKind(6);
+        if (lits.empty()) return {};
+        size_t o = lits.front().at;
+        std::vector<size_t> v = {o};
+        int d = 0;
+        for (size_t k = o + 1; k < to; ++k) {
+            if (t[k].k != K::Punct) continue;
+            const std::string &x = t[k].text;
+            if (x == "(" || x == "[" || x == "{") ++d;
+            else if (x == ")" || x == "]" || x == "}") {
+                if (d == 0) { if (k > o + 1) v.push_back(k - 1); break; }
+                --d;
+            } else if (x == "," && d == 0 && k + 1 < to) v.push_back(k);
+        }
+        return v;
     };
     auto chain = [&]() -> std::vector<size_t> {
         std::vector<size_t> v;
@@ -591,28 +653,73 @@ std::vector<size_t> wrapPoints(const std::vector<Tok> &t, const std::vector<Role
     };
     // (inside brackets, the commas first; then, as outside, the loosest operator
     // before a chain, which binds tighter than any operator)
-    if (best > 0) {
-        std::vector<Place> commas = ofKind(1);
-        if (!commas.empty()) return lastFitting(commas);
+    std::vector<int> depths;
+    for (const auto &p : places) depths.push_back(p.depth);
+    std::sort(depths.begin(), depths.end());
+    depths.erase(std::unique(depths.begin(), depths.end()), depths.end());
+    // (deeper in, only a chain or a map literal: breaking an inner call's arguments
+    // or an operator in brackets, `f(a +\n b)`, would read worse than the outer
+    // operator that does not fit)
+    for (int d : depths) {
+        best = d;
+        bool outer = d == outermost;
+        if (outer) {
+            std::vector<Place> commas = ofKind(1);
+            if (!commas.empty()) return lastFitting(commas);
+        }
+        std::vector<size_t> pick = outer ? operators(true) : std::vector<size_t>{};
+        if (pick.empty()) pick = chain();
+        if (pick.empty()) pick = literal();
+        if (!pick.empty()) return pick;
+        if (outer) {
+            if (!ofKind(0).empty() || !ofKind(5).empty()) continue;   // (the operator, if nothing deeper)
+            std::vector<Place> brackets = ofKind(2);
+            if (!brackets.empty()) return lastFitting(brackets);
+        }
     }
-    std::vector<size_t> pick = operators();
-    if (pick.empty()) pick = chain();
-    if (!pick.empty()) return pick;
+    best = outermost;
+    std::vector<size_t> ops = operators(false);
+    if (!ops.empty()) return ops;
     std::vector<Place> brackets = ofKind(2);
     return brackets.empty() ? std::vector<size_t>{} : lastFitting(brackets);
 }
 
 } // namespace
 
-std::string wrapLongLines(const std::string &src, int width, bool &changed) {
+std::string wrapLongLines(const std::string &src, int width, bool &changed, bool *opened) {
     changed = false;
+    bool block = false;
+    if (opened) *opened = false;
+    {
+        // (most rounds find every line within the width: that costs one look at
+        // each line's length, not a lexing of the file; a tab counts four, as lex has it)
+        bool longLine = false;
+        size_t col = 0;
+        for (char c : src) {
+            if (c == '\n') { col = 0; continue; }
+            col += c == '\t' ? 4 : 1;
+            if (col > static_cast<size_t>(width)) { longLine = true; break; }
+        }
+        if (!longLine) return src;
+    }
     std::vector<Tok> t = lex(src);
     std::vector<Role> r = roles(t);
+    std::vector<size_t> m = partners(t);
+    for (size_t k = 0; k < t.size(); ++k)
+        if (r[k] == Role::Literal && m[k] != std::string::npos) r[m[k]] = Role::Literal;
     std::string out;
+    std::vector<size_t> stack; // the brackets open at each line's start
     size_t i = 0;
     while (i < t.size()) {
         size_t end = i;
         while (end < t.size() && t[end].k != K::Newline) ++end;
+        bool inBracket = !stack.empty() && (t[stack.back()].text != "{" || r[stack.back()] == Role::Literal);
+        for (size_t k = i; k < end; ++k) {
+            if (t[k].k != K::Punct) continue;
+            const std::string &x = t[k].text;
+            if (x == "(" || x == "[" || x == "{") stack.push_back(k);
+            else if ((x == ")" || x == "]" || x == "}") && !stack.empty()) stack.pop_back();
+        }
         int len = 0;
         bool atomic = false; // a token spanning lines, or one that keeps a line as written
         for (size_t k = i; k < end; ++k) {
@@ -625,7 +732,7 @@ std::string wrapLongLines(const std::string &src, int width, bool &changed) {
         // line (a declaration's doc, an `allow(...)`, why a `catch` is empty),
         // and a break would part it from what it explains.
         if (end > i + 1 && t[end - 1].k == K::Comment && t[end - 1].text.rfind("//", 0) == 0) skip = true;
-        std::vector<size_t> at = skip ? std::vector<size_t>{} : wrapPoints(t, r, i, end, width);
+        std::vector<size_t> at = skip ? std::vector<size_t>{} : wrapPoints(t, r, i, end, width, inBracket, block);
         std::set<size_t> breaks(at.begin(), at.end());
         for (size_t k = i; k < end; ++k) {
             out += (k == i || !breaks.count(k - 1)) ? t[k].ws : "";
@@ -634,6 +741,124 @@ std::string wrapLongLines(const std::string &src, int width, bool &changed) {
         }
         if (end < t.size()) out += "\n";
         i = end + 1;
+    }
+    if (opened) *opened = block && changed;
+    return out;
+}
+
+// Before anything else: the line breaks that only wrap a statement are taken out,
+// so the wrap lays it out afresh (and an earlier wrap, or one by hand, never
+// piles up into a staircase). A break is taken out when it stands
+//   - inside `( )`, `[ ]` or a map literal's `{ }`, unless that bracket is written
+//     open, its closing one on a line of its own: a list or table set out one item
+//     per line keeps its breaks after its commas (a map literal gets one after each);
+//   - in a statement, after one of the operators the wrap breaks at (`+`, `&&`,
+//     `??`, ...), or before a `.` call, `?`, `:`, `&&`, `||` or `??` that goes on
+//     with it.
+// It stays when a comment, a blank line or a preprocessor line is next to it, and
+// before the calls of a chain written one call per line.
+std::string reflowGrav(const std::string &src) {
+    std::vector<Tok> t = lex(src);
+    std::vector<Role> r = roles(t);
+    std::vector<size_t> m = partners(t);
+    const size_t n = t.size();
+    const size_t none = std::string::npos;
+    for (size_t i = 0; i < n; ++i)
+        if (r[i] == Role::Literal && m[i] != none) r[m[i]] = Role::Literal;
+    auto isNl = [&](size_t i) { return i < n && t[i].k == K::Newline; };
+    // A call of a chain: `.name(` after a `)` or `]` (line breaks between allowed).
+    auto prevCode = [&](size_t i) -> size_t {
+        while (i > 0) { --i; if (t[i].k != K::Newline) return i; }
+        return none;
+    };
+    auto callDot = [&](size_t i) {
+        if (i + 2 >= n || !(is(&t[i], ".") || is(&t[i], "?.")) || t[i + 1].k != K::Word || !is(&t[i + 2], "("))
+            return false;
+        size_t p = prevCode(i);
+        return p != none && (is(&t[p], ")") || is(&t[p], "]"));
+    };
+    // Chains: each call linked to the one before it; one written a call per line
+    // (two calls or more, each after a line break) keeps its breaks.
+    std::vector<size_t> up(n, none), headOf(n, none);
+    for (size_t i = 0; i < n; ++i) {
+        if (!callDot(i)) continue;
+        size_t p = prevCode(i), o = m[p];
+        if (o != none && o >= 2 && t[o - 1].k == K::Word && callDot(o - 2)) up[i] = o - 2;
+    }
+    std::vector<int> calls(n, 0), broken(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        if (!callDot(i)) continue;
+        size_t h = i;
+        while (up[h] != none) h = up[h];
+        headOf[i] = h;
+        ++calls[h];
+        if (isNl(i - 1)) ++broken[h];
+    }
+    auto vertical = [&](size_t i) { size_t h = headOf[i]; return h != none && calls[h] >= 2 && broken[h] == calls[h]; };
+    // A `{` the roles take for a value (after `:`, `(`, `=`, ...) is a map literal
+    // only when it is shaped like one: no `;` at its own depth, and each line break
+    // there after a `,` or its `{`, or before its `}`. A `case x: { ... }` block or
+    // an arm's is not, however its `{` reads.
+    std::vector<bool> isMap(n, false);
+    for (size_t o = 0; o < n; ++o) {
+        if (r[o] != Role::Literal || !is(&t[o], "{") || m[o] == none) continue;
+        bool map = true;
+        for (size_t k = o + 1; k < m[o] && map; ++k) {
+            if (t[k].k == K::Punct && (t[k].text == "(" || t[k].text == "[" || t[k].text == "{") && m[k] != none &&
+                m[k] < m[o]) { k = m[k]; continue; }
+            if (is(&t[k], ";")) map = false;
+            else if (t[k].k == K::Newline && !(is(&t[k - 1], ",") || k - 1 == o || k + 1 == m[o] ||
+                                               t[k - 1].k == K::Comment || t[k + 1].k == K::Comment ||
+                                               t[k + 1].k == K::Newline || t[k - 1].k == K::Newline))
+                map = false;
+        }
+        isMap[o] = map;
+    }
+    std::vector<bool> open(n, false); // a bracket written open: its closing one first on its line
+    for (size_t i = 0; i < n; ++i)
+        if (m[i] != none && m[i] > i && isNl(m[i] - 1)) open[i] = true;
+    static const std::set<std::string> joinAfter = {"??", "||", "&&", "|", "^", "==", "!=", "<=", ">=",
+                                                    "+", "-", "/", "%"};
+    std::vector<size_t> stack; // open brackets
+    std::string out;
+    bool joined = false; // the last line break was taken out
+    for (size_t i = 0; i < n; ++i) {
+        const Tok &x = t[i];
+        if (x.k == K::Newline) {
+            bool soft = false;
+            bool hardNext = i + 1 >= n || t[i + 1].k == K::Newline || t[i + 1].k == K::Comment ||
+                            t[i + 1].k == K::CBlock;
+            bool hardPrev = i == 0 || t[i - 1].k == K::Newline || t[i - 1].k == K::Comment || t[i - 1].k == K::CBlock;
+            if (!hardNext && !hardPrev && !(callDot(i + 1) && vertical(i + 1))) {
+                size_t in = stack.empty() ? none : stack.back();
+                bool valueBracket = in != none && (t[in].text != "{" || isMap[in]);
+                if (valueBracket) {
+                    bool keep = open[in] && (is(&t[i - 1], ",") || i - 1 == in || m[in] == i + 1);
+                    soft = !keep;
+                } else {
+                    const Tok &p = t[i - 1], &q = t[i + 1];
+                    soft = (r[i - 1] == Role::Binary && joinAfter.count(p.text)) || r[i - 1] == Role::Ternary ||
+                           r[i - 1] == Role::TernaryColon || callDot(i + 1) ||
+                           r[i + 1] == Role::Ternary || r[i + 1] == Role::TernaryColon ||
+                           (q.k == K::Punct && (q.text == "&&" || q.text == "||" || q.text == "??"));
+                }
+            }
+            if (soft) { joined = true; continue; }
+            out += "\n";
+            joined = false;
+            continue;
+        }
+        out += joined ? (out.empty() || out.back() == '\n' ? x.ws : " ") : x.ws;
+        joined = false;
+        out += x.text;
+        if (x.k == K::Punct) {
+            if (x.text == "(" || x.text == "[" || x.text == "{") stack.push_back(i);
+            else if ((x.text == ")" || x.text == "]" || x.text == "}") && !stack.empty()) stack.pop_back();
+            // a map literal written open: an entry per line
+            if (x.text == "," && !stack.empty() && isMap[stack.back()] && open[stack.back()] &&
+                i + 1 < n && t[i + 1].k != K::Newline && t[i + 1].k != K::Comment)
+                out += "\n";
+        }
     }
     return out;
 }

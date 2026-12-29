@@ -183,6 +183,9 @@ std::string indentGrav(const std::string &src) {
     std::string out;
     bool prevBlank = true, continuation = false;
     int chainHead = 0; // the level of the last line not starting with `.`
+    // ... per bracket depth: a chain's `.` lines go one level in from the line its
+    // chain starts on, not from a line inside one of its calls' arguments
+    std::vector<int> heads;
     std::vector<long> cases; // bracket depths of case bodies begun by a bare `case ...:` line (nested switches)
     for (const std::string &raw : lines) {
         std::string line = rtrim(raw);
@@ -229,7 +232,9 @@ std::string indentGrav(const std::string &src) {
         // A chain's `.` line: one level in from the line the chain starts on, also
         // when that line is itself a continuation (an argument on a line of its own).
         bool dot = body.size() > 1 && body[0] == '.' && body[1] != '.';
-        if (dot && k == 0 && chainHead + 1 > level) { level = chainHead + 1; bumped = true; }
+        size_t depth = sc.stack.size();
+        int head = dot && depth < heads.size() && heads[depth] >= 0 ? heads[depth] : chainHead;
+        if (dot && k == 0 && head + 1 > level) { level = head + 1; bumped = true; }
         // Brackets opened on a continuation line belong to the statement's level; on
         // a chain's `.` line, to that line's (its arguments go one level further in).
         std::string code = sc.scan(body, bumped && !dot ? level - 1 : level);
@@ -239,7 +244,11 @@ std::string indentGrav(const std::string &src) {
         size_t indent = static_cast<size_t>(std::min(level, kMaxIndentLevels)) * 4;
         if ((inParens || bumped) && k == 0 && first > indent) indent = first;
         out += std::string(indent, ' ') + body + "\n";
-        if (!dot) chainHead = static_cast<int>(indent / 4);
+        if (!dot) {
+            chainHead = static_cast<int>(indent / 4);
+            heads.resize(depth + 1, -1);
+            heads[depth] = chainHead;
+        }
         continuation = endsWithContinuation(code);
         if (label && !rtrim(code).empty() && rtrim(code).back() == ':') {
             cases.push_back(static_cast<long>(sc.stack.size()));
@@ -253,15 +262,33 @@ std::string indentGrav(const std::string &src) {
 
 std::string formatGrav(const std::string &source, int width, bool *refused) {
     if (refused) *refused = false;
-    std::string out = indentGrav(layoutGrav(source));
     // Lines longer than the width: broken one place at a time, re-indented after
     // each round (a continuation line goes one level in), until all fit or none
-    // can be broken further.
-    for (int round = 0; width > 0 && round < 16; ++round) {
-        bool changed = false;
-        std::string wrapped = wrapLongLines(out, width, changed);
-        if (!changed) break;
-        out = indentGrav(layoutGrav(wrapped));
+    // can be broken further. A break made while its line sat further in than it
+    // ends up may not be needed: the whole is done again from its own result
+    // until that changes nothing (formatting a formatted file changes nothing).
+    // (only a wrap can leave such a break: a pass that wrapped nothing is final)
+    bool wrappedAny = false;
+    auto pass = [&](const std::string &in) {
+        wrappedAny = false;
+        std::string o = indentGrav(layoutGrav(width > 0 ? reflowGrav(in) : in));
+        for (int round = 0; width > 0 && round < 16; ++round) {
+            bool changed = false, opened = false;
+            std::string wrapped = wrapLongLines(o, width, changed, &opened);
+            if (!changed) break;
+            wrappedAny = true;
+            // (a wrap only adds line breaks: the layout pass is needed again only
+            // when it opened out a block, whose `}` then gets a line of its own)
+            o = indentGrav(opened ? layoutGrav(wrapped) : wrapped);
+        }
+        return o;
+    };
+    std::string out = pass(source);
+    // (and one that gave its input back is too: a formatted file costs one pass)
+    for (int again = 0; width > 0 && wrappedAny && out != source && again < 3; ++again) {
+        std::string next = pass(out);
+        if (next == out) break;
+        out = next;
     }
     // (the result is lexed again and must hold the same tokens: a change of
     // spacing must never make other tokens, as `- -x` becoming `--x` did)
