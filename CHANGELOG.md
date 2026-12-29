@@ -24,7 +24,7 @@ Packages state the compiler versions they need in `grav.toml`
 
 - Calls on a `readonly` field (`self.items.push(x)`), and the field passed to a call, no
   longer count a reference: half the instructions of a small call, and between threads that
-  share the object 25 to 40 times as fast. The count stays where something may take the value
+  share the object over 20 times as fast. The count stays where something may take the value
   away during the call (see [Memory](docs/learn/15-memory.md#reference-counting)).
 - `for ((k, v) in map)` is as fast as `map.forEach(...)`: about 3 times as fast as before for a
   `HashMap`, and 2.5 for a `Map`. The names a destructuring binds (`let (a, b) = pair` too)
