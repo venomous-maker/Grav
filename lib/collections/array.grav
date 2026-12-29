@@ -23,6 +23,47 @@ namespace std.collections {
     %{
     #include <stdlib.h>
     #include <string.h>
+    #include <stdio.h>
+    /* How `==` compares elements, for distinct(): 1 by their bits (whole numbers, bool,
+       enums), 2 as text, 3 as floats, 0 some other way (objects may define their own). */
+    #define GRAV_ARR_KIND(x) _Generic((x), const char*: 2, float: 3, double: 3, _Bool: 1, char: 1, signed char: 1, \
+        unsigned char: 1, short: 1, unsigned short: 1, int: 1, unsigned: 1, long: 1, unsigned long: 1, long long: 1, \
+        unsigned long long: 1, default: 0)
+    /* The positions of the first of each of the n elements (of `size` bytes, of a kind
+       above), in order, in an array to free(); how many in *count. */
+    static GRAV_UNUSED int* grav_arr_firsts(const void* data, int n, size_t size, int kind, int* count) {
+        size_t cap = 16;
+        while (cap < (size_t)n * 2) cap *= 2;
+        int* seen = (int*)calloc(cap, sizeof(int));                 /* the position + 1 of an element met */
+        int* out = (int*)malloc((size_t)n * sizeof(int));
+        if (!seen || !out) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
+        *count = 0;
+        for (int i = 0; i < n; i++) {
+            const char* at = (const char*)data + (size_t)i * size;
+            unsigned long long key = 0;
+            const char* s = 0;
+            if (kind == 2) { memcpy(&s, at, sizeof s); key = s ? (unsigned long long)grav_str_hash(s) : 0; }
+            else if (kind == 3) {
+                double d; float f;
+                if (size == sizeof f) { memcpy(&f, at, sizeof f); d = f; } else memcpy(&d, at, sizeof d);
+                if (d != d) { out[(*count)++] = i; continue; }      /* (NaN equals nothing, itself neither) */
+                if (d != 0) memcpy(&key, &d, sizeof d);             /* (0 and -0 are equal) */
+            } else memcpy(&key, at, size < 8 ? size : 8);
+            unsigned long long h = key * 0x9e3779b97f4a7c15ULL;
+            size_t j = (size_t)(h ^ h >> 32) & (cap - 1);
+            for (; seen[j]; j = (j + 1) & (cap - 1)) {
+                const char* o = (const char*)data + (size_t)(seen[j] - 1) * size;
+                if (kind == 2) { const char* t; memcpy(&t, o, sizeof t); if (grav_streq_opt(s, t)) break; }
+                else if (kind == 3) {
+                    if (size == sizeof(float)) { float x, y; memcpy(&x, at, sizeof x); memcpy(&y, o, sizeof y); if (x == y) break; }
+                    else { double x, y; memcpy(&x, at, sizeof x); memcpy(&y, o, sizeof y); if (x == y) break; }
+                } else if (!memcmp(at, o, size)) break;
+            }
+            if (!seen[j]) { seen[j] = i + 1; out[(*count)++] = i; }
+        }
+        free(seen);
+        return out;
+    }
     %}
 
     class Array<T> {
@@ -372,11 +413,20 @@ namespace std.collections {
             while (i < self.len && skip(self.data[i])) { i += 1; }
             return self.slice(i, self.len);
         }
-        // (for iterators) The elements themselves, valid until the array next grows.
-        public fn __items() -> T* { return self.data; }
-        // Each element once, in first-seen order (compared with ==; O(n²), fine for small arrays).
+        // Each element once, in first-seen order (compared with ==). O(n) for numbers,
+        // text, bool and enums; O(n²) for objects and `any`, whose == may be their own:
+        // for many of those, distinctBy(key).
         public fn distinct() -> Array<T> {
             let out = new Array<T>();
+            let kind = %{ GRAV_ARR_KIND(*self->data) %} as int;
+            if (kind != 0 && self.len > 12) {                       // (fewer: comparing them all is quicker)
+                let n = 0;
+                let first = %{ grav_arr_firsts((const void*)self->data, self->len, sizeof *self->data, kind, &n) %} as int*;
+                out.ensure(n);
+                for (i in 0..n) { out.push(self.data[first[i]]); }
+                free(first);
+                return out;
+            }
             let i = 0; while (i < self.len) { let x = self.data[i]; if (!out.contains(x)) { out.push(x); } i += 1; }
             return out;
         }

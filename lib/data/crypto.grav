@@ -24,6 +24,7 @@ import "../text/convert.grav"
 import "../collections/array.grav"
 import "bytes.grav"
 import "encoding.grav"
+import "hash.grav"
 import "json.grav"
 import "../sys/dynlib.grav"
 
@@ -142,8 +143,26 @@ namespace std.data {
             default: return grav_cr.EVP_sha256();
         }
     }
+    /* Setting OpenSSL up for one digest takes longer than SHA-256 of a short message
+       with the CPU's instructions: up to this many bytes, hash.grav's own does it. */
+    #define GRAV_CR_SHORT 2048
+    /* The HMAC of n bytes into out (64 bytes of room); its length, or 0 when it failed. */
+    static int grav_cr_hmac(int which, const unsigned char* key, int kn, const unsigned char* in, size_t n, unsigned char* out) {
+        if (which == 256 && n <= GRAV_CR_SHORT && grav_h_sha_fast()) {
+            GravSha256 a, b;
+            grav_hmac256_keys(key, (size_t)kn, &a, &b);
+            grav_hmac256(&a, &b, in, n, out);
+            return 32;
+        }
+        unsigned int len = 0;
+        return grav_cr.HMAC(grav_cr_md(which), key, kn, in, n, out, &len) ? (int)len : 0;
+    }
     /* A digest of n bytes into out (64 bytes of room); its length. */
     static int grav_cr_digest(int which, const unsigned char* in, size_t n, unsigned char* out) {
+        if (which == 256 && n <= GRAV_CR_SHORT && grav_h_sha_fast()) {
+            GravSha256 h; grav_sha256_init(&h); grav_sha256_update(&h, in, n); grav_sha256_final(&h, out);
+            return 32;
+        }
         void* c = grav_cr.EVP_MD_CTX_new();
         unsigned int len = 0;
         int ok = c && grav_cr.EVP_DigestInit_ex(c, grav_cr_md(which), 0) && grav_cr.EVP_DigestUpdate(c, in, n) &&
@@ -298,10 +317,8 @@ namespace std.data {
             let p = data.rawData();
             let n = data.size();
             let out = new Bytes(64);
-            let ok = %{ ({ unsigned int grav_l = 0;
-                           int grav_ok = grav_cr.HMAC(grav_cr_md(which), kp ? (const void*)kp : (const void*)"", kn,
-                                                      p ? p : (const unsigned char*)"", (size_t)n, out->data, &grav_l) != 0;
-                           out->len = (int)grav_l; grav_ok; }) %} as bool;
+            let ok = %{ (out->len = grav_cr_hmac(which, kp ? kp : (const unsigned char*)"", kn,
+                                                 p ? p : (const unsigned char*)"", (size_t)n, out->data)) != 0 %} as bool;
             if (!ok) { throw new StateError("HMAC failed"); }
             return out;
         }

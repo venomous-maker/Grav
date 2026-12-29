@@ -154,8 +154,8 @@ namespace std.collections {
             if (self.i >= self.ks.size()) { self.ended(); }
             let i = self.i;
             self.i = i + 1;
-            let ks = self.ks.__items();
-            let vs = self.vs.__items();
+            let ks = self.ks.__buffer();
+            let vs = self.vs.__buffer();
             return Entry<K, V> { first: ks[i], second: vs[i] };
         }
         // (apart, so that next() is small enough to go into the loop)

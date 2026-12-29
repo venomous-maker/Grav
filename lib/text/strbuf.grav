@@ -26,7 +26,6 @@ namespace std.text {
         *cap = (int)nc;
         return nb;
     }
-    static const char* grav_sb_g(double f) { static _Thread_local char b[48]; return grav_dtoa(f, b); }
     static const char* grav_sb_dup(const unsigned char* buf, int len) {
         char* r = grav_str_alloc((size_t)len + 1);
         if (!r) { fprintf(stderr, "panic: out of memory\n"); exit(1); }
@@ -72,7 +71,10 @@ namespace std.text {
         }
         // Appends a number (shortest exact form); returns this builder.
         public fn appendFloat(f: double) -> StringBuilder {
-            return self.append(%{ grav_sb_g(f) %} as string);
+            // (written straight into the buffer; a float's text is under 32 bytes)
+            %{ self->buf = grav_sb_grow(self->buf, &self->cap, (long long)self->len + 32);
+               self->len += (int)strlen(grav_dtoa(f, (char*)self->buf + self->len)); %};
+            return self;
         }
         // Appends "true" or "false"; returns this builder.
         public fn appendBool(b: bool) -> StringBuilder { return self.append(b ? "true" : "false"); }

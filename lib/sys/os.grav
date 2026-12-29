@@ -19,6 +19,19 @@ namespace std.sys {
     /* (declared here: an #include would be lifted out of the #if) */
     int sysctlbyname(const char*, void*, size_t*, void*, size_t);
     #endif
+    /* (as in sys/datetime.grav: tzset() that also makes DateTime forget the old zone) */
+    #ifndef GRAV_TZSET
+    #define GRAV_TZSET
+    static unsigned grav_tz_epoch = 0;
+    static GRAV_UNUSED void grav_tzset(void) { tzset(); __atomic_add_fetch(&grav_tz_epoch, 1, __ATOMIC_RELEASE); }
+    #define tzset grav_tzset
+    #endif
+    /* setenv, or unsetenv for a null value; a new TZ takes effect at once. */
+    static int grav_os_setenv(const char* name, const char* value) {
+        if ((value ? setenv(name, value, 1) : unsetenv(name)) != 0) return 0;
+        if (!strcmp(name, "TZ")) tzset();
+        return 1;
+    }
     /* The 1, 5 and 15 minute load averages (-1 where the system cannot tell). */
     static double grav_os_load(int i) {
         double l[3] = { -1, -1, -1 };
@@ -149,9 +162,10 @@ namespace std.sys {
         // Whether an environment variable is set.
         static fn hasEnv(name: string) -> bool { return %{ getenv(name) != 0 %} as bool; }
         // Sets an environment variable (for this process and its children); whether it worked.
-        static fn setEnv(name: string, value: string) -> bool { return %{ setenv(name, value, 1) == 0 %} as bool; }
+        // A new "TZ" is the local time zone from then on.
+        static fn setEnv(name: string, value: string) -> bool { return %{ grav_os_setenv(name, value ? value : "") %} as bool; }
         // Removes an environment variable; whether it worked.
-        static fn unsetEnv(name: string) -> bool { return %{ unsetenv(name) == 0 %} as bool; }
+        static fn unsetEnv(name: string) -> bool { return %{ grav_os_setenv(name, 0) %} as bool; }
 
         // Is stdout attached to a terminal (vs. a pipe or file)?
         static fn isTerminal() -> bool { return %{ isatty(1) != 0 %} as bool; }

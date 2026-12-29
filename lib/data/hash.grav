@@ -41,7 +41,7 @@ namespace std.data {
         0x19a4c116,0x1e376c08,0x2748774c,0x34b0bcb5,0x391c0cb3,0x4ed8aa4a,0x5b9cca4f,0x682e6ff3,
         0x748f82ee,0x78a5636f,0x84c87814,0x8cc70208,0x90befffa,0xa4506ceb,0xbef9a3f7,0xc67178f2};
     #define GRAV_ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
-    static void grav_h_sha256_block(uint32_t h[8], const unsigned char* p) {
+    static void grav_h_sha256_soft(uint32_t h[8], const unsigned char* p) {
         uint32_t w[64];
         for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4*i] << 24 | (uint32_t)p[4*i+1] << 16 | (uint32_t)p[4*i+2] << 8 | p[4*i+3];
         for (int i = 16; i < 64; i++) {
@@ -59,23 +59,98 @@ namespace std.data {
         }
         h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e; h[5]+=f; h[6]+=g; h[7]+=k;
     }
+    /* The same with the CPU's SHA instructions (x86 since 2016 to 2019): 5 to 6 times as
+       fast. Written as asm statements, since <immintrin.h> alone takes the C compiler
+       longer than a small program. */
+    #if defined(__x86_64__) && defined(__GNUC__) && !defined(__TINYC__) && !defined(GRAV_NO_SHA_NI)
+    #define GRAV_SHA_NI 1
+    typedef uint32_t grav_v4 __attribute__((vector_size(16)));
+    static int grav_h_cpu_sha(void) {
+        static int known = 0;                       /* 1 no, 2 yes (racing threads write the same) */
+        int k = __atomic_load_n(&known, __ATOMIC_RELAXED);
+        if (k) return k == 2;
+        unsigned a = 0, b, c = 0, d, top;
+        __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+        top = a; k = 1;
+        if (top >= 7) {
+            a = 1; c = 0;
+            __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+            int ssse3 = c >> 9 & 1;                 /* (pshufb, palignr) */
+            a = 7; c = 0;
+            __asm__("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+            if (ssse3 && (b >> 29 & 1)) k = 2;
+        }
+        __atomic_store_n(&known, k, __ATOMIC_RELAXED);
+        return k == 2;
+    }
+    /* Four rounds with the words m, on the state as (F E B A) and (H G D C). */
+    static inline __attribute__((always_inline)) void grav_h_ni4(grav_v4* s0, grav_v4* s1, grav_v4 m, const uint32_t* k) {
+        grav_v4 kv, hi;
+        memcpy(&kv, k, 16);
+        m += kv;
+        __asm__("pshufd $0x0e, %1, %0" : "=x"(hi) : "x"(m));
+        { register grav_v4 x0 __asm__("xmm0") = m;  __asm__("sha256rnds2 %%xmm0, %1, %0" : "+x"(*s1) : "x"(*s0), "x"(x0)); }
+        { register grav_v4 x0 __asm__("xmm0") = hi; __asm__("sha256rnds2 %%xmm0, %1, %0" : "+x"(*s0) : "x"(*s1), "x"(x0)); }
+    }
+    /* The next four words after a, b, c, d (each four), into a. */
+    static inline __attribute__((always_inline)) void grav_h_nimsg(grav_v4* a, grav_v4 b, grav_v4 c, grav_v4 d) {
+        grav_v4 t = d;
+        __asm__("sha256msg1 %1, %0" : "+x"(*a) : "x"(b));
+        __asm__("palignr $4, %1, %0" : "+x"(t) : "x"(c));
+        *a += t;
+        __asm__("sha256msg2 %1, %0" : "+x"(*a) : "x"(d));
+    }
+    static void grav_h_sha256_ni(uint32_t h[8], const unsigned char* p, size_t blocks) {
+        static const unsigned char order[16] = { 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12 };
+        grav_v4 s0 = { h[5], h[4], h[1], h[0] }, s1 = { h[7], h[6], h[3], h[2] }, w[4], swap;
+        memcpy(&swap, order, 16);
+        for (; blocks; blocks--, p += 64) {
+            const uint32_t* k = grav_h_k256;
+            grav_v4 was0 = s0, was1 = s1;
+            memcpy(w, p, 64);
+            for (int i = 0; i < 4; i++) { __asm__("pshufb %1, %0" : "+x"(w[i]) : "x"(swap)); grav_h_ni4(&s0, &s1, w[i], k + 4 * i); }
+            for (k += 16; k < grav_h_k256 + 64; k += 16) {
+                grav_h_nimsg(&w[0], w[1], w[2], w[3]); grav_h_ni4(&s0, &s1, w[0], k);
+                grav_h_nimsg(&w[1], w[2], w[3], w[0]); grav_h_ni4(&s0, &s1, w[1], k + 4);
+                grav_h_nimsg(&w[2], w[3], w[0], w[1]); grav_h_ni4(&s0, &s1, w[2], k + 8);
+                grav_h_nimsg(&w[3], w[0], w[1], w[2]); grav_h_ni4(&s0, &s1, w[3], k + 12);
+            }
+            s0 += was0; s1 += was1;
+        }
+        h[0] = s0[3]; h[1] = s0[2]; h[2] = s1[3]; h[3] = s1[2];
+        h[4] = s0[1]; h[5] = s0[0]; h[6] = s1[1]; h[7] = s1[0];
+    }
+    #endif
+    /* Whether SHA-256 runs on the CPU's own instructions here. */
+    static GRAV_UNUSED int grav_h_sha_fast(void) {
+    #ifdef GRAV_SHA_NI
+        return grav_h_cpu_sha();
+    #else
+        return 0;
+    #endif
+    }
+    static void grav_h_sha256_blocks(uint32_t h[8], const unsigned char* p, size_t blocks) {
+    #ifdef GRAV_SHA_NI
+        if (grav_h_cpu_sha()) { grav_h_sha256_ni(h, p, blocks); return; }
+    #endif
+        for (; blocks; blocks--, p += 64) grav_h_sha256_soft(h, p);
+    }
     /* Merkle–Damgård padding shared by SHA-1 and SHA-256 (big-endian length). */
-    static void grav_h_md_pad(const unsigned char* p, size_t n, void (*block)(uint32_t*, const unsigned char*), uint32_t* h) {
-        size_t i = 0;
-        for (; i + 64 <= n; i += 64) block(h, p + i);
+    static void grav_h_md_pad(const unsigned char* p, size_t n, void (*block)(uint32_t*, const unsigned char*, size_t), uint32_t* h) {
+        size_t i = n / 64 * 64;
+        if (i) block(h, p, i / 64);
         unsigned char tail[128] = {0};
         size_t r = n - i;
-        memcpy(tail, p + i, r);
+        if (r) memcpy(tail, p + i, r);                  /* (p may be null when n is 0) */
         tail[r] = 0x80;
         size_t total = r + 1 + 8 <= 64 ? 64 : 128;
         uint64_t bits = (uint64_t)n * 8;
         for (int k = 0; k < 8; k++) tail[total - 1 - k] = (unsigned char)(bits >> (8 * k));
-        block(h, tail);
-        if (total == 128) block(h, tail + 64);
+        block(h, tail, total / 64);
     }
     static const char* grav_h_sha256(const unsigned char* p, size_t n) {
         uint32_t h[8] = {0x6a09e667,0xbb67ae85,0x3c6ef372,0xa54ff53a,0x510e527f,0x9b05688c,0x1f83d9ab,0x5be0cd19};
-        grav_h_md_pad(p, n, grav_h_sha256_block, h);
+        grav_h_md_pad(p, n, grav_h_sha256_blocks, h);
         unsigned char d[32];
         for (int i = 0; i < 8; i++) { d[4*i] = h[i] >> 24; d[4*i+1] = h[i] >> 16; d[4*i+2] = h[i] >> 8; d[4*i+3] = h[i]; }
         return grav_hash_hex(d, 32);
@@ -89,14 +164,15 @@ namespace std.data {
     }
     static void grav_sha256_update(GravSha256* c, const unsigned char* p, size_t n) {
         c->total += n;
-        if (c->len) {
+        if (c->len && n) {
             size_t k = 64 - c->len < n ? 64 - c->len : n;
             memcpy(c->buf + c->len, p, k); c->len += k; p += k; n -= k;
             if (c->len < 64) return;
-            grav_h_sha256_block(c->h, c->buf); c->len = 0;
+            grav_h_sha256_blocks(c->h, c->buf, 1); c->len = 0;
         }
-        for (; n >= 64; p += 64, n -= 64) grav_h_sha256_block(c->h, p);
-        memcpy(c->buf, p, n); c->len = n;
+        if (n >= 64) { size_t k = n / 64; grav_h_sha256_blocks(c->h, p, k); p += k * 64; n -= k * 64; }
+        if (n) memcpy(c->buf, p, n);
+        c->len = n;
     }
     static void grav_sha256_final(GravSha256* c, unsigned char out[32]) {
         uint64_t bits = c->total * 8;
@@ -182,9 +258,12 @@ namespace std.data {
         }
         h[0]+=a; h[1]+=b; h[2]+=c; h[3]+=d; h[4]+=e;
     }
+    static void grav_h_sha1_blocks(uint32_t h[5], const unsigned char* p, size_t blocks) {
+        for (; blocks; blocks--, p += 64) grav_h_sha1_block(h, p);
+    }
     static const char* grav_h_sha1(const unsigned char* p, size_t n) {
         uint32_t h[5] = {0x67452301,0xEFCDAB89,0x98BADCFE,0x10325476,0xC3D2E1F0};
-        grav_h_md_pad(p, n, grav_h_sha1_block, h);
+        grav_h_md_pad(p, n, grav_h_sha1_blocks, h);
         unsigned char d[20];
         for (int i = 0; i < 5; i++) { d[4*i] = h[i] >> 24; d[4*i+1] = h[i] >> 16; d[4*i+2] = h[i] >> 8; d[4*i+3] = h[i]; }
         return grav_hash_hex(d, 20);
