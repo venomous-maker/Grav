@@ -84,8 +84,12 @@ read failed: true
   user, checked on the file it opened, so nothing can be swapped in between (the
   temporary folder is everybody's); `null` otherwise. (`f.isOwned()` is the check
   alone, for when nothing is read after it.) `FileLock.acquire(path,
-  10000)` lets one process at a time past: `null` when the wait runs out, and at
-  once when the lock file cannot be opened.
+  10000)` lets one process at a time past, and one thread of it: the wait is in the
+  kernel, so one of those waiting has the lock the moment it is let go. `null` when the wait
+  runs out, and at once when the lock file cannot be opened. It is a `flock` lock:
+  the `flock` command and other programs that use it are kept out too. (Such waits
+  end by a signal to the waiting thread: `SIGRTMAX - 3` on Linux, `SIGURG`
+  elsewhere, which a program should not use for itself.)
 - Paths are plain strings; [`Path`](path.md) builds and takes them apart.
 
 ```grav
@@ -282,7 +286,8 @@ The files under a directory, recursively, found as they are asked for (see Dir.f
 ### class FileLock
 
 An exclusive lock that processes on this machine share, held on a file (created if
-needed, readable by this user only): one process at a time gets past acquire.
+needed, readable by this user only): one process at a time gets past acquire, and one
+thread of it.
 Released by release(), or when it is no longer referenced, or when the process ends.
 
   let lock = FileLock.acquire("/var/run/app/token.lock", 10000)
@@ -291,7 +296,7 @@ Released by release(), or when it is no longer referenced, or when the process e
 **Static members**
 
 - `static fn tryAcquire(path: string) -> FileLock?` — The lock if no other process holds it; null at once when one does, or when the file cannot be opened (a folder that cannot be written, or a link).
-- `static fn acquire(path: string, waitMs: long) -> FileLock?` — Waits up to `waitMs` for the lock; null when the time runs out, and at once when the file cannot be opened (no point waiting: callers usually go on without the lock).
+- `static fn acquire(path: string, waitMs: long) -> FileLock?` — Waits up to `waitMs` milliseconds for the lock, in the kernel: one of those waiting has it the moment the holder lets go (no order among them is promised). null when the time runs out, and at once when the file cannot be opened (no point waiting: callers usually go on without the lock).
 
 **Fields**
 
