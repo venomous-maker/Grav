@@ -12,6 +12,8 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+## 1.25.0 (2026-12-29)
+
 ### Added
 
 - **An overload for one value beside one for many.** `fn del(key: string)` and
