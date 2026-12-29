@@ -25,6 +25,8 @@
 #include <cstring>
 #include <functional>
 #include <set>
+#include <unordered_map>
+#include <vector>
 
 #include "codegen/mangle.h"
 
@@ -863,28 +865,30 @@ bool CodeGen::isUnstableRef(const Expr &e) const {
 }
 
 namespace {
-// Whether inline C may store into `field` of a struct (an assignment, or its address
-// taken): through `self->field` (ofSelf), or through anything else.
-bool cMayStoreField(const std::string &code, const std::string &field, bool ofSelf) {
+// Calls `f(field, ofSelf)` for each struct field inline C may store into (an
+// assignment, or its address taken); ofSelf: it is reached as `self->field`.
+void eachStoredField(const std::string &code, const std::function<void(const std::string &, bool)> &f) {
     auto word = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
-    for (size_t at = 0; (at = code.find(field, at)) != std::string::npos; at += field.size()) {
-        size_t end = at + field.size();
-        if (end < code.size() && word(code[end])) continue;
-        size_t b = at;                                  // back over blanks to the `->` or `.`
-        while (b > 0 && std::isspace((unsigned char)code[b - 1])) --b;
-        if (b == 0 || (code[b - 1] != '.' && !(b > 1 && code[b - 1] == '>' && code[b - 2] == '-'))) continue;
-        size_t o = b - (code[b - 1] == '.' ? 1 : 2);
-        bool viaSelf = o >= 4 && code.compare(o - 4, 4, "self") == 0 && (o == 4 || !word(code[o - 5]));
-        if (viaSelf != ofSelf) continue;
+    for (size_t at = code.find_first_of(".>"); at != std::string::npos; at = code.find_first_of(".>", at + 1)) {
+        if (code[at] == '>' && (at == 0 || code[at - 1] != '-')) continue;
+        size_t b = at + 1;
+        while (b < code.size() && std::isspace((unsigned char)code[b])) ++b;
+        size_t end = b;
+        while (end < code.size() && word(code[end])) ++end;
+        if (end == b || std::isdigit((unsigned char)code[b])) continue;
         size_t r = end;
         while (r < code.size() && (std::isspace((unsigned char)code[r]) || code[r] == ')')) ++r;
-        if (r < code.size() && code[r] == '=' && (r + 1 >= code.size() || code[r + 1] != '=')) return true;
-        // The start of the access path (`&self->a.field`, `&((T*)x)->field`).
-        size_t s = b;
-        while (s > 0 && (word(code[s - 1]) || std::strchr(".->()* \t\n[]", code[s - 1]))) --s;
-        if (s > 0 && code[s - 1] == '&' && !(s > 1 && code[s - 2] == '&')) return true;
+        bool stored = r < code.size() && code[r] == '=' && (r + 1 >= code.size() || code[r + 1] != '=');
+        size_t o = code[at] == '.' ? at : at - 1;       // where the object's own text ends
+        if (!stored) {
+            // The start of the access path (`&self->a.field`, `&((T*)x)->field`).
+            size_t s = o;
+            while (s > 0 && (word(code[s - 1]) || std::strchr(".->()* \t\n[]", code[s - 1]))) --s;
+            stored = s > 0 && code[s - 1] == '&' && !(s > 1 && code[s - 2] == '&');
+        }
+        if (stored)
+            f(code.substr(b, end - b), o >= 4 && code.compare(o - 4, 4, "self") == 0 && (o == 4 || !word(code[o - 5])));
     }
-    return false;
 }
 } // namespace
 
@@ -893,10 +897,10 @@ bool cMayStoreField(const std::string &code, const std::string &field, bool ofSe
 void CodeGen::scanReadonly() const {
     if (readonlyScanned_) return;
     readonlyScanned_ = true;
-    std::set<std::pair<std::string, std::string>> fields; // (class, field) that hold references
+    std::unordered_map<std::string, std::vector<const FieldInfo *>> fields; // those that hold references, by C name
     for (const auto &[name, ci] : reg_->allClasses())
         for (const auto &f : ci.fields)
-            if (f.isReadonly && refKind(f.type) != RefKind::None) fields.insert({f.definingClass, f.name});
+            if (f.isReadonly && refKind(f.type) != RefKind::None) fields[memberCName(f.name)].push_back(&f);
     if (fields.empty()) return;
     auto readonlyField = [&](const Expr *t) -> std::string {
         auto *m = as<const MemberExpr>(t);
@@ -912,14 +916,16 @@ void CodeGen::scanReadonly() const {
     bool stdCode = false;
     auto isStd = [](const std::string &fq) { return fq.rfind("std.", 0) == 0; };
     auto cCode = [&](const std::string &code) {
-        for (const auto &[cls, field] : fields) {
-            const std::string c = memberCName(field);
-            if (code.find(c) == std::string::npos) continue;
-            const FieldInfo *own = in.empty() ? nullptr : reg_->findField(in, field);
-            if ((own && own->definingClass == cls && cMayStoreField(code, c, true)) ||
-                ((!stdCode || isStd(cls)) && cMayStoreField(code, c, false)))
-                readonlyLoose_.insert(cls + "." + field);
-        }
+        eachStoredField(code, [&](const std::string &name, bool ofSelf) {
+            ofSelf = ofSelf && !in.empty();             // (a C function's own `self` may be anything)
+            auto it = fields.find(name);
+            if (it == fields.end()) return;
+            for (const FieldInfo *f : it->second) {
+                const FieldInfo *own = ofSelf ? reg_->findField(in, f->name) : nullptr;
+                if (ofSelf ? own && own->definingClass == f->definingClass : !stdCode || isStd(f->definingClass))
+                    readonlyLoose_.insert(f->definingClass + "." + f->name);
+            }
+        });
     };
     auto onExpr = [&](Expr &e) {
         if (auto *a = as<const AddrOfExpr>(&e)) {
