@@ -1,0 +1,89 @@
+// A `defer` that releases something, where an exception can leave the block first.
+import "std"
+
+class Conn {                         // no destructor: only close() closes it
+    public open: bool = true
+    constructor() {}
+    fn close() { self.open = false }
+    fn send(text: string) { if (text == "") { throw new ValueError("empty") } }
+}
+class Owned extends Conn {           // closed by its destructor, also when an exception passes
+    constructor() { super() }
+    destructor() { self.close() }
+}
+
+class Store {
+    private m: Mutex = new Mutex()
+    private items: Array<int> = new Array<int>()
+    constructor() {}
+    private fn check() -> int {
+        if (self.items.isEmpty()) { throw new StateError("none") }
+        return self.items.size()
+    }
+    fn take() -> int {
+        self.m.lock()
+        defer self.m.unlock()
+        return self.check()
+    }
+    // fine: nothing here throws
+    fn add(n: int) -> int {
+        self.m.lock()
+        defer self.m.unlock()
+        self.items.push(n)
+        return self.items.size()
+    }
+    // fine: what is thrown is caught in the block, or released in a finally
+    fn count() -> int {
+        self.m.lock()
+        defer self.m.unlock()
+        try { return self.check() } catch (e: Exception) { return 0 }
+    }
+    fn best() -> int {
+        self.m.lock()
+        try { return self.check() } finally { self.m.unlock() }
+    }
+}
+
+fn talk() {
+    let c = new Conn()
+    defer c.close()
+    c.send("x")
+}
+fn each(m: Mutex, f: fn(int)) {
+    m.lock()
+    defer m.unlock()
+    f(1)
+}
+fn early(m: Mutex, n: int) {
+    if (!m.tryLock()) { return }
+    defer { m.unlock() }
+    if (n < 0) { throw new ValueError("negative") }
+}
+// fine: a destructor; a defer that releases nothing taken here; an allowed one
+fn owned() {
+    let c = new Owned()
+    defer c.close()
+    c.send("x")
+}
+fn given(c: Conn) {
+    defer c.close()
+    c.send("x")
+}
+fn allowed(m: Mutex) {
+    m.lock()
+    defer m.unlock() // allow(defer-on-throw)
+    new Conn().send("x")
+}
+
+fn main() {
+    let s = new Store()
+    let m = new Mutex()
+    s.add(1)
+    print(s.take() + s.count() + s.best())
+    talk()
+    each(m, fn(n: int) { print(n) })
+    early(m, 1)
+    owned()
+    given(new Conn())
+    allowed(m)
+}

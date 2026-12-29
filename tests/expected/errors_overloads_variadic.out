@@ -1,0 +1,74 @@
+gravc: tests/errors/overloads_variadic.grav:6:5: sema error: duplicate constructor with the same parameter types in class 'Twice'
+        constructor(...b: int) {}
+        ^
+gravc: tests/errors/overloads_variadic.grav:8:5: sema error: duplicate method 'f' with the same parameter types in class 'Twice'
+        fn f(...b: int) {}
+        ^
+gravc: tests/errors/overloads_variadic.grav:11:1: sema error: duplicate function 'free' with the same parameter types
+    fn free(...b: int) {}
+    ^
+gravc: tests/errors/overloads_variadic.grav:14:5: sema error: duplicate method 'a' with the same parameter types in interface 'Same'
+        fn a(y: int)
+        ^
+gravc: tests/errors/overloads_variadic.grav:17:28: sema error: override of 'on' must not take a variadic parameter ('xs: int'), like the method in 'Base'
+    class Wrong extends Base { fn on(...xs: int) { print(xs.size()) } }          // no on(x: int) of its own beside it
+                               ^
+gravc: tests/errors/overloads_variadic.grav:39:10: type error: argument 1 to function 'list(xs: Array<string>)' expects Array<string>, but got ...string (the arguments of a variadic parameter: pass them on to another one with '...', or copy them into an Array<string>)
+        list(xs)
+             ^
+gravc: tests/errors/overloads_variadic.grav:40:7: type error: cannot call method 'push' on a value of type ...string
+        xs.push("a")
+          ^
+gravc: tests/errors/overloads_variadic.grav:41:13: type error: a variadic parameter has no member 'count' (only 'length', size() and isEmpty())
+        print(xs.count)
+                ^
+gravc: tests/errors/overloads_variadic.grav:46:9: type error: ambiguous call to 'near' matches (int); candidates are:
+    near(...xs: long)
+    near(...xs: float)
+        near(1)
+            ^
+gravc: tests/errors/overloads_variadic.grav:47:9: type error: ambiguous call to 'sets' matches ([...]); candidates are:
+    sets(xs: Deque<int>)
+    sets(xs: HashSet<int>)
+        sets([1, 2])                 // several fit, none an Array
+            ^
+gravc: tests/errors/overloads_variadic.grav:48:9: type error: ambiguous call to 'sets' matches ([...]); candidates are:
+    sets(xs: Deque<int>)
+    sets(xs: HashSet<int>)
+        sets([])
+            ^
+gravc: tests/errors/overloads_variadic.grav:49:9: type error: ambiguous call to 'sets' matches ([...]); candidates are:
+    sets(xs: Deque<int>)
+    sets(xs: HashSet<int>)
+        sets(numbers.length > 1 ? [1] : [2, 3])
+            ^
+gravc: tests/errors/overloads_variadic.grav:50:13: type error: ambiguous call to static method 'Sets.put' matches ([...]); candidates are:
+    (xs: Deque<int>)
+    (xs: HashSet<int>)
+        Sets.put([1, 2])
+                ^
+gravc: tests/errors/overloads_variadic.grav:51:10: type error: no overload of 'lists' matches (string[1]); candidates are:
+    lists(xs: Array<int>)
+    lists(xs: HashSet<int>)
+        lists(["a"])                 // none fits: no hint about a variable for a literal
+             ^
+gravc: tests/errors/overloads_variadic.grav:52:10: type error: no overload of 'lists' matches (int[2]) (a fixed-length array: give the variable the type, as in `let xs: Array<int> = [...]`); candidates are:
+    lists(xs: Array<int>)
+    lists(xs: HashSet<int>)
+        lists(numbers)               // (a variable gets it)
+             ^
+gravc: tests/errors/overloads_variadic.grav:53:19: type error: the spread elements are int, but 'words' takes string
+        words("a", ...numbers)
+                      ^
+gravc: tests/errors/overloads_variadic.grav:54:11: type error: argument 1 expects string, but got int
+        words(1, ...numbers)
+              ^
+gravc: tests/errors/overloads_variadic.grav:54:17: type error: the spread elements are int, but 'words' takes string
+        words(1, ...numbers)
+                    ^
+gravc: tests/errors/overloads_variadic.grav:55:10: type error: no overload of 'anyOf' matches (int[2]) (a fixed-length array: give the variable the type, as in `let xs: Array<any> = [...]`); candidates are:
+    anyOf(xs: Array<any>)
+    anyOf(...xs: any)
+        anyOf(numbers)
+             ^
+gravc: 19 error(s); aborting

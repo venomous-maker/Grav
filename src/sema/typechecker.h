@@ -35,6 +35,8 @@ struct InferenceTable {
 };
 // Fills recorded inferences into a freshly parsed program as explicit type arguments.
 void applyInferences(Program &program, const InferenceTable &table);
+// Whether an expression's type is decided by where it is used (`new Pair(a, b)`, `[...]`).
+bool takesTypeFromContext(const Expr &e);
 // The key of an inferred call: its declaration (`Box$int`; "" outside one), position and name.
 std::string siteKey(const std::string &scope, int line, int col, const std::string &name);
 
@@ -228,12 +230,34 @@ private:
     TypeRef checkCall(CallExpr &e);
     std::optional<TypeRef> checkSuperCall(CallExpr &e);
     TypeRef resolveFreeCall(CallExpr &e, const std::string &fnFq);
-    // The overload of `cands` for `argTypes` (ranked as resolveMethodOverload does;
-    // `pls` given: also those whose left-out trailing parameters have defaults).
-    const FunctionInfo *pickOverload(const std::vector<FunctionInfo> &cands,
-                                     const std::vector<TypeRef> &argTypes,
-                                     const std::vector<ParamList> *pls = nullptr,
-                                     bool *tied = nullptr) const;
+    // Choosing among overloads (functions, methods and constructors alike).
+    struct CallCandidate {
+        const std::vector<TypeRef> *params;
+        bool variadic;
+        bool takes; // it takes this many arguments (left-out ones have defaults)
+        // The type argument `i` goes to (a variadic parameter takes the rest).
+        const TypeRef &param(size_t i) const {
+            return variadic && i >= params->size() ? params->back() : (*params)[i];
+        }
+    };
+    // The candidate `argTypes` choose, or -1 (`tied`: several fit equally well).
+    int rankCandidates(const std::vector<CallCandidate> &cands, const std::vector<TypeRef> &argTypes, bool &tied) const;
+    // Whether an argument has a type of its own, or takes it from its parameter.
+    enum class ArgShape { Own, List, Lambda };
+    static ArgShape argShape(const Expr *a);
+    const TypeRef *contextParam(Expr &arg, size_t i, const std::vector<CallCandidate> &cands, bool &several);
+    int checkOverloadArgs(const std::vector<ExprPtr> &args, size_t count, const std::vector<CallCandidate> &cands,
+                          std::vector<TypeRef> &types);
+    int arrayDefault(const std::vector<CallCandidate> &cands, const std::vector<ParamList> &pls,
+                     const std::vector<TypeRef> &argTypes) const;
+    static bool isArrayClass(const TypeRef &t);
+    static std::string argName(const TypeRef &t);
+    TypeRef peekType(Expr &e);
+    const MethodInfo *collectionAdder(const TypeRef &t) const;
+    void warnNullList(const std::vector<CallCandidate> &cands, size_t chosen, const std::vector<ExprPtr> &args,
+                      const std::vector<TypeRef> &argTypes, const std::string &what);
+    std::string listHint(const std::vector<CallCandidate> &cands, const std::vector<ExprPtr> &args,
+                         const std::vector<TypeRef> &argTypes) const;
     void validateArgTypes(const std::vector<ExprPtr> &args,
                           const std::vector<TypeRef> &argTypes,
                           const std::vector<TypeRef> &params, bool variadic,

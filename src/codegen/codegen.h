@@ -410,6 +410,10 @@ private:
     // The same for the constructor a `new` or `super(...)` chose (null: it has none).
     std::string ctorArgs(const std::vector<ExprPtr> &args, const ConstructorDecl *ctor, bool spread) const;
     const ConstructorDecl *chosenCtor(const NewExpr &e) const;
+    // `f(a, ...xs)` where the elements of xs cannot be passed where they lie: the count
+    // and a pointer to `before` (arguments of the variadic parameter) and the elements.
+    std::string copiedSpread(const std::vector<std::string> &before, const Expr &xs, const TypeRef &elem) const;
+    mutable std::map<std::string, std::string> spreadFns_; // element types -> converting helper
     // The C types a callable's parameters have: a variadic one is an int and a pointer.
     std::vector<std::string> cParamTypes(const std::vector<TypeRef> &params, bool variadic) const;
     mutable std::map<std::string, std::string> thunks_; // name -> definition

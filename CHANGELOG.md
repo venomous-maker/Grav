@@ -12,6 +12,48 @@ Packages state the compiler versions they need in `grav.toml`
 
 ## Unreleased
 
+### Added
+
+- **An overload for one value beside one for many.** `fn del(key: string)` and
+  `fn del(...keys: string)` can stand side by side, as functions, methods and constructors,
+  and so can `m(a, x: T = v)` and `m(a, ...xs: T)`. They were refused as duplicates. The one
+  without the variadic parameter is called when both fit. Of two variadic ones, the one with
+  more parameters of its own is.
+- Arguments before a spread: `f(a, b, ...rest)` where `f` is `f(...xs)`. And a spread is
+  converted as single arguments are: an `Array<string>` or `Array<int>` goes into
+  `...args: any`, an `Array<Square>` into `...shapes: Shape`. The arguments are then copied for
+  the call, on the stack up to 16 elements; a spread that needs neither is still read in place.
+- `size()` and `isEmpty()` on a variadic parameter, as on an `Array`.
+- An interface or trait can have several methods with one name, with or without bodies.
+- Generic functions and methods can be overloaded: `names<T>(xs: Array<string>)` beside
+  `names<T>(...xs: string)`. Only one of them was found.
+- The lint `defer-on-throw`: a `defer` of an `unlock`, `release`, `close` or `stop` that an
+  exception would skip, where something after it can throw.
+- A warning when a lone `null` fits both a list and the variadic overload beside it (it is the
+  list): `null as Array<any>` or `null as any` says which.
+- A test program kept with `--emit bin` takes `--filter text` when run by itself.
+
+### Changed
+
+- With `f(x: int, y: int = 0)` and `f(x: int, ...ys: int)`, `f(1)` calls the first, with its
+  default. It called the variadic one with nothing to collect.
+- `setOf<int>()` says to write `setOf::<int>()`; the error was about a cast.
+- A variable that is a fixed-length array (`let v = [1]`) given where an `Array` is wanted: the error says to give
+  the variable the type.
+
+### Fixed
+
+- Among overloads, a `[...]` literal was taken for any class with a method named `add` or `push`,
+  so `Money.least([a, b])` found no overload when `Money` has `add`. Only a class a literal can
+  build counts now, and `c ? [1] : [2]` works there too. When several overloads can take the
+  literal, an `Array` goes before a class built from it (`sets([1, 2])` with `Array<int>` and
+  `HashSet<int>`), then the elements decide; if two still fit, the call is reported as ambiguous.
+- Among overloads, a list literal or a lambda chooses only between those that take the call's
+  other arguments: `apply(fn(x) => x + 1, 1)` beside an overload for strings needs no type.
+- A default value that is a list literal did not fit its own parameter once the method had
+  overloads.
+- A secondary base class with several methods of one name gave its subclass only the first.
+
 ## 1.24.0 (2026-12-29)
 
 ### Added

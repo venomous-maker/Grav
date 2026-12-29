@@ -118,6 +118,7 @@ std::string typeRefName(const TypeRef &t) {
         case TypeRef::Kind::Pointer:
             return (t.elem ? typeRefName(*t.elem) : "?") + "*";
         case TypeRef::Kind::Array:
+            if (t.isSlice()) return "..." + (t.elem ? typeRefName(*t.elem) : "?"); // a variadic parameter
             return (t.elem ? typeRefName(*t.elem) : "?") + "[" +
                    std::to_string(t.arrayLen) + "]";
         case TypeRef::Kind::Function: {

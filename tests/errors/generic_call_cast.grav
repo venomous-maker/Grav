@@ -1,0 +1,7 @@
+// `f<int>()` is read as a comparison: the error says to write `f::<int>()`.
+import "std"
+
+fn main() {
+    let s = setOf<int>()
+    print(s.size())
+}

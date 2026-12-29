@@ -189,11 +189,45 @@ Named arguments and defaults choose the same way. With
 `put(key: string, ttl: int = 0)` and `put(key: Bytes, ttl: int = 0)`, the call
 `put("k", ttl: 5)` fits both by name and count; the type of `"k"` decides.
 
+An overload that takes any number of arguments ([below](#any-number-of-arguments))
+comes last: it is called when no other fits the call as well. So one name can have a
+form for one value and one for many:
+
+```grav
+fn remove(key: string) -> string { return "one: ${key}" }
+fn remove(...keys: string) -> string { return "${keys.size()} keys" }
+
+fn tag(name: string, value: string = "none") -> string { return "${name}=${value}" }
+fn tag(name: string, ...values: string) -> string { return "${name}: ${values.size()} values" }
+
+fn main() {
+    print(remove("a"))
+    print(remove(key: "a"))        // the first one has a name to give
+    print(remove("a", "b"))
+    print(tag("x"))                // the default, not an empty list
+    print(tag("x", "1", "2"))
+}
+```
+
+Output:
+
+```text
+one: a
+one: a
+2 keys
+x=none
+x: 2 values
+```
+
+An exact match still comes first: with `f(x: long)` and `f(...xs: int)`, `f(1)` calls
+the second, because `1` is an `int`. Between two that take any number, the one with more
+parameters of its own wins: `f(first: int, ...rest: int)` before `f(...all: int)`.
+
 ## Any number of arguments
 
 A last parameter written `...name: T` collects any number of arguments of type
 `T`. Inside the function it works like an array: loop over it, index it, ask its
-`.length`.
+`.length` (or `size()` and `isEmpty()`, as on an `Array`).
 
 ```grav
 fn sum(...xs: int) -> int {
@@ -246,6 +280,49 @@ Output:
 ```text
 245
 ```
+
+Other arguments may come before the spread, and its elements are converted as single
+arguments would be, so an `Array<string>` can go into `...args: any`. That is also how
+one such function hands its arguments to another:
+
+```grav
+import "std"
+
+fn log(...parts: any) -> string {
+    let line = ""
+    for (p in parts) { line += "[${p}]" }
+    return line
+}
+
+fn warn(code: int, ...parts: any) -> string {
+    return log("warning", code, ...parts)
+}
+
+fn main() {
+    print(warn(7, "disk", 0.9))
+    let names: Array<string> = ["ada", "alan"]
+    print(log(...names))
+}
+```
+
+Output:
+
+```text
+[warning][7][disk][0.9]
+[ada][alan]
+```
+
+Spreading an array of the right type by itself copies nothing. With arguments before it,
+or elements to convert, they are copied side by side for the call: up to 16 elements on
+the stack, more in a block that is freed when the statement ends.
+
+There is no separate type for "the arguments I was given". A helper that should take
+them is variadic itself, and `helper(...parts)` passes them on without a copy. A helper
+that takes an `Array<T>` needs one: `for (p in parts) { list.push(p) }`.
+
+When one overload takes an `Array` and another any number of values, a lone `null` that
+could be either is the array. The compiler warns; write `null as Array<any>` or
+`null as any` to say which you mean.
 
 Methods and constructors can take a variadic parameter too: see
 [Classes](10-classes.md#any-number-of-arguments). Lambdas, functions declared inside a

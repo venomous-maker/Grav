@@ -49,12 +49,22 @@ string x
 
 An array literal or a lambda with untyped parameters has no type of its own
 until it meets a parameter. Among overloads, it takes the one parameter type it
-can fit at its position: an `Array` (or another collection with `push` or
-`add`) for `[...]`, a function type for a lambda. So `q.whereIn("id", [1, 2])`
+can fit at its position: for `[...]`, an `Array` or another class a literal can
+build (one with a constructor without parameters, and an `add` or `push` that takes
+one element); a function type for a lambda. So `q.whereIn("id", [1, 2])`
 picks `whereIn(name: string, values: Array<any>)` even beside
 `whereIn(name: string, sub: Query)`, and `xs.apply(fn(x) => x * 2)` picks the
-overload taking a function. When two overloads would fit it, give the literal a
-type (`let ids: Array<any> = [1, 2]`).
+overload taking a function. A choice between two literals (`all ? [1, 2] : [1]`)
+works the same way. The call's other arguments are looked at first, and only the
+overloads that take them count.
+
+When a list could still become several of the parameter types, an `Array` goes before a
+class that is built by adding the elements one at a time: with `load(ids: Array<int>)`
+and `load(ids: HashSet<int>)`, `load([1, 2])` calls the first. Otherwise the types of the
+elements decide. If two still fit, such as a `HashSet<int>` and a `Deque<int>`, the call
+is ambiguous: give the literal a type (`let ids: HashSet<int> = [1, 2]`). A variable made from a literal without a type is
+a fixed-length array (`let ids = [1, 2]` is an `int[2]`), which is not an `Array`:
+give the variable the type.
 
 A subclass can override one overload (same parameter types) and add new ones;
 calls through the parent type still pick the right method:

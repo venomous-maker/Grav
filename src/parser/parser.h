@@ -35,6 +35,9 @@ private:
     const Token &memberName(const char *context);
     bool atMemberName() const;
     [[noreturn]] void fail(const Token &at, const std::string &message);
+    // Before reporting that the expression around token `at` makes no sense: when it is
+    // `setOf<int>()`, a generic call written without its `::`, says how to write it.
+    void genericCallHint(size_t at);
     // True when the current token begins a new source line (used to stop an
     // expression before a line-leading prefix operator like `*p` / `&x`, which
     // begins a new statement rather than continuing a binary `*` / `&`).

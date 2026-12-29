@@ -44,7 +44,7 @@ that touch it (below), then the whole suite before committing.
 | `tests/fmt/*.in` | `grav fmt` | `tests/expected/fmt_<name>.out`, and formatting the result again changes nothing |
 | `tests/lintfix/*.in` | `grav lint --fix` | `tests/expected/lintfix_<name>.out` (the fixed file); it still compiles, and a second run changes nothing |
 | `tests/bench/*.grav` | `grav bench` | the shape of the report (timings vary) |
-| built-in checks | the entry point (`main(args)`, `main() -> int`), `grav cache`, `--quick` with and without TinyCC, and safety (names and arguments reach no shell; an import reads only Grav source) | written in `run.sh` |
+| built-in checks | the entry point (`main(args)`, `main() -> int`), `grav cache`, `--quick` with and without TinyCC, `--filter` on a kept test program, and safety (names and arguments reach no shell; an import reads only Grav source) | written in `run.sh` |
 
 Unit tests that time themselves (`Time.monotonicMs() - ...`) run after the rest,
 one at a time, so other builds do not slow them down.

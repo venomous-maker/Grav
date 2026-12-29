@@ -152,14 +152,26 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
         int k = resolveSpread(sigs, args, line, col, what);
         return k < 0 ? nullptr : cands[static_cast<size_t>(k)];
     }
-    std::vector<ParamList> pls;
-    if (given) pls = *given;
-    else
+    auto sigOf = [](const MethodInfo *m) {
+        return signatureText(m->paramNames, m->paramTypes, m->returnType, m->isVariadic);
+    };
+    auto checkOne = [&](const MethodInfo *m) {
+        if (m->isVariadic) checkVariadicArgs(args, m->paramTypes, line, col, withSignature(what, sigOf(m)));
+        else checkArgs(args, m->paramTypes, line, col, withSignature(what, sigOf(m)));
+        return m;
+    };
+    const bool named = hasNamedArg(args);
+    // (one method given every argument by position: nothing to match up)
+    if (cands.size() == 1 && !named && !cands[0]->isVariadic && cands[0]->paramTypes.size() == args.size())
+        return checkOne(cands[0]);
+    std::vector<ParamList> own;
+    if (!given)
         for (const MethodInfo *m : cands)
-            pls.push_back(m->decl ? paramList(m->decl->params, Registry::namespaceOf(m->definingClass))
+            own.push_back(m->decl ? paramList(m->decl->params, Registry::namespaceOf(m->definingClass))
                                   : ParamList{m->paramNames, std::vector<std::shared_ptr<Expr>>(m->paramNames.size()), m->isVariadic, ""});
+    const std::vector<ParamList> &pls = given ? *given : own;
     std::vector<const std::vector<TypeRef> *> types;
-    if (hasNamedArg(args)) // (only a call that names an argument chooses by them)
+    if (named) // (only a call that names an argument chooses by them)
         for (const MethodInfo *m : cands) types.push_back(&m->paramTypes);
     candTypes_ = types.empty() ? nullptr : &types;
     int done = completeArgs(args, pls, line, col, what, true);
@@ -168,99 +180,43 @@ const MethodInfo *TypeChecker::chooseMethodOverload(const std::vector<const Meth
         checkArgValues(args);
         return nullptr;
     }
+    if (cands.size() == 1) return checkOne(cands[0]);
+    // The only one that takes these arguments by name and count (its defaults are now
+    // among them).
+    if (done >= 0) return checkOne(cands[static_cast<size_t>(done)]);
     // Several overloads take the arguments by count: a candidate of another
     // arity is one whose left-out trailing parameters all have defaults.
-    bool withDefaults = done == -3;
-    size_t given0 = args.size();
-    auto takes = [&](size_t k) {
-        size_t np = cands[k]->paramTypes.size();
-        if (cands[k]->isVariadic) return given0 + 1 >= np;
-        return np == given0 || (withDefaults && np > given0 && defaultsFrom(pls[k], given0));
-    };
-    // The type argument `i` goes to (a variadic parameter takes the rest).
-    auto paramAt = [](const MethodInfo *m, size_t i) -> const TypeRef & {
-        return m->isVariadic && i >= m->paramTypes.size() ? m->paramTypes.back() : m->paramTypes[i];
-    };
-    auto sigOf = [](const MethodInfo *m) {
-        return signatureText(m->paramNames, m->paramTypes, m->returnType, m->isVariadic);
-    };
-    if (cands.size() == 1) {
-        if (cands[0]->isVariadic)
-            checkVariadicArgs(args, cands[0]->paramTypes, line, col, withSignature(what, sigOf(cands[0])));
-        else checkArgs(args, cands[0]->paramTypes, line, col, withSignature(what, sigOf(cands[0])));
-        return cands[0];
-    }
-    // An array literal or a lambda takes its type from the parameter it goes to:
-    // when the overloads of this arity have one that a literal can build (an
-    // Array, a collection with push/add, a fixed array) or one function type at
-    // that position, check it against that (whereIn(name, [..]) beside whereIn(name, sub)).
-    auto contextType = [&](size_t i, const Expr *a) -> const TypeRef * {
-        bool list = as<const ArrayLiteralExpr>(a) != nullptr, lambda = as<const LambdaExpr>(a) != nullptr;
-        if (!list && !lambda) return nullptr;
-        const TypeRef *found = nullptr;
-        for (size_t k = 0; k < cands.size(); ++k) {
-            if (!takes(k)) continue;
-            const TypeRef &t = paramAt(cands[k], i);
-            bool fits = lambda ? t.isFunction()
-                               : t.isArray() || (t.isNamed() && reg_->isClass(t.name) &&
-                                                 (reg_->findMethod(t.name, "push") || reg_->findMethod(t.name, "add")));
-            if (!fits) continue;
-            if (found && *found != t) return nullptr; // two different ones: no single context
-            found = &t;
-        }
-        return found;
-    };
-    std::vector<TypeRef> argTypes;
-    for (size_t i = 0; i < args.size(); ++i) {
-        const TypeRef *ctx = contextType(i, args[i].get());
-        argTypes.push_back(ctx ? checkExprExpect(*args[i], *ctx) : checkExpr(*args[i]));
-    }
-    for (const auto &t : argTypes) if (t.isError()) return nullptr;
-    // Tiers: 0 the call's arity, exact; 1 its arity, assignable; 2 and 3 the
-    // same with defaults. The first tier holding exactly one candidate wins
-    // (an exact tier with several, as can happen with defaults, is ambiguous);
-    // within a tier, one without a variadic parameter goes first.
-    int count[4] = {0, 0, 0, 0}, fixedCount[4] = {0, 0, 0, 0};
-    size_t pick[4] = {0, 0, 0, 0};
+    const size_t given0 = args.size();
+    std::vector<CallCandidate> cs;
+    cs.reserve(cands.size());
     for (size_t k = 0; k < cands.size(); ++k) {
-        if (!takes(k)) continue;
-        const MethodInfo *m = cands[k];
-        bool ok = true, same = true;
-        for (size_t i = 0; ok && i < argTypes.size(); ++i) {
-            const TypeRef &want = paramAt(m, i);
-            ok = isAssignable(argTypes[i], want);
-            same = same && argTypes[i] == want;
-        }
-        if (!ok) continue;
-        int tier = (m->isVariadic || m->paramTypes.size() == argTypes.size() ? 0 : 2) + (same ? 0 : 1);
-        count[tier]++;
-        if (!m->isVariadic) fixedCount[tier]++;
-        if (!m->isVariadic || !fixedCount[tier]) pick[tier] = k;
+        size_t np = cands[k]->paramTypes.size();
+        bool takes = cands[k]->isVariadic ? given0 + 1 >= np
+                                          : np == given0 || (done == -3 && np > given0 && defaultsFrom(pls[k], given0));
+        cs.push_back({&cands[k]->paramTypes, cands[k]->isVariadic, takes});
     }
-    const MethodInfo *mi = nullptr;
-    int nAssignable = 0;
-    for (int tier = 0; tier < 4; ++tier) {
-        if (count[tier] == 0) continue;
-        if (count[tier] == 1 || fixedCount[tier] == 1) {
-            mi = cands[pick[tier]];
-            if (!mi->isVariadic && mi->paramTypes.size() > args.size()) {
-                fillDefaults(args, pls[pick[tier]], line, col);
-                for (size_t i = argTypes.size(); i < args.size(); ++i)
-                    argTypes.push_back(checkExprExpect(*args[i], mi->paramTypes[i]));
-            }
-        }
-        nAssignable = count[tier];
-        break;
-    }
-    if (!mi) {
+    std::vector<TypeRef> argTypes;
+    int several = checkOverloadArgs(args, given0, cs, argTypes);
+    for (size_t i = 0; i < argTypes.size(); ++i)
+        if (argTypes[i].isError() && static_cast<int>(i) != several) return nullptr;
+    bool tied = several >= 0;
+    int chosen = tied ? -1 : rankCandidates(cs, argTypes, tied);
+    if (tied && several < 0 && done == -3) chosen = arrayDefault(cs, pls, argTypes);
+    if (chosen < 0) {
         std::string got;
         for (size_t i = 0; i < argTypes.size(); ++i)
-            got += (i ? ", " : "") + typeRefName(argTypes[i]);
+            got += (i ? ", " : "") + argName(argTypes[i]);
         std::string options;
         for (const MethodInfo *m : cands) options += "\n    " + sigOf(m);
-        error(line, col, std::string(nAssignable > 1 ? "ambiguous call to " : "no overload of ") +
-                             what + " matches (" + got + "); candidates are:" + options);
+        error(line, col, std::string(tied ? "ambiguous call to " : "no overload of ") +
+                             what + " matches (" + got + ")" + (tied ? "" : listHint(cs, args, argTypes)) + "; candidates are:" + options);
         return nullptr;
+    }
+    warnNullList(cs, static_cast<size_t>(chosen), args, argTypes, what);
+    const MethodInfo *mi = cands[static_cast<size_t>(chosen)];
+    if (!mi->isVariadic && mi->paramTypes.size() > given0) { // chosen with its defaults
+        fillDefaults(args, pls[static_cast<size_t>(chosen)], line, col);
+        for (size_t i = given0; i < args.size(); ++i) argTypes.push_back(checkExprExpect(*args[i], mi->paramTypes[i]));
     }
     validateArgTypes(args, argTypes, mi->paramTypes, mi->isVariadic, line, col, withSignature(what, sigOf(mi)));
     return mi;

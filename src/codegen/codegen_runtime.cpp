@@ -1784,6 +1784,23 @@ static void grav_autorelease_box(void (*rel)(void*), const void* v, size_t n) {
     memcpy(b->data, v, n);
     grav_autorelease((void*)((uintptr_t)b | 2));
 }
+/* `f(a, b, ...xs)` where f collects them all: the collected arguments side by side.
+   `small` holds the ones before xs and has room for `cap`; more get a block of their own
+   on the release list, so it is freed with the statement's temporaries. */
+static void grav_spread_done(void* p) { (void)p; }
+static GRAV_UNUSED void* grav_spread_room(void* small, int cap, int before, int n, size_t size) {
+    if (n <= cap - before) return small;
+    GravBox* b = (GravBox*)grav_alloc(sizeof(GravBox) + ((size_t)before + (size_t)n) * size);
+    b->rel = grav_spread_done;
+    memcpy(b->data, small, (size_t)before * size);
+    grav_autorelease((void*)((uintptr_t)b | 2));
+    return b->data;
+}
+static GRAV_UNUSED void* grav_spread(void* small, int cap, int before, const void* xs, int n, size_t size) {
+    char* out = (char*)grav_spread_room(small, cap, before, n, size);
+    if (n > 0) memcpy(out + (size_t)before * size, xs, (size_t)n * size);
+    return out;
+}
 /* A thread is ending: release what it still holds and give back its per-thread
    buffers (release list, destruction queue, cached string blocks), so threads
    that come and go (one per HTTP connection) leave nothing behind. */
@@ -3129,8 +3146,21 @@ static void grav_bench_time(char* out, size_t n, double ns) {
     else if (ns < 1e9) snprintf(out, n, "%.2f ms", ns / 1e6);
     else snprintf(out, n, "%.2f s", ns / 1e9);
 }
-static int grav_run_benches(const char* const* names, void (*const* fns)(void), int n) {
+/* The text given to `--filter`, by `grav test` (in the environment) or on this program's
+   own command line, when it was kept with --emit bin; 0 when there is none. */
+static const char* grav_test_filter(void) {
     const char* filter = getenv("GRAV_TEST_FILTER");
+    for (int i = 1; i < grav_argc; i++) {
+        if (strncmp(grav_argv[i], "--filter=", 9) == 0) filter = grav_argv[i] + 9;
+        else if (strcmp(grav_argv[i], "--filter") == 0) {
+            if (i + 1 >= grav_argc) { fputs("--filter expects a value\n", stderr); exit(2); }
+            filter = grav_argv[++i];
+        }
+    }
+    return filter;
+}
+static int grav_run_benches(const char* const* names, void (*const* fns)(void), int n) {
+    const char* filter = grav_test_filter();
     int failed = 0;
     printf("running %d bench%s\n", n, n == 1 ? "" : "es");
     fflush(stdout);
@@ -3174,7 +3204,7 @@ static int grav_run_benches(const char* const* names, void (*const* fns)(void), 
     return failed ? 1 : 0;
 }
 static int grav_run_tests(const char* const* names, void (*const* fns)(void), int n) {
-    const char* filter = getenv("GRAV_TEST_FILTER");
+    const char* filter = grav_test_filter();
     volatile int passed = 0, failed = 0, skipped = 0;
     printf("running %d test%s\n", n, n == 1 ? "" : "s");
     fflush(stdout);

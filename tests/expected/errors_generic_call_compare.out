@@ -1,0 +1,7 @@
+gravc: tests/errors/generic_call_compare.grav:7:11: type error: 'setOf' is a generic function: call it, with its type arguments after '::' if it needs them, as in setOf::<int>(...)
+        print(setOf<User>(1))
+              ^
+gravc: tests/errors/generic_call_compare.grav:7:17: type error: use of undeclared variable 'User'
+        print(setOf<User>(1))
+                    ^
+gravc: 2 error(s); aborting

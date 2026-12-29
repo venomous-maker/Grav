@@ -70,6 +70,32 @@ void Parser::fail(const Token &at, const std::string &message) {
     throw GravError("parse", at.line, at.col, message);
 }
 
+void Parser::genericCallHint(size_t at) {
+    size_t first = at > 32 ? at - 32 : 1;
+    for (size_t lt = std::min(at, tokens_.size() - 1); lt >= first && lt > 0; --lt) {
+        const Token &name = tokens_[lt - 1];
+        if (tokens_[lt].type != TokenType::Less || name.type != TokenType::Identifier) continue;
+        std::string args;
+        int depth = 1;
+        size_t i = lt + 1;
+        for (; i < tokens_.size() && depth > 0; ++i) {
+            const Token &t = tokens_[i];
+            switch (t.type) {
+                case TokenType::Less: ++depth; break;
+                case TokenType::Greater: --depth; break;
+                case TokenType::ShiftRight: depth -= 2; break;
+                case TokenType::Identifier: case TokenType::KwInt: case TokenType::KwFloat: case TokenType::KwBool:
+                case TokenType::KwString: case TokenType::Comma: case TokenType::Dot: case TokenType::Star:
+                case TokenType::Question: break;
+                default: depth = -1; break;
+            }
+            args += t.type == TokenType::Comma ? ", " : t.lexeme;
+        }
+        if (depth != 0 || i <= at || i >= tokens_.size() || tokens_[i].type != TokenType::LParen) continue;
+        fail(name, "type arguments of a call go after '::': write `" + name.lexeme + "::<" + args + "(...)`");
+    }
+}
+
 const Token &Parser::expect(TokenType type, const char *context) {
     if (check(type)) return advance();
     const Token &t = peek();

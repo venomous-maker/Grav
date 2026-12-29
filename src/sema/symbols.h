@@ -182,6 +182,9 @@ public:
     // Field / method lookup that walks the inheritance chain.
     const FieldInfo *findField(const std::string &classFq, const std::string &name) const;
     const MethodInfo *findMethod(const std::string &classFq, const std::string &name) const;
+    // Every overload an interface declares under a name as written.
+    std::vector<const MethodInfo *> findInterfaceMethods(const std::string &ifaceFq,
+                                                         const std::string &sourceName) const;
     const MethodInfo *findInterfaceMethod(const std::string &ifaceFq,
                                           const std::string &name) const;
     // Every method callable as `sourceName` on `classFq` (its own and inherited,

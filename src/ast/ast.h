@@ -41,7 +41,12 @@ struct Expr {
     // What the lints and C generation ask of the expression, kept once worked out (-1:
     // not yet; they fit in the padding after depth). Each is asked of every operator in
     // a chain, and working it out again each time took time with the square of its length.
-    mutable signed char hiddenKnown = -1, mayCallKnown = -1, mayThrowKnown = -1, readsMutableKnown = -1;
+    // As the last argument of a call, `...xs`: its elements are copied for the call (some
+    // arguments go before them, or they are converted), not passed where they lie.
+    // (sharing a byte with the next one: there is an Expr for every node of the program)
+    bool copiedSpread : 1 = false;
+    mutable signed char hiddenKnown : 2 = -1;
+    mutable signed char mayCallKnown = -1, mayThrowKnown = -1, readsMutableKnown = -1;
     virtual ~Expr() = default;
 };
 using ExprPtr = std::unique_ptr<Expr>;

@@ -252,7 +252,8 @@ containers (`Array`, `Bytes`, `StringBuilder`, `Deque`, `HashMap`, `HashSet`,
 `BitSet`, `BloomFilter`, `BigInt`) become empty ones that still work: an `append`
 or `push` through another reference starts them again.
 
-`defer` and `free` together guarantee clean-up on every way out of a function:
+`defer` and `free` together clean up on every way out of a function but an exception
+(where the object is let go, and its destructor runs, as the exception passes):
 
 ```grav
 class Handle {

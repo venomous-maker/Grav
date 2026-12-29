@@ -325,7 +325,7 @@ private:
     Program &program_;
     std::vector<DeclPtr> templates_;                 // owned generic templates
     std::unordered_map<std::string, StructDecl *> structTpl_;
-    std::unordered_map<std::string, FunctionDecl *> fnTpl_;
+    std::unordered_map<std::string, std::vector<FunctionDecl *>> fnTpl_; // each name's overloads
     std::unordered_map<std::string, ClassDecl *> classTpl_;
     std::unordered_map<std::string, InterfaceDecl *> ifaceTpl_;
     std::unordered_map<std::string, TypeAliasDecl *> aliasTpl_;
@@ -390,12 +390,13 @@ private:
     void instantiateSelfStatics(); // static methods naming Self, per class they are called on
     // Generic methods: templates (with the owning class's substitution) and the
     // `obj.m::<Args>(...)` requests seen so far; instantiated to a fixed point.
-    struct GenericMethod { ClassDecl *owner; MethodDecl tpl; Subst classSubst; std::string ns; };
+    // `overload`: how many generic methods of that name its owner has before this one.
+    struct GenericMethod { ClassDecl *owner; MethodDecl tpl; Subst classSubst; std::string ns; int overload = 0; };
     std::vector<GenericMethod> genericMethods_;
     // An interface's generic methods: each request `m<Args>` adds the signature
     // `m$Args` to the interface (an itable slot), and the same request makes `m$Args`
     // in every class with a generic `m`, which fills that slot.
-    struct GenericIfaceMethod { InterfaceDecl *owner; MethodDecl tpl; Subst subst; std::string ns; };
+    struct GenericIfaceMethod { InterfaceDecl *owner; MethodDecl tpl; Subst subst; std::string ns; int overload = 0; };
     std::vector<GenericIfaceMethod> genericIfaceMethods_;
     void extractInterfaceGenerics(InterfaceDecl *id, std::vector<MethodDecl> &from, const Subst &subst);
     std::vector<std::pair<std::string, std::vector<TypeRef>>> methodRequests_;
@@ -640,29 +641,34 @@ std::string Mono::instantiateFn(const std::string &name, const std::vector<TypeR
     knownTypes_[inst] = true;
     program_.generics.instances[inst] = {name, args};
 
-    FunctionDecl *tpl = fnTpl_[name];
-    NsScope nsScope(currentNs_, nsOf(tpl->fqName)); // names in the template are its own
-    if (tpl->typeParams.size() != args.size()) {
+    // Every overload with that many type parameters (the call then chooses by its arguments).
+    std::vector<FunctionDecl *> tpls = fnTpl_[name];
+    FunctionDecl *other = tpls[0];
+    std::erase_if(tpls, [&](FunctionDecl *f) { return f->typeParams.size() != args.size(); });
+    if (tpls.empty()) {
         error(line, col, "generic function '" + name + "' expects " +
-                             std::to_string(tpl->typeParams.size()) + " type argument(s), got " +
+                             std::to_string(other->typeParams.size()) + " type argument(s), got " +
                              std::to_string(args.size()));
         return inst;
     }
-    Subst subst;
-    for (size_t i = 0; i < args.size(); ++i) subst[tpl->typeParams[i]] = args[i];
-    checkBounds(tpl->typeParams, tpl->typeParamBounds, args, "function '" + name + "'", line, col);
+    NsScope nsScope(currentNs_, nsOf(name)); // names in the template are its own
+    for (FunctionDecl *tpl : tpls) {
+        Subst subst;
+        for (size_t i = 0; i < args.size(); ++i) subst[tpl->typeParams[i]] = args[i];
+        checkBounds(tpl->typeParams, tpl->typeParamBounds, args, "function '" + name + "'", line, col);
 
-    ScopeGuard scope(scope_, inst);
-    auto out = std::make_unique<FunctionDecl>();
-    out->line = tpl->line; out->col = tpl->col;
-    out->name = inst; out->fqName = inst; out->isAsync = tpl->isAsync;
-    out->params = tpl->params;
-    rewriteParams(out->params, subst, tpl->line, tpl->col);
-    out->returnType = tpl->returnType;
-    rewriteType(out->returnType, subst, tpl->line, tpl->col);
-    out->body = cloneBlock(tpl->body);
-    walkBlock(out->body, subst);
-    instances_.push_back(std::move(out));
+        ScopeGuard scope(scope_, inst);
+        auto out = std::make_unique<FunctionDecl>();
+        out->line = tpl->line; out->col = tpl->col;
+        out->name = inst; out->fqName = inst; out->isAsync = tpl->isAsync;
+        out->params = tpl->params;
+        rewriteParams(out->params, subst, tpl->line, tpl->col);
+        out->returnType = tpl->returnType;
+        rewriteType(out->returnType, subst, tpl->line, tpl->col);
+        out->body = cloneBlock(tpl->body);
+        walkBlock(out->body, subst);
+        instances_.push_back(std::move(out));
+    }
     return inst;
 }
 
@@ -809,9 +815,9 @@ std::string Mono::instantiateClass(const std::string &name, const std::vector<Ty
     bool lazy = lazy_ && lazy_->isLibraryLine && lazy_->instances.count(inst) && lazy_->isLibraryLine(tpl->line);
     for (const auto &m : tpl->methods) {
         if (!m.typeParams.empty()) { // kept as a template until a call requests it
-            genericMethods_.push_back({out.get(), cloneMethod(m), subst, currentNs_});
-            program_.generics.methods[out->fqName + "." + m.name].push_back(
-                exportSig(m.typeParams, m.params, m.returnType, subst));
+            auto &sigs = program_.generics.methods[out->fqName + "." + m.name];
+            genericMethods_.push_back({out.get(), cloneMethod(m), subst, currentNs_, static_cast<int>(sigs.size())});
+            sigs.push_back(exportSig(m.typeParams, m.params, m.returnType, subst));
             continue;
         }
         // (a method making a deeper instance of this class: only once a call needs it)
@@ -1199,7 +1205,7 @@ void Mono::run() {
         if (auto *st = as<StructDecl>(d.get()); st && !st->typeParams.empty()) {
             structTpl_[st->fqName] = st; templates_.push_back(std::move(d));
         } else if (auto *fn = as<FunctionDecl>(d.get()); fn && !fn->typeParams.empty()) {
-            fnTpl_[fn->fqName] = fn; templates_.push_back(std::move(d));
+            fnTpl_[fn->fqName].push_back(fn); templates_.push_back(std::move(d));
         } else if (auto *cd = as<ClassDecl>(d.get()); cd && !cd->typeParams.empty()) {
             classTpl_[cd->fqName] = cd; templates_.push_back(std::move(d));
         } else if (auto *id = as<InterfaceDecl>(d.get()); id && !id->typeParams.empty()) {
@@ -1212,9 +1218,10 @@ void Mono::run() {
     }
 
     // Export template signatures for type-argument inference in the checker.
-    for (auto &[name, fn] : fnTpl_) {
-        NsScope ns(currentNs_, nsOf(fn->fqName));
-        program_.generics.functions[name].push_back(exportSig(fn->typeParams, fn->params, fn->returnType, {}));
+    for (auto &[name, fns] : fnTpl_) {
+        NsScope ns(currentNs_, nsOf(name));
+        for (FunctionDecl *fn : fns)
+            program_.generics.functions[name].push_back(exportSig(fn->typeParams, fn->params, fn->returnType, {}));
     }
     for (auto &[name, cd] : classTpl_) {
         NsScope ns(currentNs_, nsOf(cd->fqName));
@@ -1249,9 +1256,10 @@ void Mono::extractInterfaceGenerics(InterfaceDecl *id, std::vector<MethodDecl> &
     std::vector<MethodDecl> keep;
     for (auto &m : from) {
         if (m.typeParams.empty()) { keep.push_back(std::move(m)); continue; }
-        program_.generics.methods[id->fqName + "." + m.name].push_back(
-            exportSig(m.typeParams, m.params, m.returnType, subst));
-        genericIfaceMethods_.push_back({id, std::move(m), subst, currentNs_});
+        auto &sigs = program_.generics.methods[id->fqName + "." + m.name];
+        int overload = static_cast<int>(sigs.size());
+        sigs.push_back(exportSig(m.typeParams, m.params, m.returnType, subst));
+        genericIfaceMethods_.push_back({id, std::move(m), subst, currentNs_, overload});
     }
     from = std::move(keep);
 }
@@ -1261,9 +1269,10 @@ void Mono::extractGenericMethods(ClassDecl *cd, std::vector<MethodDecl> &from,
     std::vector<MethodDecl> keep;
     for (auto &m : from) {
         if (m.typeParams.empty()) { keep.push_back(std::move(m)); continue; }
-        program_.generics.methods[cd->fqName + "." + m.name].push_back(
-            exportSig(m.typeParams, m.params, m.returnType, classSubst));
-        genericMethods_.push_back({cd, std::move(m), classSubst, currentNs_});
+        auto &sigs = program_.generics.methods[cd->fqName + "." + m.name];
+        int overload = static_cast<int>(sigs.size());
+        sigs.push_back(exportSig(m.typeParams, m.params, m.returnType, classSubst));
+        genericMethods_.push_back({cd, std::move(m), classSubst, currentNs_, overload});
     }
     from = std::move(keep);
 }
@@ -1365,6 +1374,7 @@ void Mono::instantiateGenericMethods() {
                 NsScope nsScope(currentNs_, genericMethods_[gi].ns);
                 std::string inst = instName(name, args);
                 std::string key = owner->name + "." + inst;
+                if (genericMethods_[gi].overload) key += "#" + std::to_string(genericMethods_[gi].overload);
                 if (methodDone_.count(key)) continue;
                 methodDone_[key] = true;
                 // (a request reaches every class with an `m`: one whose bounds the
@@ -1401,6 +1411,7 @@ void Mono::instantiateGenericMethods() {
                 InterfaceDecl *owner = genericIfaceMethods_[gi].owner;
                 std::string inst = instName(name, args);
                 std::string key = "iface " + owner->name + "." + inst;
+                if (genericIfaceMethods_[gi].overload) key += "#" + std::to_string(genericIfaceMethods_[gi].overload);
                 if (methodDone_.count(key)) continue;
                 methodDone_[key] = true;
                 if (std::string why = brokenBound(genericIfaceMethods_[gi].tpl, args); !why.empty()) {
@@ -1463,9 +1474,11 @@ void Mono::flattenBases() {
         for (ClassDecl *b : chain) {
             for (const auto &f : b->fields)
                 if (!has(c, f.name, /*field=*/true)) c->fields.push_back(f);
+            // (by what the class had before this base: every overload of a name comes along)
+            std::vector<const MethodDecl *> lacking;
             for (const auto &m : b->methods)
-                if (!m.isStatic && !has(c, m.name, /*field=*/false))
-                    c->methods.push_back(cloneMethod(m));
+                if (!m.isStatic && !has(c, m.name, /*field=*/false)) lacking.push_back(&m);
+            for (const MethodDecl *m : lacking) c->methods.push_back(cloneMethod(*m));
         }
     }
 }
@@ -1473,8 +1486,10 @@ void Mono::flattenBases() {
 void Mono::synthesizeTraits() {
     std::unordered_map<std::string, InterfaceDecl *> ifaces;
     std::unordered_map<std::string, ClassDecl *> classes;
+    std::unordered_map<std::string, TypeAliasDecl *> aliases;
     for (auto &d : program_.decls) {
         if (auto *i = as<InterfaceDecl>(d.get())) { ifaces[i->fqName] = i; ifaces.emplace(i->name, i); }
+        else if (auto *a = as<TypeAliasDecl>(d.get())) aliases[a->fqName] = a;
         else if (auto *c = as<ClassDecl>(d.get())) classes[c->name] = c;
     }
     auto classHasMethod = [&](ClassDecl *c, const std::string &name) {
@@ -1486,6 +1501,40 @@ void Mono::synthesizeTraits() {
             cur = it->second->baseName;
         }
         return false;
+    };
+    // An interface may have several methods of a name: a class then lacks the ones whose
+    // parameters none of its own methods of that name takes. The types are compared
+    // as each declaration's namespace resolves them, aliases followed.
+    auto resolved = [&](TypeRef t, const std::string &ns, const Subst &self) {
+        NsScope scope(currentNs_, ns);
+        t = exportType(std::move(t), {}, self);
+        for (int g = 0; g < 32 && t.isNamed(); ++g) {
+            auto it = aliases.find(t.name);
+            if (it == aliases.end()) break;
+            NsScope at(currentNs_, nsOf(t.name));
+            t = exportType(it->second->target, {}, self);
+        }
+        return t;
+    };
+    auto classHasOverload = [&](ClassDecl *c, const MethodDecl &want, const std::string &wantNs, const Subst &self) {
+        std::string cur = c->name;
+        for (int g = 0; !cur.empty() && g < 100; ++g) {
+            auto it = classes.find(cur);
+            if (it == classes.end()) break;
+            for (auto &m : it->second->methods) {
+                if (m.name != want.name || m.params.size() != want.params.size()) continue;
+                std::string ns = m.ns.empty() ? nsOf(it->second->fqName) : m.ns;
+                bool same = m.params.empty() || m.params.back().variadic == want.params.back().variadic;
+                for (size_t i = 0; same && i < m.params.size(); ++i)
+                    same = resolved(m.params[i].type, ns, self) == resolved(want.params[i].type, wantNs, self);
+                if (same) return true;
+            }
+            cur = it->second->baseName;
+        }
+        return false;
+    };
+    auto overloaded = [](const InterfaceDecl &i, const std::string &name) {
+        return std::count_if(i.methods.begin(), i.methods.end(), [&](const MethodDecl &m) { return m.name == name; }) > 1;
     };
     for (auto &d : program_.decls) {
         auto *c = as<ClassDecl>(d.get());
@@ -1509,7 +1558,9 @@ void Mono::synthesizeTraits() {
             NsScope ns(currentNs_, nsOf(it->second->fqName)); // its names are the interface's
             for (const auto &m : it->second->methods) {
                 if (!m.hasBody) continue;             // abstract: class must provide it
-                if (classHasMethod(c, m.name)) continue; // overridden / already present
+                if (classHasMethod(c, m.name) &&         // overridden / already present
+                    (!overloaded(*it->second, m.name) || classHasOverload(c, m, currentNs_, selfSubst)))
+                    continue;
                 MethodDecl nm = cloneMethod(m);
                 nm.access = Access::Public;
                 nm.ns = currentNs_;

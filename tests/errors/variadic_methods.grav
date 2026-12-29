@@ -5,7 +5,7 @@ class Base {
     fn many(...xs: int) -> int { return xs.length }
     fn many(...xs: string) -> int { return xs.length }
     static fn make(...xs: int) -> int { return xs.length }
-    fn twice(xs: int) { print(xs) }
+    fn twice(...ys: int) { print(ys.length) }
     fn twice(...xs: int) { print(xs.length) }
 }
 class Drops extends Base { fn log(level: int, parts: string) { print("${level} ${parts}") } }

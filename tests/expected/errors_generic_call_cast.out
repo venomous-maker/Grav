@@ -1,0 +1,3 @@
+gravc: tests/errors/generic_call_cast.grav:5:13: parse error: type arguments of a call go after '::': write `setOf::<int>(...)`
+        let s = setOf<int>()
+                ^

@@ -647,11 +647,12 @@ function parseFile(text) {
 
   function addParams(owner, params, line, rawLine, at) {
     for (const p of params) {
-      const pm = new RegExp(`^(?:\\.\\.\\.)?(${IDENT})\\s*:\\s*(.+)$`).exec(p);
+      const pm = new RegExp(`^(\\.\\.\\.)?(${IDENT})\\s*:\\s*(.+)$`).exec(p);
       if (!pm) continue;
-      const ch = rawLine.indexOf(pm[1], at);
-      symbols.push({ name: pm[1], kind: KIND.Variable, line, ch, local: owner, type: pm[2].trim(), written: true, role: "param",
-        detail: `${pm[1]}: ${pm[2].trim()} (parameter of ${owner.name})`, doc: "", isParam: true });
+      const [, rest = "", name, of] = pm; // (`...xs: string` has the type `...string`: a sequence of them)
+      const ch = rawLine.indexOf(name, at);
+      symbols.push({ name, kind: KIND.Variable, line, ch, local: owner, type: rest + of.trim(), written: true, role: "param",
+        detail: `${rest}${name}: ${of.trim()} (parameter of ${owner.name})`, doc: "", isParam: true });
     }
   }
 }
@@ -1579,7 +1580,7 @@ class Workspace {
     if (sym.type || sym.role !== "for" || !sym.iter) return sym.type || "";
     if (/\.\./.test(sym.iter)) return "int";                                   // for (i in 0..n)
     const it = this.typeOfExpr(file, { line: sym.line, character: sym.ch }, sym.iter, depth + 1);
-    if (it === "string" || /\]$|^(?:[\w.]+\.)?Array</.test(it)) return this.elementType(file, it);
+    if (it === "string" || /\]$|^\.\.\.|^(?:[\w.]+\.)?Array</.test(it)) return this.elementType(file, it);
     const r = it ? this.loopElement(file, it, 0) : "";
     return /^[A-Z]$/.test(r) ? "" : r;
   }
@@ -1698,7 +1699,7 @@ class Workspace {
   elementType(file, t) {
     let m, r = "";
     if (t === "string") r = "string";
-    else if ((m = /^(.+)\[\d*\]$/.exec(t))) r = m[1];                       // int[3], T[]
+    else if ((m = /^\.\.\.(.+)$/.exec(t) || /^(.+)\[\d*\]$/.exec(t))) r = m[1];    // a variadic parameter; int[3], T[]
     else if ((m = /^(?:[\w.]+\.)?Array<(.+)>$/.exec(t))) r = m[1];
     else if (t) {
       const get = this.membersOf(file, t).find((x) => ["get", "at"].includes(x.sym.name) && x.sym.returns);
@@ -1923,7 +1924,11 @@ class Workspace {
       // a namespace or alias prefix: std.collections.<cursor>, col.<cursor>
       const nsItems = this.namespaceMembers(file, expr);
       for (const s of nsItems) push(s.name, COMPLETION_KIND[s.kind] || 6, s.detail, s.doc);
-      if (t) {
+      if (t && t.startsWith("...")) { // a variadic parameter: all it has
+        push("length", COMPLETION_KIND[KIND.Field] || 5, "length: int", "How many arguments were given.");
+        push("size", COMPLETION_KIND[KIND.Method], "size() -> int", "How many arguments were given.");
+        push("isEmpty", COMPLETION_KIND[KIND.Method], "isEmpty() -> bool", "Whether none was given.");
+      } else if (t) {
         for (const { sym } of this.membersOf(file, t)) {
           if (sym.kind === KIND.Constructor || sym.name.startsWith("operator")) continue;   // used as syntax, not by name
           if (isTypeName && sym.kind !== KIND.EnumMember && !sym.isStatic) continue;   // Type.<static members>
