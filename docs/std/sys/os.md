@@ -88,7 +88,7 @@ fn main() {
 - `static fn getEnv(name: string) -> string` — An environment variable ("" when unset).
 - `static fn getEnvOr(name: string, fallback: string) -> string` — An environment variable, or `fallback` when unset.
 - `static fn hasEnv(name: string) -> bool` — Whether an environment variable is set.
-- `static fn setEnv(name: string, value: string) -> bool` — Sets an environment variable (for this process and its children); whether it worked.
+- `static fn setEnv(name: string, value: string) -> bool` — Sets an environment variable (for this process and its children); whether it worked. A new "TZ" is the local time zone from then on.
 - `static fn unsetEnv(name: string) -> bool` — Removes an environment variable; whether it worked.
 - `static fn isTerminal() -> bool` — Is stdout attached to a terminal (vs. a pipe or file)?
 

@@ -48,6 +48,12 @@ Packages state the compiler versions they need in `grav.toml`
   thread uses it, for libraries that want to be started. See
   [DynLib](docs/std/sys/dynlib.md).
 
+- `Json.write(sb, value)` appends a string, number, boolean, `null` or `JsonValue` to a
+  `StringBuilder` as JSON, with no string made on the way, and `JsonValue.writeTo(sb)` does it
+  for a value. See [JSON](docs/std/data/json.md).
+- `Decimal.tryFromFloat(x)`: as `fromFloat`, but `null` for NaN, an infinity, or a float of
+  more than 38 digits.
+
 ### Changed
 
 - With `f(x: int, y: int = 0)` and `f(x: int, ...ys: int)`, `f(1)` calls the first, with its
@@ -64,6 +70,26 @@ Packages state the compiler versions they need in `grav.toml`
 - Cancelling a `Context` interrupts `TcpStream.connect(host, port, ctx)` and an `HttpClient`
   request while they are still connecting or looking the name up, with a `CancelledError`.
   Only a deadline did, and it did not cover the lookup.
+
+- Calls on a `readonly` field (`self.items.push(x)`), and the field passed to a call, no
+  longer count a reference: half the instructions of a small call, and between threads that
+  share the object over 20 times as fast. The count stays where something may take the value
+  away during the call (see [Memory](docs/learn/15-memory.md#reference-counting)).
+- `for ((k, v) in map)` is as fast as `map.forEach(...)`: about 3 times as fast as before for a
+  `HashMap`, and 2.5 for a `Map`. The names a destructuring binds (`let (a, b) = pair` too)
+  borrow what they read.
+- The text of a float (`str`, `print`, interpolation, `StringBuilder.appendFloat`, JSON) is
+  worked out in integers: 6 to 10 times as fast, with the same result for every value.
+- `DateTime.tryParse` and `parse` without a zone are 5 times as fast, and `toString`, `iso`,
+  `isoUtc`, `isoLocal`, `date` and `time` 4 to 7 times: the local zone's offset is remembered.
+  `OS.setEnv("TZ", ...)` now takes effect at once; before, only what ran first counted.
+- SHA-256, HMAC-SHA256 and PBKDF2 in `Hash` use the processor's SHA instructions on x86-64: 3
+  times as fast for a short text, 6 for a long one. `Crypto.sha256` and `Crypto.hmac("sha256")`
+  of up to 2 KB use them too: 2 to 3 times as fast.
+- `Decimal.fromFloat` is 7 times as fast, and `Json.quote` 1.5 times for text with nothing to
+  escape.
+- `Array.distinct` takes time in proportion to the length for numbers, text, bool and enums (it
+  compared every pair). Objects and `any`, whose `==` may be their own, are still compared so.
 
 ### Fixed
 
@@ -95,6 +121,9 @@ Packages state the compiler versions they need in `grav.toml`
 
 - Editors reported `@directive(...)` as not closed in an Apogee view when a string in its
   arguments held an escaped quote.
+
+- The right side of an operator method (`a == self.b`) is held for the call, as its left side
+  and other arguments are: the method could release it while using it.
 
 ## 1.24.0 (2026-12-29)
 

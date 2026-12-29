@@ -1,0 +1,22 @@
+running 20 tests
+  ok    calls through readonly fields
+  ok    what a readonly field held outlives its object when kept
+  ok    the object's last reference is dropped during the call
+  ok    the last reference is dropped while a readonly string is an argument
+  ok    free() of the object during the call
+  ok    another object's constructor replaces the field during the call
+  ok    reflection replaces the field during the call
+  ok    inline C replaces the field during the call
+  ok    a struct inside a readonly field
+  ok    chains of readonly fields
+  ok    the last reference is dropped by an operator, or by toString()
+  ok    an exception through a call on a readonly field
+  ok    for ((k, v) in map): the map changes under the names
+  ok    for ((k, v) in map): the names are stored into
+  ok    for ((k, v) in map): the names outlive the loop
+  ok    destructured names returned
+  ok    destructured names, exceptions and defer
+  ok    every kind of map gives the same entries both ways
+  ok    nothing is left alive
+  ok    threads calling through one readonly field
+result: 20 passed, 0 failed

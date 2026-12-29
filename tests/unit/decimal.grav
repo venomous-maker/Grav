@@ -49,3 +49,33 @@ test "errors" {
              "a Decimal's scale is 0 to 38, not 40\n" +
              "99999999999999999999999999999999999999 does not fit in a long")
 }
+
+test "tryFromFloat and fromFloat: the shortest decimal, or null" {
+    assertEq(Decimal.tryFromFloat(0.1).toString(), "0.1")
+    assertEq(Decimal.tryFromFloat(-19.99).toString(), "-19.99")
+    assertEq(Decimal.tryFromFloat(0.1 + 0.2).toString(), "0.30000000000000004")
+    assertEq(Decimal.tryFromFloat(100.0).toString(), "100")
+    assertEq(Decimal.tryFromFloat(-0.0).toString(), "0")
+    assertEq(Decimal.tryFromFloat(1e20).toString(), "100000000000000000000")
+    assertEq(Decimal.tryFromFloat(1.5e-7).scale(), 8)
+    assertEq(Decimal.tryFromFloat(1e37).toString(), "1" + Str.repeat("0", 37))
+    assertEq(Decimal.tryFromFloat(1e-38).scale(), 38)
+    let zero = 0.0
+    for (x in [zero / zero, 1.0 / zero, -1.0 / zero, 1e38, -1e300, 1e-39, 5e-324]) {
+        assert(Decimal.tryFromFloat(x) == null)
+        let said = ""
+        try { Decimal.fromFloat(x) } catch (e: ValueError) { said = e.message() }
+        assert(said.contains("decimal number"))
+    }
+    // as its text reads, on many values
+    let wrong = 0
+    let seed = 1 as long
+    for (i in 0..20000) {
+        seed = (seed * 25214903917 + 11) & 281474976710655
+        let x = ((seed / 8) as float) / (i % 4 == 0 ? 100.0 : i % 4 == 1 ? 7.0 : i % 4 == 2 ? 1048576.0 : 1e25)
+        let a = Decimal.tryFromFloat(x)
+        let b = Decimal.tryParse(str(x))
+        if ((a == null) != (b == null) || (a != null && (!(a == b) || a.scale() != b.scale()))) { wrong += 1 }
+    }
+    assertEq(wrong, 0)
+}

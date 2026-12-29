@@ -46,6 +46,9 @@ true
   hour, `%M` minute, `%S` second, `%A` weekday name, `%B` month name, and more.
 - `date()` is `YYYY-MM-DD`, `time()` is `HH:MM:SS`, and `print` shows both.
 - `==`, `<`, `>` and the rest compare moments.
+- The local zone is the environment's `TZ`, else the system's. A program that changes
+  it with `OS.setEnv("TZ", "Asia/Tokyo")` sees the new zone at once (inline C calls
+  `tzset()` after `setenv`).
 
 ## Parsing and calendar arithmetic
 

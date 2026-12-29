@@ -1,5 +1,8 @@
-running 3 tests
+running 6 tests
   ok    UTC and HTTP dates
   ok    UTC without the C library's time-zone lock: far dates, leap days, offsets
   ok    local dates: fields round trip through of() and parse() all year (any zone)
-result: 3 passed, 0 failed
+  ok    local times across every change of offset, one zone after another
+  ok    a changed TZ takes effect at once
+  ok    dates as text: every year width, and the microseconds
+result: 6 passed, 0 failed

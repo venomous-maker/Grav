@@ -101,6 +101,11 @@ namespace std.collections {
     static const int grav_hm_zero_hs[1];
     #define GRAV_HM_FITS_ZERO(m) (GRAV_HM_INTER(m) ? 2 * GRAV_HM_M(m) <= sizeof grav_hm_zero : (sizeof(*(m)->ks) <= sizeof grav_hm_zero && sizeof(*(m)->vs) <= sizeof grav_hm_zero))
     #define GRAV_HM_SHARED(m) ((const unsigned char*)(m)->used == grav_hm_zero_used)
+    /* The first used slot at or after j, or -1. */
+    static inline int grav_hm_next_used(const unsigned char* used, int cap, int j) {
+        while (j < cap && !used[j]) j++;
+        return j < cap ? j : -1;
+    }
     static void* grav_hm_calloc(int n, size_t elem) {
         void* p = calloc((size_t)n, elem ? elem : 1);
         if (!p) { abort(); }
@@ -425,13 +430,17 @@ namespace std.collections {
         public fn iterator() -> HashMapIterator<K, V> { return new HashMapIterator<K, V>(self); }
         // (for iterators) The first used slot at or after `i`, or -1.
         public fn __slotFrom(i: int) -> int {
-            let j = i;
-            while (j < self.cap) { if (self.used[j] != 0) { return j; } j += 1; }
-            return -1;
+            return %{ grav_hm_next_used(self->used, self->cap, i) %} as int;
         }
         // (for iterators) The key and the value in used slot `i`.
         public fn __keyAt(i: int) -> K { return self.ks[i * %{ GRAV_HM_KST(self) %} as int]; }
         public fn __valueAt(i: int) -> V { return self.vs[i * %{ GRAV_HM_VST(self) %} as int]; }
+        // (for iterators) The entry in used slot `i`.
+        public fn __entryAt(i: int) -> Entry<K, V> {
+            let k = i * %{ GRAV_HM_KST(self) %} as int;
+            let v = i * %{ GRAV_HM_VST(self) %} as int;
+            return Entry<K, V> { first: self.ks[k], second: self.vs[v] };
+        }
         // Calls f with each key and its value (in no particular order).
         public fn forEach(f: fn(K, V)) {
             let kst = %{ GRAV_HM_KST(self) %} as int;
@@ -534,32 +543,33 @@ namespace std.collections {
 
     // Walks a HashMap's entries, slot by slot.
     class HashMapIterator<K, V> implements Iterator<Entry<K, V>> {
-        private map: HashMap<K, V>
+        private readonly map: HashMap<K, V>
         private at: int
         constructor(map: HashMap<K, V>) { self.map = map; self.at = map.__slotFrom(0); }
         public fn hasNext() -> bool { return self.at >= 0; }
         public fn next() -> Entry<K, V> {
-            if (self.at < 0) { throw new StateError("HashMap iterator: no more entries"); }
-            let m = self.map;
+            if (self.at < 0) { self.ended(); }
             let at = self.at;
-            self.at = m.__slotFrom(at + 1);
-            return Entry<K, V> { first: m.__keyAt(at), second: m.__valueAt(at) };
+            self.at = %{ grav_hm_next_used(self->map->used, self->map->cap, at + 1) %} as int;
+            return self.map.__entryAt(at);
         }
+        // (apart, so that next() is small enough to go into the loop)
+        private fn ended() { throw new StateError("HashMap iterator: no more entries"); }
     }
 
     // Walks a HashMap's keys, slot by slot (HashSet's iterator).
     class HashKeyIterator<K, V> implements Iterator<K> {
-        private map: HashMap<K, V>
+        private readonly map: HashMap<K, V>
         private at: int
         constructor(map: HashMap<K, V>) { self.map = map; self.at = map.__slotFrom(0); }
         public fn hasNext() -> bool { return self.at >= 0; }
         public fn next() -> K {
-            if (self.at < 0) { throw new StateError("HashSet iterator: no more elements"); }
-            let m = self.map;
+            if (self.at < 0) { self.ended(); }
             let at = self.at;
-            self.at = m.__slotFrom(at + 1);
-            return m.__keyAt(at);
+            self.at = %{ grav_hm_next_used(self->map->used, self->map->cap, at + 1) %} as int;
+            return self.map.__keyAt(at);
         }
+        private fn ended() { throw new StateError("HashSet iterator: no more elements"); }
     }
 
 }

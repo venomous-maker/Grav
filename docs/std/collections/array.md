@@ -174,7 +174,7 @@ of numbers and strings `sum`, `min`, `max`, `sort()`, `sortDescending()` and
 - `fn drop(n: int) -> Array<T>` — Everything after the first `n` elements, as a new array.
 - `fn takeWhile(keep: fn(T) -> bool) -> Array<T>` — The elements from the start for as long as `keep` holds.
 - `fn dropWhile(skip: fn(T) -> bool) -> Array<T>` — The elements after the leading run for which `skip` holds.
-- `fn distinct() -> Array<T>` — Each element once, in first-seen order (compared with ==; O(n²), fine for small arrays).
+- `fn distinct() -> Array<T>` — Each element once, in first-seen order (compared with ==). O(n) for numbers, text, bool and enums; O(n²) for objects and `any`, whose == may be their own: for many of those, distinctBy(key).
 - `fn reversed() -> Array<T>` — A new array in reverse order (reverse() reverses this one in place).
 - `fn sorted(cmp: fn(T, T) -> int) -> Array<T>` — A sorted copy (sortBy sorts this one in place).
 - `fn flatMap<U>(f: fn(T) -> Array<U>) -> Array<U>` — f applied to every element, with the resulting arrays joined into one.

@@ -25,6 +25,7 @@ namespace std.types {
     #include <stdlib.h>
     #include <string.h>
     #include <stdio.h>
+    #include <math.h>
     /* The unscaled value is a 128-bit integer. Where the C compiler has one
        (GCC, Clang) the GI_ macros are its operators; elsewhere (TinyCC, used for
        quick debug builds) they work on two 64-bit words. GRAV_NO_INT128 forces
@@ -133,7 +134,7 @@ namespace std.types {
     #define GI_SUBO(a, b, r) gi_subo(a, b, r)
     #endif
     static grav_i128 grav_dec_pow10(int n) { grav_i128 r = GI_FROM(1); while (n-- > 0) r = GI_MUL(r, GI_FROM(10)); return r; }
-    static int grav_dec_fits(grav_i128 v) { grav_i128 lim = grav_dec_pow10(38); return GI_LT(v, lim) && GI_LT(GI_NEG(lim), v); }
+    static int grav_dec_fits(grav_i128 v) { grav_i128 lim = grav_dec_join(0x4b3b4ca85a86c47aLL, 0x098a224000000000LL) /* 10^38 */; return GI_LT(v, lim) && GI_LT(GI_NEG(lim), v); }
     /* a * 10^k: 1 when it fits in 38 digits. */
     static int grav_dec_up(grav_i128 a, int k, grav_i128* out) {
         while (k-- > 0) if (GI_MULO(a, GI_FROM(10), &a)) return 0;
@@ -291,6 +292,22 @@ namespace std.types {
         *out = grav_dec_make(neg ? GI_NEG(v) : v, frac);
         return out->ok;
     }
+    /* The shortest decimal that reads back as x, from its digits (not by way of their
+       text): 0 for NaN, an infinity, or one of more than 38 digits or places. */
+    static int grav_dec_from_float(double x, grav_dec_r* out) {
+        unsigned long long d;
+        int e, p;
+        if (x > -1e15 && x < 1e15 && x == (double)(long long)x) { *out = grav_dec_make(GI_FROM((long long)x), 0); return 1; }
+        if (!isfinite(x)) return 0;
+        if (!(p = grav_shortest(x, 0, &d, &e))) { char b[32]; return grav_dec_parse(grav_dtoa(x, b), out); }
+        while (d % 10 == 0) { d /= 10; p--; }
+        int scale = p - 1 - e;                                  /* x is d / 10^scale */
+        grav_i128 v = GI_FROM((long long)d);
+        if (scale < 0) { if (!grav_dec_up(v, -scale, &v)) return 0; scale = 0; }
+        if (scale > 38) return 0;
+        *out = grav_dec_make(x < 0 ? GI_NEG(v) : v, scale);
+        return 1;
+    }
     static const char* grav_dec_text(long long h, long long l, int scale) {
         grav_i128 v = grav_dec_join(h, l);
         char digits[48];
@@ -353,11 +370,24 @@ namespace std.types {
             return new Decimal(h, l, s);
         }
         // The float `x` as the shortest decimal that reads back as it (0.1 is 0.1,
-        // not 0.1000000000000000055...); ValueError for NaN and infinities.
+        // not 0.1000000000000000055...); ValueError for NaN and infinities, and for
+        // one that needs more than 38 digits (1e300, 1e-300).
         static fn fromFloat(x: float) -> Decimal {
-            let text = %{ ({ char* b_ = grav_str_alloc(40); if (!isfinite(x)) b_[0] = 0; else for (int p_ = 15; p_ <= 17; p_++) { snprintf(b_, 40, "%.*g", p_, x); if (strtod(b_, 0) == x) break; } b_; }) %} as string;
-            if (text == "") { throw new ValueError("${x} is not a decimal number"); }
-            return Decimal.parse(text);
+            let d = Decimal.tryFromFloat(x);
+            if (d == null) {
+                if (%{ !isfinite(x) %} as bool) { throw new ValueError("${x} is not a decimal number"); }
+                throw new ValueError("not a decimal number (of up to 38 digits): '${x}'");
+            }
+            return d;
+        }
+        // As fromFloat, but null when the float is not one: NaN, an infinity, or more
+        // than 38 digits.
+        static fn tryFromFloat(x: float) -> Decimal {
+            let h = 0 as long;
+            let l = 0 as long;
+            let s = 0;
+            if (!(%{ ({ grav_dec_r r_; int ok_ = grav_dec_from_float(x, &r_); if (ok_) { h = r_.hi; l = r_.lo; s = r_.scale; } ok_; }) %} as bool)) { return null; }
+            return new Decimal(h, l, s);
         }
 
         // Digits after the point.

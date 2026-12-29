@@ -59,9 +59,47 @@ namespace std.sys {
         long long days = grav_days_from_civil(y, (unsigned)mon + 1, 1) + (long long)t->tm_mday - 1;
         return days * 86400 + (long long)t->tm_hour * 3600 + (long long)t->tm_min * 60 + t->tm_sec;
     }
-    /* The local zone's offset at `ts` (localtime_r reads the zone once; mktime
-       re-checks /etc/localtime on every call, a stat under the global lock). */
-    static long long grav_off_at(long long ts) { time_t tt = (time_t)ts; struct tm l; localtime_r(&tt, &l); return grav_timegm(&l) - ts; }
+    /* tzset() that also counts: what is remembered of the zone (grav_off_at) is only
+       good until the next one. Inline C that calls tzset() after changing TZ gets this
+       one; Env.set("TZ", ...) calls it too (sys/os.grav has the same lines). */
+    #ifndef GRAV_TZSET
+    #define GRAV_TZSET
+    static unsigned grav_tz_epoch = 0;
+    static GRAV_UNUSED void grav_tzset(void) { tzset(); __atomic_add_fetch(&grav_tz_epoch, 1, __ATOMIC_RELEASE); }
+    #define tzset grav_tzset
+    #endif
+    /* The local zone's offset at `ts`, asked of the C library (localtime_r reads the zone
+       once; mktime re-checks /etc/localtime on every call, a stat under the global lock). */
+    static long long grav_off_asked(long long ts) { time_t tt = (time_t)ts; struct tm l; if (!localtime_r(&tt, &l)) return 0; return grav_timegm(&l) - ts; }
+    /* The same, remembered: localtime_r takes a process-wide lock too, and a row read from
+       a database asks two or three times for each date. Time is cut in spans of 2^18
+       seconds (3 days); a span with the same offset at both ends has it all through (no
+       zone changes its offset and changes it back in under 4 days), and one that holds
+       a change is remembered as mixed, and always asked. An entry is one word, read and
+       written whole, so threads share them without a lock:
+       the zone's generation (26 bits), the span (20), the offset + 2^17 (18; all ones: mixed). */
+    #define GRAV_TZ_SPANS 2048                                  /* (17 years of dates, 16 KB) */
+    static unsigned long long grav_tz_seen[GRAV_TZ_SPANS];
+    static long long grav_off_at(long long ts) {
+        if (ts < -(1LL << 37) || ts >= 1LL << 37) return grav_off_asked(ts);       /* (past the year 6325) */
+        unsigned long long span = (unsigned long long)(ts + (1LL << 37)) >> 18;
+        unsigned long long gen = __atomic_load_n(&grav_tz_epoch, __ATOMIC_ACQUIRE) % 0x3ffffffU + 1;
+        unsigned long long key = gen << 20 | span, *slot = &grav_tz_seen[span % GRAV_TZ_SPANS];
+        unsigned long long w = __atomic_load_n(slot, __ATOMIC_RELAXED);
+        if (w >> 18 != key) {
+            long long from = ts & ~((1LL << 18) - 1), a = grav_off_asked(from), b = grav_off_asked(from + (1LL << 18));
+            int same = a == b && a > -(1LL << 17) && a < (1LL << 17) - 1;
+            w = key << 18 | (same ? (unsigned long long)(a + (1LL << 17)) : (1ULL << 18) - 1);
+            __atomic_store_n(slot, w, __ATOMIC_RELAXED);
+        }
+        w &= (1ULL << 18) - 1;
+        return w == (1ULL << 18) - 1 ? grav_off_asked(ts) : (long long)w - (1LL << 17);
+    }
+    /* localtime_r's fields, but for the zone's own (tm_isdst, tm_zone, tm_gmtoff). */
+    static void grav_local_tm(long long ts, struct tm* t) {
+        if (ts < -(1LL << 37) || ts >= 1LL << 37) { time_t tt = (time_t)ts; if (!localtime_r(&tt, t)) memset(t, 0, sizeof *t); return; }
+        grav_utc_tm(ts + grav_off_at(ts), t);
+    }
     /* mktime with tm_isdst -1: the fields as UTC, less the offset in force then
        (found twice: the first guess may be across a change of offset; in a skipped
        hour, the earlier offset, as glibc does). Rows of dates read from a database
@@ -74,15 +112,42 @@ namespace std.sys {
         long long o3 = grav_off_at(u - o2);
         return o3 == o2 ? u - o2 : u - (o1 > o2 ? o2 : o1);
     }
-    /* "YYYY-MM-DDTHH:MM:SS" in UTC. */
-    static const char* grav_iso_utc(long long ts) {
-        struct tm t; grav_utc_tm(ts, &t);
-        char* b = grav_str_alloc(32);
-        snprintf(b, 32, "%04d-%02d-%02dT%02d:%02d:%02d", t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec);
-        return b;
+    static char* grav_put2(char* o, int v) { o[0] = (char)('0' + v / 10); o[1] = (char)('0' + v % 10); return o + 2; }
+    /* A moment as text, `parts` the sum of: 1 the date, 2 the time, 4 `sep` between them,
+       8 the microseconds when not 0; then `zone`: 0 nothing, 1 "Z" (the fields in UTC), 2 the
+       local offset ("+03:00"). As strftime's %Y-%m-%d and %H:%M:%S. */
+    static const char* grav_dt_text(long long ts, int us, int parts, char sep, int zone) {
+        struct tm t;
+        char b[80], *o = b;
+        if (zone == 1) grav_utc_tm(ts, &t); else grav_local_tm(ts, &t);
+        int y = t.tm_year + 1900;
+        if (parts & 1) {
+            if (y >= 1000 && y <= 9999) { o = grav_put2(grav_put2(o, y / 100), y % 100); }
+            else if (zone == 1) o += snprintf(o, 16, "%04d", y);
+            else o += strftime(o, 16, "%Y", &t);
+            *o++ = '-'; o = grav_put2(o, t.tm_mon + 1); *o++ = '-'; o = grav_put2(o, t.tm_mday);
+        }
+        if (parts & 4) *o++ = sep;
+        if (parts & 2) { o = grav_put2(o, t.tm_hour); *o++ = ':'; o = grav_put2(o, t.tm_min); *o++ = ':'; o = grav_put2(o, t.tm_sec); }
+        if (parts & 8 && us) {
+            *o++ = '.';
+            for (int k = 5, u = us; k >= 0; k--, u /= 10) o[k] = (char)('0' + u % 10);
+            o += 6;
+        }
+        if (zone == 1) *o++ = 'Z';
+        else if (zone == 2) {
+            long long off = grav_off_at(ts), a = off < 0 ? -off : off;
+            *o++ = off < 0 ? '-' : '+';
+            o = grav_put2(o, (int)(a / 3600)); *o++ = ':'; o = grav_put2(o, (int)(a / 60 % 60));
+        }
+        size_t n = (size_t)(o - b);
+        char* r = grav_str_new(n);
+        memcpy(r, b, n); r[n] = 0;
+        return r;
     }
     static int grav_tm_field(long long ts, int field) {
-        time_t tt = (time_t)ts; struct tm tmv; struct tm* m = localtime_r(&tt, &tmv); /* thread-safe */
+        struct tm tmv, *m = &tmv;
+        grav_local_tm(ts, m);
         switch (field) {
             case 0: return m->tm_year + 1900;
             case 1: return m->tm_mon + 1;
@@ -94,20 +159,24 @@ namespace std.sys {
             default: return m->tm_yday + 1;
         }
     }
+    static const char* grav_strftime_tm(const char* fmt, const struct tm* t) {
+        char b[256];
+        size_t n = strftime(b, sizeof b, fmt, t);
+        char* r = grav_str_new(n);
+        memcpy(r, b, n); r[n] = 0;
+        return r;
+    }
     static const char* grav_strftime(long long ts, const char* fmt) {
-        time_t tt = (time_t)ts; struct tm tmv; struct tm* m = localtime_r(&tt, &tmv); /* thread-safe */
-        char* b = grav_str_alloc(256); if (!strftime(b, 256, fmt, m)) b[0] = 0; return b;
+        struct tm t;
+        /* (%Z, %z, %s, and %c and %+ in some locales, read the zone's own fields) */
+        if (strpbrk(fmt, "Zzsc+")) { time_t tt = (time_t)ts; if (!localtime_r(&tt, &t)) memset(&t, 0, sizeof t); }
+        else grav_local_tm(ts, &t);
+        return grav_strftime_tm(fmt, &t);
     }
     /* strftime in UTC. */
     static const char* grav_strftime_utc(long long ts, const char* fmt) {
-        struct tm tmv; grav_utc_tm(ts, &tmv);
-        char* b = grav_str_alloc(256); if (!strftime(b, 256, fmt, &tmv)) b[0] = 0; return b;
-    }
-    /* The local zone's offset from UTC at `ts`, in seconds (east positive). */
-    static long long grav_utc_offset(long long ts) {
-        time_t tt = (time_t)ts; struct tm l;
-        localtime_r(&tt, &l);
-        return grav_timegm(&l) - ts;
+        struct tm t; grav_utc_tm(ts, &t);
+        return grav_strftime_tm(fmt, &t);
     }
     /* From UTC calendar fields (out-of-range fields roll over). */
     static long long grav_from_utc(int y, int mo, int d, int h, int mi, int s) {
@@ -275,16 +344,11 @@ namespace std.sys {
         // strftime patterns, e.g. "%Y-%m-%d %H:%M".
         public fn format(fmt: string) -> string { let t = self.ts; return %{ grav_strftime(t, fmt) %} as string; }
         // The date as "YYYY-MM-DD".
-        public fn date() -> string { return self.format("%Y-%m-%d"); }
+        public fn date() -> string { let t = self.ts; return %{ grav_dt_text(t, 0, 1, 0, 0) %} as string; }
         // The time of day as "HH:MM:SS".
-        public fn time() -> string { return self.format("%H:%M:%S"); }
+        public fn time() -> string { let t = self.ts; return %{ grav_dt_text(t, 0, 2, 0, 0) %} as string; }
         // "YYYY-MM-DD HH:MM:SS", with ".ffffff" when the microseconds are not 0.
-        fn toString() -> string { return self.format("%Y-%m-%d %H:%M:%S") + self.fraction(); }
-        private fn fraction() -> string {
-            if (self.us == 0) { return ""; }
-            let u = self.us;
-            return %{ ({ char* b = grav_str_alloc(8); snprintf(b, 8, ".%06d", u); b; }) %} as string;
-        }
+        fn toString() -> string { let t = self.ts; let u = self.us; return %{ grav_dt_text(t, u, 15, ' ', 0) %} as string; }
 
         // A moment `s` seconds later (earlier when negative).
         public fn addSeconds(s: long) -> DateTime { return DateTime.at(self.ts + s, self.us as long); }
@@ -325,7 +389,9 @@ namespace std.sys {
             let secs = 0 as long;
             let us = 0;
             if (!(%{ grav_dt_iso(text, &secs, &us) %} as bool)) { return null; }
-            return DateTime.fromUnix(secs, us);
+            let d = new DateTime(secs);
+            d.us = us;
+            return d;
         }
         // Parses `text` with a strptime pattern such as "%d/%m/%Y %H:%M" (local time);
         // ValueError when it does not fit.
@@ -343,21 +409,16 @@ namespace std.sys {
         }
         // "YYYY-MM-DDTHH:MM:SS" (ISO 8601, local time), with ".ffffff" when the
         // microseconds are not 0.
-        public fn iso() -> string { return self.format("%Y-%m-%dT%H:%M:%S") + self.fraction(); }
+        public fn iso() -> string { let t = self.ts; let u = self.us; return %{ grav_dt_text(t, u, 15, 'T', 0) %} as string; }
         // "YYYY-MM-DDTHH:MM:SSZ" in UTC (RFC 3339, as JSON APIs and logs write it),
         // with ".ffffff" when the microseconds are not 0. DateTime.parse reads it back.
-        public fn isoUtc() -> string { let t = self.ts; return (%{ grav_iso_utc(t) %} as string) + self.fraction() + "Z"; }
+        public fn isoUtc() -> string { let t = self.ts; let u = self.us; return %{ grav_dt_text(t, u, 15, 'T', 1) %} as string; }
         // ISO 8601 in local time with the zone's offset ("2026-11-21T15:00:00+03:00").
-        public fn isoLocal() -> string {
-            let off = self.utcOffsetSeconds();
-            let sign = off < 0 ? "-" : "+";
-            let a = off < 0 ? -off : off;
-            return self.iso() + sign + Str.padLeft(str(a / 3600), 2, "0") + ":" + Str.padLeft(str((a / 60) % 60), 2, "0");
-        }
+        public fn isoLocal() -> string { let t = self.ts; let u = self.us; return %{ grav_dt_text(t, u, 15, 'T', 2) %} as string; }
         // strftime patterns in UTC ("%Y-%m-%d %H:%M").
         public fn formatUtc(fmt: string) -> string { let t = self.ts; return %{ grav_strftime_utc(t, fmt) %} as string; }
         // The local zone's offset from UTC at this moment, in seconds (east positive).
-        public fn utcOffsetSeconds() -> long { let t = self.ts; return %{ grav_utc_offset(t) %} as long; }
+        public fn utcOffsetSeconds() -> long { let t = self.ts; return %{ grav_off_at(t) %} as long; }
         // As an HTTP date: "Sun, 06 Nov 1994 08:49:37 GMT" (Last-Modified, Expires, cookies).
         public fn httpDate() -> string { return self.formatUtc("%a, %d %b %Y %H:%M:%S GMT"); }
         // From UTC calendar fields (out-of-range fields roll over).

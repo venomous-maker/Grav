@@ -47,7 +47,8 @@ Output:
 
 `append` takes strings and, through an overload, any other value (shown as
 `print` would). `appendChar` adds a code point, `insert` puts text at a byte
-position, and `print(sb)` prints the contents.
+position, and `print(sb)` prints the contents. To append a value as JSON, use
+[`Json.write(sb, value)`](../data/json.md).
 
 ## API
 

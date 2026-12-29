@@ -50,3 +50,73 @@ test "local dates: fields round trip through of() and parse() all year (any zone
     }
     assertEq(Str.join(bad, ", "), "")
 }
+
+// ── the local zone's offset is remembered between calls: what it says is checked
+//    against the C library, asked each time ──────────────────────────────────
+
+fn asked(ts: long) -> string {
+    return %{ ({ time_t t = (time_t)ts; struct tm m; localtime_r(&t, &m); char* b = grav_str_alloc(40);
+                 size_t n = strftime(b, 40, "%Y-%m-%d %H:%M:%S", &m); b[n] = 0; b; }) %} as string
+}
+fn offsetAsked(ts: long) -> long { return %{ ({ time_t t = (time_t)ts; struct tm m; localtime_r(&t, &m); (long long)m.tm_gmtoff; }) %} as long }
+
+// How many moments (around every change of offset from 1900 to 2100, and all over) come
+// out other than the C library has them.
+fn wrongIn(zone: string) -> int {
+    OS.setEnv("TZ", zone)
+    let wrong = 0
+    let step = 200000 as long
+    let at = -2200000000 as long
+    let before = offsetAsked(at)
+    let check = fn(ts: long) -> int {
+        let d = DateTime.fromUnix(ts)
+        return d.toString() == asked(ts) && d.utcOffsetSeconds() == offsetAsked(ts) && DateTime.parse(d.isoLocal()).unix() == ts + offsetAsked(ts) % 60 ?   // (isoLocal has no seconds of offset)
+             0 : 1
+    }
+    while (at < 4100000000) {
+        let next = at + step
+        let o = offsetAsked(next)
+        if (o != before) {
+            let lo = at
+            let hi = next
+            while (hi - lo > 1) { let m = (lo + hi) / 2; if (offsetAsked(m) == before) { lo = m } else { hi = m } }
+            for (k in [-86400, -3600, -1, 0, 1, 3599, 3600, 86400]) { wrong += check(hi + k) }
+        }
+        if (at % 7 == 0) { wrong += check(at) }
+        before = o
+        at = next
+    }
+    return wrong
+}
+
+test "local times across every change of offset, one zone after another" {
+    let was = OS.getEnvOr("TZ", "-")
+    for (z in ["America/New_York", "Europe/London", "Africa/Nairobi", "Australia/Lord_Howe", "Africa/Casablanca", "Asia/Kathmandu",
+               "EST5EDT,M3.2.0,M11.1.0", "UTC"]) {
+        assertEq("${z}: ${wrongIn(z)}", "${z}: 0")
+    }
+    if (was == "-") { OS.unsetEnv("TZ") } else { OS.setEnv("TZ", was) }
+}
+
+test "a changed TZ takes effect at once" {
+    let was = OS.getEnvOr("TZ", "-")
+    let d = DateTime.fromUnix(1720000000)
+    OS.setEnv("TZ", "Asia/Tokyo")
+    assertEq(d.toString(), "2024-07-03 18:46:40")
+    assertEq(DateTime.parse("2024-07-03 18:46:40").unix(), 1720000000)
+    OS.setEnv("TZ", "America/New_York")
+    assertEq(d.isoLocal(), "2024-07-03T05:46:40-04:00")
+    assertEq(DateTime.parse("2024-07-03 05:46:40").unix(), 1720000000)
+    %{ setenv("TZ", "Asia/Kolkata", 1); tzset(); %}                      // (inline C as well)
+    assertEq(d.isoLocal(), "2024-07-03T15:16:40+05:30")
+    if (was == "-") { OS.unsetEnv("TZ") } else { OS.setEnv("TZ", was) }
+}
+
+test "dates as text: every year width, and the microseconds" {
+    let d = DateTime.fromUnix(1720000000, 5)
+    assertEq(d.isoUtc(), "2024-07-03T09:46:40.000005Z")
+    assertEq(d.iso(), d.toString()[..10] + "T" + d.toString()[11..])
+    assertEq(d.date() + " " + d.time() + ".000005", d.toString())
+    assertEq(new DateTime(-62135596800).isoUtc(), "0001-01-01T00:00:00Z")
+    assertEq(new DateTime(253402300800).isoUtc(), "10000-01-01T00:00:00Z")
+}

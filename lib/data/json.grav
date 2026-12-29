@@ -187,9 +187,28 @@ namespace std.data {
         for (int i = 0; i < pos && s[i]; i++) col = s[i] == '\n' ? 1 : col + 1;
         return col;
     }
+    /* How many bytes of s, from i on, go into a JSON string as they are (n at most):
+       8 at a time while none is a control character, a quote, a backslash or past ASCII. */
+    static long long grav_json_run(const unsigned char* s, long long i, long long n) {
+        const unsigned long long ones = 0x0101010101010101ULL, high = 0x8080808080808080ULL;
+        for (; i + 8 <= n; i += 8) {
+            unsigned long long w, q, b;
+            memcpy(&w, s + i, 8);
+            q = w ^ ones * '"'; b = w ^ ones * '\\';
+            if (((w - ones * 0x20) | (q - ones) | (b - ones) | w) & high) break;   /* (may stop early, never late) */
+        }
+        while (i < n && s[i] >= 0x20 && s[i] < 0x80 && s[i] != '"' && s[i] != '\\') i++;
+        return i;
+    }
     /* Append `s` to a fresh JSON string literal (quotes included). */
     static const char* grav_json_quote(const char* s) {
         size_t n = strlen(s), cap = n + n / 8 + 16, o = 0;
+        if (grav_json_run((const unsigned char*)s, 0, (long long)n) == (long long)n) {     /* (nothing to escape) */
+            char* r = grav_str_new(n + 2);
+            r[0] = r[n + 1] = '"'; r[n + 2] = 0;
+            memcpy(r + 1, s, n);
+            return r;
+        }
         char* out = grav_str_alloc(cap);
         if (!out) abort();
         out[o++] = '"';
@@ -217,41 +236,48 @@ namespace std.data {
         out[o++] = '"'; out[o] = 0;
         return out;
     }
-    /* Whether s needs no escaping inside a JSON string (most keys and values). */
-    static int grav_json_plain(const char* s) {
-        for (const unsigned char* p = (const unsigned char*)s; *p; p++) {
-            if (*p < 0x20 || *p == '"' || *p == '\\') return 0;
-            if (*p >= 0x80) { int k = grav_utf8_seq(p, 4); if (!k) return 0; p += k - 1; }
-        }
-        return 1;
+    static void grav_json_put(unsigned char** buf, int* len, int* cap, const char* s, int n) {
+        *buf = grav_sb_grow(*buf, cap, (long long)*len + n);
+        memcpy(*buf + *len, s, (size_t)n);
+        *len += n;
+        (*buf)[*len] = 0;
     }
-    /* Appends s to a StringBuilder's buffer as a JSON string literal: copied while
-       checking for characters that need escapes, which fall back to quoting. */
-    static void grav_json_put_quoted(unsigned char** buf, int* len, int* cap, const char* s) {
-        int n = (int)grav_str_len(s);
+    /* Appends s to a StringBuilder's buffer as a JSON string literal, as grav_json_quote
+       writes it: the plain stretches are copied, the rest escaped in place. */
+    static void grav_json_put_quoted(unsigned char** buf, int* len, int* cap, const char* str) {
+        static const char hex[] = "0123456789abcdef";
+        const unsigned char* s = (const unsigned char*)str;
+        long long n = (long long)grav_str_len(str), i = 0, from = 0;
         *buf = grav_sb_grow(*buf, cap, *len + n + 2);
-        unsigned char* o = *buf + *len;
-        *o++ = '"';
-        for (int i = 0; i < n; i++) {
-            unsigned char c = (unsigned char)s[i];
-            if (c >= 0x80) {
-                int k = grav_utf8_seq((const unsigned char*)s + i, (long long)(n - i));
-                if (k) { *o++ = c; for (int j = 1; j < k; j++) *o++ = (unsigned char)s[i + j]; i += k - 1; continue; }
+        (*buf)[(*len)++] = '"';
+        for (;;) {
+            i = grav_json_run(s, i, n);
+            if (i < n && s[i] >= 0x80) {
+                int k = grav_utf8_seq(s + i, n - i);
+                if (k) { i += k; continue; }
             }
-            if (c < 0x20 || c == '"' || c == '\\' || c >= 0x80) {    /* escapes or bad UTF-8: the slow path */
-                const char* q = grav_json_quote(s);
-                int m = (int)strlen(q);
-                *buf = grav_sb_grow(*buf, cap, *len + m);
-                memcpy(*buf + *len, q, (size_t)m);
-                *len += m;
-                (*buf)[*len] = 0;
-                grav_str_release(q);
-                return;
+            memcpy(*buf + *len, s + from, (size_t)(i - from));
+            *len += (int)(i - from);
+            if (i == n) break;
+            unsigned char c = s[i++], e[6] = { '\\', c };
+            int m = 2;
+            from = i;
+            switch (c) {
+                case '"': case '\\': break;
+                case '\n': e[1] = 'n'; break;
+                case '\r': e[1] = 'r'; break;
+                case '\t': e[1] = 't'; break;
+                case '\b': e[1] = 'b'; break;
+                case '\f': e[1] = 'f'; break;
+                default:
+                    if (c >= 0x80) { e[0] = 0xEF; e[1] = 0xBF; e[2] = 0xBD; m = 3; }   /* U+FFFD for a bad byte */
+                    else { e[1] = 'u'; e[2] = e[3] = '0'; e[4] = (unsigned char)hex[c >> 4]; e[5] = (unsigned char)hex[c & 15]; m = 6; }
             }
-            *o++ = c;
+            *buf = grav_sb_grow(*buf, cap, (long long)*len + m + (n - i) + 1);
+            memcpy(*buf + *len, e, (size_t)m);
+            *len += m;
         }
-        *o++ = '"';
-        *len += n + 2;
+        (*buf)[(*len)++] = '"';
         (*buf)[*len] = 0;
     }
     /* Appends an integer's digits to a StringBuilder's buffer. */
@@ -265,17 +291,30 @@ namespace std.data {
         *len += n;
         (*buf)[*len] = 0;
     }
-    /* Shortest text that reads back as the same double. */
-    static const char* grav_json_double(double d) {
-        char* b = grav_str_alloc(32);
-        if (!b) abort();
+    /* Shortest text that reads back as the same double. (`b`: 32 bytes.) */
+    static const char* grav_json_double(double d, char* b) {
         if (!isfinite(d)) { strcpy(b, "null"); return b; } /* JSON has no NaN/Infinity */
-        if (d == floor(d) && fabs(d) < 1e15) { snprintf(b, 32, "%.0f", d); return b; }
-        for (int p = 15; p <= 17; p++) {
-            snprintf(b, 32, "%.*g", p, d);
-            if (strtod(b, 0) == d) break;
+        return grav_dtoa(d, b);
+    }
+    /* Appends a float to a StringBuilder's buffer. */
+    static void grav_json_put_double(unsigned char** buf, int* len, int* cap, double d) {
+        char b[32];
+        grav_json_double(d, b);
+        grav_json_put(buf, len, cap, b, (int)strlen(b));
+    }
+    /* Appends a value that is no object as JSON: 1, or 0 for one that is (or an enum or a function). */
+    static int grav_json_put_any(unsigned char** buf, int* len, int* cap, GravAny a) {
+        switch (a.tag) {
+            case GRAV_ANY_STR: if (a.v.s) { grav_json_put_quoted(buf, len, cap, a.v.s); return 1; } break;
+            case GRAV_ANY_INT: grav_json_put_int(buf, len, cap, a.v.i); return 1;
+            case GRAV_ANY_UINT: { char num[24], *t = num + sizeof num, *d = grav_udigits(a.v.u, t); grav_json_put(buf, len, cap, d, (int)(t - d)); return 1; }
+            case GRAV_ANY_FLOAT: grav_json_put_double(buf, len, cap, a.v.f); return 1;
+            case GRAV_ANY_BOOL: grav_json_put(buf, len, cap, a.v.b ? "true" : "false", a.v.b ? 4 : 5); return 1;
+            case GRAV_ANY_NULL: break;
+            default: return 0;
         }
-        return b;
+        grav_json_put(buf, len, cap, "null", 4);
+        return 1;
     }
     %}
 
@@ -847,6 +886,8 @@ namespace std.data {
             free(sb);
             return out;
         }
+        // Appends the compact JSON text to `sb`, with no string made for it; returns `sb`.
+        public fn writeTo(sb: StringBuilder) -> StringBuilder { self.write(sb, -1, 0); return sb; }
         // The compact JSON text (same as toJson()).
         fn toString() -> string { return self.toJson(); }
 
@@ -861,7 +902,7 @@ namespace std.data {
         }
         private static fn writeNumber(sb: StringBuilder, isInt: bool, bits: long) {
             if (isInt) { %{ grav_json_put_int(&sb->buf, &sb->len, &sb->cap, bits); %}; }
-            else { sb.append(%{ grav_json_double(grav_jdouble(bits)) %} as string) }
+            else { %{ grav_json_put_double(&sb->buf, &sb->len, &sb->cap, grav_jdouble(bits)); %}; }
         }
         private fn write(sb: StringBuilder, indent: int, depth: int) {
             match (self.k) {
@@ -1108,6 +1149,17 @@ namespace std.data {
         }
         // Quote a string as a JSON string literal.
         static fn quote(s: string) -> string { return %{ grav_json_quote(s) %} as string; }
+        // Appends `value` to `sb` as JSON, with no temporary string: text quoted and
+        // escaped (as quote), a number, a boolean, null, or a JsonValue. A float that
+        // is NaN or infinite is null. Anything else (an enum, a DateTime, a Decimal,
+        // any object) is its text (`str(value)`), quoted. Returns `sb`.
+        static fn write(sb: StringBuilder, value: any) -> StringBuilder {
+            if (%{ grav_json_put_any(&sb->buf, &sb->len, &sb->cap, value) %} as bool) { return sb; }
+            if (value is JsonValue) { return (value as JsonValue).writeTo(sb); }
+            let text = str(value);
+            %{ grav_json_put_quoted(&sb->buf, &sb->len, &sb->cap, text); %};
+            return sb;
+        }
     }
 
 

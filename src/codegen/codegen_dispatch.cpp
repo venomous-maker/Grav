@@ -208,8 +208,10 @@ std::string CodeGen::emitToString(const Expr &e) const {
         default: break;
     }
     if (t.isNamed() && reg_->isEnum(t.name)) return enumNameFn(t.name) + "(" + emitExpr(e) + ")";
-    // Objects (null prints as null), structs, arrays, functions, pointers.
-    return ar(displayC(emitExpr(e), t, false));
+    // Objects (null prints as null), structs, arrays, functions, pointers. (An object's
+    // toString() is a call like any other: what is read from a field is held for it.)
+    bool object = t.isNamed() && (reg_->isClass(t.name) || reg_->isInterface(t.name));
+    return ar(displayC(object ? emitStable(e, t) : emitExpr(e), t, false));
 }
 
 std::string CodeGen::emitPrint(const Expr &arg) const {

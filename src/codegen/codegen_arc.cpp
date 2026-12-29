@@ -22,7 +22,11 @@
 
 #include <cctype>
 #include <cstdint>
+#include <cstring>
+#include <functional>
 #include <set>
+#include <unordered_map>
+#include <vector>
 
 #include "codegen/mangle.h"
 
@@ -777,20 +781,23 @@ void CodeGen::emitReleaseFields(const std::string &classFq) {
     vtables_ += "}\n";
 }
 
-void CodeGen::ownAssignedParams(const Block &body, const std::vector<Param> &params) {
-    // A parameter the body assigns to becomes an owning local for the body.
+namespace {
+// The names of the locals the statements `from`.. of a block store into: assigned,
+// changed inside, or whose address (or a part's) is taken.
+//
+// A struct or fixed array is passed as a copy that borrows the caller's
+// references, so changing what is inside it (`p.name = ...`, `xs[0] += ...`,
+// through any chain of struct fields and fixed-array elements, or through its
+// address, as a struct method that assigns `self`'s fields does) changes the
+// parameter too, which must first hold references of its own. The name at the
+// root of such a chain ("" when the chain leaves values, e.g. through an
+// object's field).
+std::set<std::string> assignedNames(const Block &body, size_t from, const Registry &reg) {
     std::set<std::string> assigned;
-    // A struct or fixed array is passed as a copy that borrows the caller's
-    // references, so changing what is inside it (`p.name = ...`, `xs[0] += ...`,
-    // through any chain of struct fields and fixed-array elements, or through its
-    // address, as a struct method that assigns `self`'s fields does) changes the
-    // parameter too, which must first hold references of its own. The name at the
-    // root of such a chain ("" when the chain leaves values, e.g. through an
-    // object's field).
     auto valueRoot = [&](const Expr *t) -> std::string {
         for (;;) {
             if (auto *m = as<const MemberExpr>(t); m && m->kind == MemberKind::InstanceField && m->object &&
-                                                      m->object->type.isNamed() && reg_->isStruct(m->object->type.name)) {
+                                                      m->object->type.isNamed() && reg.isStruct(m->object->type.name)) {
                 t = m->object.get();
                 continue;
             }
@@ -806,33 +813,25 @@ void CodeGen::ownAssignedParams(const Block &body, const std::vector<Param> &par
     };
     // (A struct method is called with its receiver's address, and `&p.field` may
     // be written through: either way, an address taken inside the parameter.)
-    visitBlockExprs(const_cast<Block &>(body), [&](Expr &e) {
+    auto onExpr = [&](Expr &e) {
         auto *a = as<const AddrOfExpr>(&e);
         if (!a || !a->operand) return;
         if (std::string r = valueRoot(a->operand.get()); !r.empty()) assigned.insert(r);
-    });
-    std::function<void(const Block &)> scanBlock;
-    std::function<void(const Stmt *)> scan = [&](const Stmt *s) {
-        if (!s) return;
-        if (auto *a = as<const AssignStmt>(s)) {
-            if (std::string r = valueRoot(a->target.get()); !r.empty()) assigned.insert(r);
-        } else if (auto *b = as<const BlockStmt>(s)) scanBlock(b->block);
-        else if (auto *i = as<const IfStmt>(s)) { scanBlock(i->thenBlock); scan(i->elseStmt.get()); }
-        else if (auto *w = as<const WhileStmt>(s)) scanBlock(w->body);
-        else if (auto *d = as<const DoWhileStmt>(s)) scanBlock(d->body);
-        else if (auto *f = as<const ForStmt>(s)) { scan(f->init.get()); scan(f->update.get()); scanBlock(f->body); }
-        else if (auto *fi = as<const ForInStmt>(s)) scanBlock(fi->body);
-        else if (auto *sw = as<const SwitchStmt>(s)) {
-            for (const auto &c : sw->cases) scanBlock(c.body);
-            scanBlock(sw->defaultBody);
-        } else if (auto *t = as<const TryStmt>(s)) {
-            scanBlock(t->tryBlock);
-            for (const auto &c : t->catches) scanBlock(c.block);
-            scanBlock(t->finallyBlock);
-        } else if (auto *df = as<const DeferStmt>(s)) scanBlock(df->body);
     };
-    scanBlock = [&](const Block &b) { for (const auto &st : b.statements) scan(st.get()); };
-    scanBlock(body);
+    auto onStmt = [&](Stmt &s) {
+        auto *a = as<const AssignStmt>(&s);
+        if (!a) return;
+        if (std::string r = valueRoot(a->target.get()); !r.empty()) assigned.insert(r);
+    };
+    for (size_t i = from; i < body.statements.size(); ++i)
+        visitStmt(*body.statements[i], onStmt, onExpr);
+    return assigned;
+}
+} // namespace
+
+void CodeGen::ownAssignedParams(const Block &body, const std::vector<Param> &params) {
+    // A parameter the body assigns to becomes an owning local for the body.
+    std::set<std::string> assigned = assignedNames(body, 0, *reg_);
     for (const auto &p : params) {
         if (!assigned.count(p.name) || refKind(p.type) == RefKind::None || p.variadic) continue;
         const std::string &n = p.name;
@@ -860,11 +859,185 @@ bool CodeGen::isUnstableRef(const Expr &e) const {
     if (refKind(e.type) == RefKind::None) return false;
     if (auto *ix = as<const IndexExpr>(&e)) return ix->overloadClass.empty() && !ix->isSlice; // operator[] results and slices are fresh
     if (auto *m = as<const MemberExpr>(&e); m && m->bound) return false;
-    if (as<const MemberExpr>(&e) || as<const DerefExpr>(&e)) return true;
+    if (as<const MemberExpr>(&e)) return !heldByReadonly(e);
+    if (as<const DerefExpr>(&e)) return true;
     if (auto *n = as<const NameExpr>(&e)) return !n->resolvedGlobal.empty();
     if (auto *c = as<const CallExpr>(&e); c && c->kind == CallKind::Builtin && c->targetName == "__unwrap")
         return isUnstableRef(*c->args[0]);
     return false;
+}
+
+namespace {
+// Calls `f(field, ofSelf)` for each struct field inline C may store into (an
+// assignment, or its address taken); ofSelf: it is reached as `self->field`.
+void eachStoredField(const std::string &code, const std::function<void(const std::string &, bool)> &f) {
+    auto word = [](char c) { return std::isalnum((unsigned char)c) || c == '_'; };
+    for (size_t at = code.find_first_of(".>"); at != std::string::npos; at = code.find_first_of(".>", at + 1)) {
+        if (code[at] == '>' && (at == 0 || code[at - 1] != '-')) continue;
+        size_t b = at + 1;
+        while (b < code.size() && std::isspace((unsigned char)code[b])) ++b;
+        size_t end = b;
+        while (end < code.size() && word(code[end])) ++end;
+        if (end == b || std::isdigit((unsigned char)code[b])) continue;
+        size_t r = end;
+        while (r < code.size() && (std::isspace((unsigned char)code[r]) || code[r] == ')')) ++r;
+        bool stored = r < code.size() && code[r] == '=' && (r + 1 >= code.size() || code[r + 1] != '=');
+        size_t o = code[at] == '.' ? at : at - 1;       // where the object's own text ends
+        if (!stored) {
+            // The start of the access path (`&self->a.field`, `&((T*)x)->field`).
+            size_t s = o;
+            while (s > 0 && (word(code[s - 1]) || std::strchr(".->()* \t\n[]", code[s - 1]))) --s;
+            stored = s > 0 && code[s - 1] == '&' && !(s > 1 && code[s - 2] == '&');
+        }
+        if (stored)
+            f(code.substr(b, end - b), o >= 4 && code.compare(o - 4, 4, "self") == 0 && (o == 4 || !word(code[o - 5])));
+    }
+}
+} // namespace
+
+// What can take away what a readonly field holds, besides its object's end: worked
+// out once for the whole program, the first time a readonly field is asked about.
+void CodeGen::scanReadonly() const {
+    if (readonlyScanned_) return;
+    readonlyScanned_ = true;
+    std::unordered_map<std::string, std::vector<const FieldInfo *>> fields; // those that hold references, by C name
+    for (const auto &[name, ci] : reg_->allClasses())
+        for (const auto &f : ci.fields)
+            if (f.isReadonly && refKind(f.type) != RefKind::None) fields[memberCName(f.name)].push_back(&f);
+    if (fields.empty()) return;
+    auto readonlyField = [&](const Expr *t) -> std::string {
+        auto *m = as<const MemberExpr>(t);
+        if (!m || m->kind != MemberKind::InstanceField || !m->object || !m->object->type.isNamed()) return "";
+        const FieldInfo *f = reg_->findField(m->object->type.name, m->member);
+        return f && f->isReadonly ? f->definingClass + "." + f->name : "";
+    };
+    std::set<std::string> freed;
+    // Inline C in class `in` ("" outside one). `self->f` is a field of that class; any
+    // other `x->f` may be a field of any class the code can know: the library's C knows
+    // only the library's classes, a program's or package's knows them all.
+    std::string in;
+    bool stdCode = false;
+    auto isStd = [](const std::string &fq) { return fq.rfind("std.", 0) == 0; };
+    auto cCode = [&](const std::string &code) {
+        eachStoredField(code, [&](const std::string &name, bool ofSelf) {
+            ofSelf = ofSelf && !in.empty();             // (a C function's own `self` may be anything)
+            auto it = fields.find(name);
+            if (it == fields.end()) return;
+            for (const FieldInfo *f : it->second) {
+                const FieldInfo *own = ofSelf ? reg_->findField(in, f->name) : nullptr;
+                if (ofSelf ? own && own->definingClass == f->definingClass : !stdCode || isStd(f->definingClass))
+                    readonlyLoose_.insert(f->definingClass + "." + f->name);
+            }
+        });
+    };
+    auto onExpr = [&](Expr &e) {
+        if (auto *a = as<const AddrOfExpr>(&e)) {
+            if (std::string f = readonlyField(a->operand.get()); !f.empty()) readonlyLoose_.insert(f);
+        } else if (auto *cb = as<const CBlockExpr>(&e)) {
+            cCode(cb->code);
+        } else if (auto *c = as<const CallExpr>(&e);
+                   c && c->kind == CallKind::Builtin && c->targetName == "free" && c->args.size() == 1 &&
+                   c->args[0]->type.isNamed()) {
+            freed.insert(c->args[0]->type.name);
+        }
+    };
+    // A constructor may assign the readonly fields of any object of its class.
+    auto onStmt = [&](Stmt &s) {
+        auto *a = as<const AssignStmt>(&s);
+        if (!a) return;
+        auto *m = as<const MemberExpr>(a->target.get());
+        if (!m || !m->object || as<const SelfExpr>(m->object.get())) return;
+        if (std::string f = readonlyField(m); !f.empty()) readonlyLoose_.insert(f);
+    };
+    auto block = [&](const Block &b) {
+        for (const auto &st : b.statements) visitStmt(*st, onStmt, onExpr);
+    };
+    std::set<std::string> stdFiles; // (a top-level block has no name to say whose it is: its file does)
+    for (const auto &d : program_->decls)
+        if (d->line > 0 && isStd(d->fqName)) stdFiles.insert(origin(d->line).file);
+    stdFiles.erase("<unknown>");
+    for (const auto &d : program_->decls) {
+        in = as<const ClassDecl>(d.get()) ? d->fqName : "";
+        auto *cb = as<const CBlockDecl>(d.get());
+        stdCode = cb ? stdFiles.count(origin(d->line).file) != 0 : isStd(d->fqName);
+        if (cb) cCode(cb->code);
+        else if (auto *fn = as<const FunctionDecl>(d.get())) block(fn->body);
+        else if (auto *t = as<const TestDecl>(d.get())) block(t->body);
+        else if (auto *g = as<const GlobalVarDecl>(d.get())) { if (g->init) visitExpr(*g->init, onExpr); }
+        else if (auto *c = as<const ClassDecl>(d.get())) {
+            block(c->constructor.body);
+            for (const auto &x : c->extraCtors) block(x.body);
+            block(c->destructor.body);
+            for (const auto &m : c->methods) block(m.body);
+            for (const auto &sf : c->staticFields) if (sf.init) visitExpr(*sf.init, onExpr);
+        }
+    }
+    // `free(x)` empties an object of x's class or of one under it, which is also an
+    // object of every class above that one.
+    std::function<void(const std::string &, std::set<std::string> &)> above = [&](const std::string &c, std::set<std::string> &out) {
+        if (c.empty() || !out.insert(c).second) return;
+        const ClassInfo *ci = reg_->cls(c);
+        if (!ci) return;
+        above(ci->baseClass, out);
+        for (const auto &b : ci->extraBases) above(b, out);
+    };
+    if (freed.empty()) return;
+    for (const auto &[name, ci] : reg_->allClasses()) {
+        (void)ci;
+        std::set<std::string> line;
+        above(name, line);
+        for (const auto &c : line)
+            if (freed.count(c)) { emptiable_.insert(line.begin(), line.end()); break; }
+    }
+}
+
+// Whether `e` reads `self.a` (or `self.a.b`...) through readonly fields only, each
+// of an object, so that what it reads stays alive for as long as `self` does:
+//  - `self` is alive while its method runs: a caller holds the receiver (a local,
+//    the release list, or a hold of its own; see emitStable), or holds the object
+//    whose readonly field it read it from, and so on up to one that is held;
+//  - the field counts one reference, taken by the constructor and given back when
+//    the object ends. Nothing replaces it in between: the checker refuses it
+//    outside the constructor, and scanReadonly finds the ways round that (a
+//    constructor storing into another object's field, an address taken, inline C);
+//    reflection can store into it, so classes it knows are left out;
+//  - `free(x)` gives an object's references back while others still hold it, so
+//    classes whose objects some `free` in the program may reach are left out;
+//  - the cycle collector frees only what no counted reference from outside
+//    reaches, and `self` has one, or is reached from an object that has.
+// A struct or fixed array can change inside a readonly field, and a weak field
+// holds nothing: neither counts.
+bool CodeGen::heldByReadonly(const Expr &e) const {
+    if (as<const SelfExpr>(&e)) return refKind(e.type) == RefKind::Obj;
+    auto *m = as<const MemberExpr>(&e);
+    if (!m || m->bound || m->optional || m->kind != MemberKind::InstanceField || !m->object) return false;
+    RefKind k = refKind(e.type);
+    if (k != RefKind::Obj && k != RefKind::Iface && k != RefKind::Str && k != RefKind::Fn && k != RefKind::Any) return false;
+    const TypeRef &ot = m->object->type;
+    if (!ot.isNamed() || !reg_->isClass(ot.name)) return false;
+    const FieldInfo *f = reg_->findField(ot.name, m->member);
+    if (!f || !f->isReadonly || f->isWeak || !heldByReadonly(*m->object)) return false;
+    scanReadonly();
+    return !readonlyLoose_.count(f->definingClass + "." + f->name) && !emptiable_.count(ot.name) && !reflected(ot.name);
+}
+
+// `let k = destructured__3.first` (what `let (k, v) = ...` and `for ((k, v) in m)`
+// become): the hidden local cannot be named in a program, is declared before `k` in
+// the same scope or around it, and holds the value until after `k` is gone. A name
+// that the rest of the block stores into needs a reference of its own.
+bool CodeGen::borrowsHidden(const LetStmt &s) const {
+    const Expr *e = s.init.get();
+    while (auto *m = as<const MemberExpr>(e)) {
+        if (m->bound || m->optional || m->kind != MemberKind::InstanceField || !m->object ||
+            !m->object->type.isNamed() || !reg_->isStruct(m->object->type.name))
+            return false;
+        e = m->object.get();
+    }
+    auto *n = as<const NameExpr>(e);
+    if (!n || !n->resolvedGlobal.empty() || n->name.rfind("destructured__", 0) != 0) return false;
+    if (refKind(n->type) != RefKind::Value || !(s.resolvedType == s.init->type)) return false;
+    if (!curBlock_ || curStmt_ >= curBlock_->statements.size() || curBlock_->statements[curStmt_].get() != &s) return false;
+    return !assignedNames(*curBlock_, curStmt_ + 1, *reg_).count(s.name);
 }
 
 std::string CodeGen::emitStable(const Expr &e, const TypeRef &t) const {

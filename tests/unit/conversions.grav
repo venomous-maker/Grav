@@ -122,3 +122,45 @@ test "?? evaluates its left side once" {
     assertEq((counted(new Node(5)) ?? new Node(2)).v, 5)
     assertEq(Counter.calls, 2)
 }
+
+// The text of a float by trying printf with 15, 16 and 17 digits (6 to 9 for a
+// float32) until it reads back: what str() must give.
+fn tried(x: float) -> string {
+    return %{ ({ char* b = grav_str_alloc(40); for (int p = 15; p <= 17; p++) { snprintf(b, 40, "%.*g", p, x); if (strtod(b, 0) == x) break; } b; }) %} as string
+}
+fn tried32(x: float32) -> string {
+    return %{ ({ char* b = grav_str_alloc(40); for (int p = 6; p <= 9; p++) { snprintf(b, 40, "%.*g", p, (double)x); if (strtof(b, 0) == x) break; } b; }) %} as string
+}
+
+test "str(float): the shortest text that reads back" {
+    assertEq(str(0.1 + 0.2), "0.30000000000000004")
+    let zero = 0.0
+    assertEq(str(zero * -1.0), "-0")
+    assertEq(str(1e15), "1e+15")
+    assertEq(str(999999999999999.0), "999999999999999")
+    assertEq(str(9007199254740993.0), "9007199254740992")
+    assertEq(str(0.0001), "0.0001")
+    assertEq(str(0.00001), "1e-05")
+    assertEq(str(1.7976931348623157e308), "1.7976931348623157e+308")
+    assertEq(str(5e-324), "4.94065645841247e-324")
+    assertEq(str(2.2250738585072014e-308), "2.2250738585072014e-308")
+    let wrong = new Array<string>()
+    let check = fn(x: float) {
+        if (x != x || x - x != 0.0) { return }                         // (NaN and infinities)
+        if (str(x) != tried(x) && wrong.length() < 5) { wrong.push("${x} is not ${tried(x)}") }
+    }
+    for (e in 0..2047) {                                              // every power of two and its neighbours
+        for (d in -2..3) { check(%{ ({ long long b = ((long long)e << 52) + d; double x; memcpy(&x, &b, 8); x; }) %} as float) }
+    }
+    let z = 88172645463325252 as long
+    for (i in 0..60000) {
+        z = %{ ({ unsigned long long s = (unsigned long long)z; s ^= s << 13; s ^= s >> 7; s ^= s << 17; (long long)s; }) %} as long
+        check(%{ ({ double x; memcpy(&x, &z, 8); x; }) %} as float)
+        check(((z % 1000000000) as float) / 100.0)
+        check((z as float) / 7.0)
+        check((z as float) / %{ (double)(1ULL << (i & 63)) %} as float)
+        let f = %{ ({ float x; memcpy(&x, &z, 4); x - x == 0 ? x : 0.5f; }) %} as float32
+        if (str(f) != tried32(f) && wrong.length() < 5) { wrong.push("${f} (float32) is not ${tried32(f)}") }
+    }
+    assertEq(wrong.join("; "), "")
+}

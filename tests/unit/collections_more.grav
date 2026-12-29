@@ -168,3 +168,51 @@ test "a generic extension method infers T from the receiver" {
     assertEq(xs.second(), "b")
     assertEq(ns.second(), 8)
 }
+
+class SameX {
+    public x: int
+    constructor(x: int) { self.x = x }
+    fn operator==(o: SameX) -> bool { return self.x == o.x }
+}
+enum Suit { Clubs, Hearts, Spades }
+
+// What distinct() says, by comparing each element with all those kept.
+fn keptByCompare<T>(xs: Array<T>) -> Array<T> {
+    let out = new Array<T>()
+    for (x in xs) { if (!out.contains(x)) { out.push(x) } }
+    return out
+}
+
+test "distinct: every kind of element, short arrays and long" {
+    let zero = 0.0
+    for (n in [0, 1, 5, 12, 13, 14, 40, 700]) {
+        let a = new Array<int>(); let l = new Array<long>(); let b = new Array<byte>(); let s = new Array<string>()
+        let f = new Array<float>(); let g = new Array<float32>(); let e = new Array<Suit>(); let t = new Array<bool>()
+        let o = new Array<SameX>(); let y = new Array<any>()
+        for (i in 0..n) {
+            let k = (i * 7919 + i * i) % 61
+            a.push(k - 30); l.push((k as long) * 10000000000); b.push(k as byte); s.push(k == 7 ? "" : "s${k}")
+            let v = k == 3 ? zero : k == 4 ? zero * -1.0 : (k as float) / 3.0
+            f.push(v); g.push(v as float32)
+            e.push(k % 3 == 0 ? Suit.Clubs : k % 3 == 1 ? Suit.Hearts : Suit.Spades); t.push(k % 2 == 0)
+            o.push(new SameX(k % 9)); if (k % 2 == 0) { y.push(k % 5) } else { y.push("t${k % 5}") }
+        }
+        assertEq(str(a.distinct()), str(keptByCompare(a)))
+        assertEq(str(l.distinct()), str(keptByCompare(l)))
+        assertEq(str(b.distinct()), str(keptByCompare(b)))
+        assertEq(str(s.distinct()), str(keptByCompare(s)))
+        assertEq(str(f.distinct()), str(keptByCompare(f)))
+        assertEq(str(g.distinct()), str(keptByCompare(g)))
+        assertEq(str(e.distinct()), str(keptByCompare(e)))
+        assertEq(str(t.distinct()), str(keptByCompare(t)))
+        assertEq(o.distinct().mapTo(fn(p) => p.x).join(","), keptByCompare(o).mapTo(fn(p) => p.x).join(","))
+        assertEq(str(y.distinct()), str(keptByCompare(y)))
+    }
+    let nan = zero / zero
+    let ns = new Array<float>()
+    for (i in 0..20) { ns.push(i % 2 == 0 ? nan : 1.0) }
+    assertEq(ns.distinct().length(), 11)                        // NaN equals nothing, itself neither
+    let many = new Array<string>()
+    for (i in 0..200000) { many.push("k${i % 100000}") }
+    assertEq(many.distinct().length(), 100000)
+}
