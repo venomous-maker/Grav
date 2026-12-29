@@ -11,3 +11,10 @@ fn main() {
     let m = ~~tries
     print("${budget} ${r2} ${total} ${pick} ${one} ${n} ${m}")
 }
+
+// type arguments after an extension method on a generic receiver
+fn Array<T>.groupBy<T, K>(key: fn(T) -> K) -> HashMap<K, Array<T>> {
+    let out = new HashMap<K, Array<T>>()
+    return out
+}
+fn Map<K, Array<T>>.pick<U>(x: U) -> bool { return a < b }
